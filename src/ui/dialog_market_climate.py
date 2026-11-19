@@ -241,25 +241,24 @@ def show_market_climate_dialog(parent=None):
     thermo.pack(fill=tk.X, pady=(2, 2))
     thermo.bind("<Configure>", lambda e: _draw_thermo())
 
-    # 下方图例 + 数字
+    # 下方图例 (只分 DIF 正/负两段)
     legend = tk.Frame(tab1_top, bg="#FAFAFA")
     legend.pack(fill=tk.X)
-    tk.Label(legend, text="真多 (零轴上金叉)", bg="#FAFAFA", fg="#C62828",
+    tk.Label(legend, text="🔴 DIF>0 = 红区 (方向做多)", bg="#FAFAFA", fg="#C62828",
              font=("", 9, "bold")).pack(side=tk.LEFT, padx=(4, 2))
-    tk.Label(legend, text="⬛", fg="#C62828", bg="#FAFAFA").pack(side=tk.LEFT)
-    tk.Label(legend, text="   反弹 (零轴下金叉)", bg="#FAFAFA", fg="#E65100",
-             font=("", 9, "bold")).pack(side=tk.LEFT, padx=(8, 2))
-    tk.Label(legend, text="⬛", fg="#E65100", bg="#FAFAFA").pack(side=tk.LEFT)
-    tk.Label(legend, text="   空方 (零轴下死叉)", bg="#FAFAFA", fg="#2E7D32",
-             font=("", 9, "bold")).pack(side=tk.LEFT, padx=(8, 2))
-    tk.Label(legend, text="⬛", fg="#2E7D32", bg="#FAFAFA").pack(side=tk.LEFT)
+    tk.Label(legend, text="🌟BAR+强 | ⚠️BAR-顶背离", bg="#FAFAFA", fg="#888",
+             font=("", 9)).pack(side=tk.LEFT, padx=(0, 16))
+    tk.Label(legend, text="🟢 DIF<0 = 绿区 (方向做空)", bg="#FAFAFA", fg="#2E7D32",
+             font=("", 9, "bold")).pack(side=tk.LEFT, padx=(4, 2))
+    tk.Label(legend, text="⚡BAR+临时反弹 | 💥BAR-加速空", bg="#FAFAFA", fg="#888",
+             font=("", 9)).pack(side=tk.LEFT)
 
     summary_lbl = tk.Label(tab1_top, text="⏳ 等待诊断...", bg="#FAFAFA",
                            font=("", 11, "bold"), fg="#333")
     summary_lbl.pack(anchor=tk.W)
 
-    # ── 温度计数据 + 绘制函数 ──
-    _THERMO_DATA = {'true': 0, 'fake': 0, 'bear': 0, 'level': ""}
+    # ── 温度计数据 + 绘制函数 (两段: DIF正红 vs DIF负绿) ──
+    _THERMO_DATA = {'red': 0, 'green': 0, 'level': ""}
 
     def _draw_thermo():
         thermo.delete("all")
@@ -274,62 +273,45 @@ def show_market_climate_dialog(parent=None):
         thermo.create_rectangle(x0, y_top, x0 + bar_w, y_top + bar_h,
                                 fill="#ECEFF1", outline="#B0BEC5", width=1)
         t = _THERMO_DATA
-        total = t['true'] + t['fake'] + t['bear']
+        total = t['red'] + t['green']
         if total == 0:
             thermo.create_text(W // 2, H // 2, text="⏳ 等待诊断...", fill="#888")
             return
-        w_true = int(bar_w * t['true'] / 100)
-        w_fake = int(bar_w * t['fake'] / 100)
-        w_bear = bar_w - w_true - w_fake
-        # 红 (真多)
-        if w_true > 0:
-            thermo.create_rectangle(x0, y_top, x0 + w_true, y_top + bar_h,
+
+        # 左: 红区 (DIF正 = 方向做多)
+        w_red = int(bar_w * t['red'] / 100)
+        if w_red > 0:
+            thermo.create_rectangle(x0, y_top, x0 + w_red, y_top + bar_h,
                                     fill="#EF5350", outline="#E53935")
-            thermo.create_rectangle(x0, y_top, x0 + w_true, y_top + bar_h // 2,
-                                    fill="#FF8A80", outline="")
-            if t['true'] >= 6:
-                thermo.create_text(x0 + w_true // 2, y_top + bar_h // 2 + 6,
-                                   text=f"🔴真多 {t['true']:.0f}%", fill="white",
-                                   font=("", 10, "bold"))
-        # 橙 (反弹)
-        if w_fake > 0:
-            x1 = x0 + w_true
-            thermo.create_rectangle(x1, y_top, x1 + w_fake, y_top + bar_h,
-                                    fill="#FFA726", outline="#FB8C00")
-            thermo.create_rectangle(x1, y_top, x1 + w_fake, y_top + bar_h // 2,
-                                    fill="#FFCC80", outline="")
-            if t['fake'] >= 6:
-                thermo.create_text(x1 + w_fake // 2, y_top + bar_h // 2 + 6,
-                                   text=f"🟠反弹 {t['fake']:.0f}%", fill="white",
-                                   font=("", 10, "bold"))
-        # 绿 (空方)
-        if w_bear > 0:
-            x1 = x0 + w_true + w_fake
-            thermo.create_rectangle(x1, y_top, x1 + w_bear, y_top + bar_h,
+            thermo.create_rectangle(x0, y_top, x0 + w_red, y_top + bar_h // 2,
+                                    fill="#FF8A80", outline="")  # 高光
+            thermo.create_text(x0 + w_red // 2, y_top + bar_h // 2 + 6,
+                               text=f"🔴 DIF正 {t['red']:.0f}% (做多)", fill="white",
+                               font=("", 10, "bold"))
+
+        # 右: 绿区 (DIF负 = 方向做空)
+        w_green = bar_w - w_red
+        if w_green > 0:
+            x1 = x0 + w_red
+            thermo.create_rectangle(x1, y_top, x1 + w_green, y_top + bar_h,
                                     fill="#66BB6A", outline="#43A047")
-            thermo.create_rectangle(x1, y_top, x1 + w_bear, y_top + bar_h // 2,
+            thermo.create_rectangle(x1, y_top, x1 + w_green, y_top + bar_h // 2,
                                     fill="#A5D6A7", outline="")
-            if t['bear'] >= 6:
-                thermo.create_text(x1 + w_bear // 2, y_top + bar_h // 2 + 6,
-                                   text=f"🟠空方 {t['bear']:.0f}%", fill="white",
-                                   font=("", 10, "bold"))
+            thermo.create_text(x1 + w_green // 2, y_top + bar_h // 2 + 6,
+                               text=f"🟢 DIF负 {t['green']:.0f}% (做空)", fill="white",
+                               font=("", 10, "bold"))
+
+        # 中间分隔线
+        if w_red > 0 and w_green > 0:
+            thermo.create_line(x0 + w_red, y_top + 2, x0 + w_red, y_top + bar_h - 2,
+                               fill="white", width=2)
+
         # 气候标题
-        lvl_color = "#333"
-        for k, c in [("做多", "#C62828"), ("反弹", "#E65100"),
-                     ("空方", "#2E7D32"), ("中性", "#1565C0")]:
-            if k in t['level']:
-                lvl_color = c; break
+        lvl_color = "#C62828" if "做多" in t['level'] or "偏多" in t['level'] else \
+                    "#2E7D32" if "空方" in t['level'] else "#E65100"
         thermo.create_text(W // 2, y_top - 6,
                            text=f"🎯 {t['level']}", fill=lvl_color,
                            font=("", 11, "bold"))
-        # 分隔线
-        if w_true > 0 and w_fake > 0:
-            thermo.create_line(x0 + w_true, y_top + 2, x0 + w_true, y_top + bar_h - 2,
-                               fill="white", width=2)
-        if w_fake > 0 and w_bear > 0:
-            thermo.create_line(x0 + w_true + w_fake, y_top + 2,
-                               x0 + w_true + w_fake, y_top + bar_h - 2,
-                               fill="white", width=2)
 
     # 表格
     tree1 = ttk.Treeview(tab1, columns=("name", "dif", "bar", "red20", "tag"), show="headings", height=18)
@@ -397,19 +379,18 @@ def show_market_climate_dialog(parent=None):
                 rw = _analyze_weekly(code, prefix, name)
                 defense.append((kind, name, desc, r60, rw))
 
-            # 4. 综合判定 (返回 5 个值: level, true%, fake%, bear%, advice)
-            level, true_r, fake_r, bear_r, advice = _judge_climate(results_60)
+            # 4. 综合判定 (返回 4 个值: level, red%, green%, advice)
+            level, red_r, green_r, advice = _judge_climate(results_60)
 
             win.after(0, lambda: _render(results_60, results_wk, defense,
-                                          level, true_r, fake_r, bear_r, advice))
+                                          level, red_r, green_r, advice))
 
         threading.Thread(target=_bg, daemon=True).start()
 
-    def _render(results_60, results_wk, defense, level, true_r, fake_r, bear_r, advice):
+    def _render(results_60, results_wk, defense, level, red_r, green_r, advice):
         # 更新温度计数据 → 重绘
-        _THERMO_DATA['true'] = true_r
-        _THERMO_DATA['fake'] = fake_r
-        _THERMO_DATA['bear'] = bear_r
+        _THERMO_DATA['red'] = red_r
+        _THERMO_DATA['green'] = green_r
         _THERMO_DATA['level'] = level
         win.after(50, _draw_thermo)
 
@@ -418,15 +399,13 @@ def show_market_climate_dialog(parent=None):
             tree1.delete(i)
         for r in results_60:
             if r.get('ok'):
-                # ⭐ 关键: DIF 零轴才是多空界
-                if r['dif_pos'] and r['bar_pos']:
-                    tag = "🔴真多 (DIF+ BAR+)"        # 零轴上金叉
-                elif not r['dif_pos'] and r['bar_pos']:
-                    tag = "🟠反弹 (DIF- BAR+)"          # 零轴下金叉 = 假多!
-                elif r['dif_pos'] and not r['bar_pos']:
-                    tag = "🟡高位 (DIF+ BAR-)"
+                # ⭐ 关键: DIF 零轴才是多空界 (用户要求)
+                if r['dif_pos']:
+                    # DIF正 = 红区 (方向做多), BAR 只是加成
+                    tag = "🔴红区 (DIF>0)" + (" 🌟BAR+" if r['bar_pos'] else " ⚠️BAR-顶背离")
                 else:
-                    tag = "🟠空方 (DIF- BAR-)"          # 零轴下死叉
+                    # DIF负 = 绿区 (方向做空), 不管 BAR 怎么跳都是空头!
+                    tag = "🟢绿区 (DIF<0)" + (" ⚡BAR+临时反弹" if r['bar_pos'] else " 💥BAR-加速空")
                 tree1.insert("", tk.END, values=(
                     r['name'],
                     f"{r['dif']:+.3f}",
@@ -439,8 +418,9 @@ def show_market_climate_dialog(parent=None):
 
         # 汇总
         summary_lbl.config(
-            text=f"{level}  |  真多={true_r:.0f}%  反弹={fake_r:.0f}%  空方={bear_r:.0f}%",
-            fg="#2E7D32" if "做多" in level else "#C62828" if "空" in level else "#E65100"
+            text=f"{level}  |  红区(DIF正)={red_r:.0f}%  绿区(DIF负)={green_r:.0f}%",
+            fg="#C62828" if "做多" in level or "偏多" in level else
+               "#2E7D32" if "空方" in level else "#E65100"
         )
 
         # Tab2
@@ -486,8 +466,8 @@ def show_market_climate_dialog(parent=None):
             f"🕐 诊断时间: {now}\n\n"
             f"════════════════════════════════════════════\n"
             f"🌤️  大盘气候判定: {level}\n"
-            f"   MACD 红柱比例: {bar_r:.0f}%\n"
-            f"   DIF 正方向比例: {dif_r:.0f}%\n\n"
+            f"   🔴红区(DIF正): {red_r:.0f}%\n"
+            f"   🟢绿区(DIF负): {green_r:.0f}%\n\n"
             f"════════════════════════════════════════════\n"
             f"📋 操作建议:\n\n{advice}\n\n"
         )
