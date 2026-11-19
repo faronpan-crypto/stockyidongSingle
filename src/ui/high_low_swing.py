@@ -6717,12 +6717,34 @@ def _open_tzero_kline(code, name, reason, app=None):
                                 })
                             except Exception: pass
                     except Exception as e2:
-                        win.after(0, lambda: tk.messagebox.showerror("错误",
-                            f"拉取K线失败:\n1. akshare: {e}\n2. 腾讯: {e2}", parent=win))
-                        return
+                        print(f"[做TK线] 腾讯降级也失败: {e2}")
+
+                # 最终降级: 新浪日线 scale=240 (我们已验证最稳)
+                if len(rows) < 10:
+                    try:
+                        import requests as _r2
+                        prefix = "sh" if code_s.startswith(("5", "6")) else "sz"
+                        url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={prefix}{code_s}&scale=240&ma=no&datalen=120"
+                        r = _r2.get(url, timeout=10)
+                        import json as _json
+                        klines = _json.loads(r.text)
+                        for k in klines:
+                            try:
+                                rows.append({
+                                    "date": str(k["day"])[:10],  # "2026-11-19 15:00:00" → "2026-11-19"
+                                    "open": float(k["open"]),
+                                    "close": float(k["close"]),
+                                    "high": float(k["high"]),
+                                    "low": float(k["low"]),
+                                    "vol": float(k.get("volume", 0)),
+                                })
+                            except Exception: pass
+                    except Exception as e3:
+                        print(f"[做TK线] 新浪日线降级也失败: {e3}")
 
                 if len(rows) < 10:
-                    win.after(0, lambda: tk.messagebox.showerror("错误", f"K线数据仅 {len(rows)} 条, 无法画箱体", parent=win))
+                    win.after(0, lambda: tk.messagebox.showerror("错误",
+                        f"K线数据仅 {len(rows)} 条 (akshare/腾讯/新浪 三路均失败), 无法画箱体", parent=win))
                     return
 
                 # 2. 计算箱体通道 (动态滚动)

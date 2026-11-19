@@ -30,6 +30,88 @@ except Exception:
     _USE_BS = False
 
 # ═══════════════════════════════════════════════════════════════
+# 📚 全 A 股代码库 — AKShare + 本地 CSV 缓存 (5500+只)
+# ═══════════════════════════════════════════════════════════════
+
+_A_SHARE_CSV = os.path.join(os.path.expanduser("~"), ".stockyidong_a_share.csv")
+_A_SHARE_TTL_SEC = 24 * 3600  # 缓存 24h
+
+# 指数 + ETF 补充 (AKShare stock_info_a_code_name 不含)
+_INDEX_ETF_EXTRA = [
+    # 主要指数 (新浪支持)
+    ("000001", "上证指数"), ("399001", "深证成指"), ("399006", "创业板指"),
+    ("000688", "科创50"), ("000016", "上证50"), ("000905", "中证500"),
+    ("000852", "中证1000"), ("000300", "沪深300"), ("000019", "黄金9999"),
+    ("399300", "沪深300(深)"), ("399905", "中证500(深)"),
+    # 主流 ETF
+    ("510300", "沪深300ETF"), ("510500", "中证500ETF"), ("588000", "科创50ETF"),
+    ("510050", "上证50ETF"), ("512100", "中证1000ETF"),
+    ("512480", "半导体ETF"), ("515070", "人工智能ETF"), ("512000", "券商ETF"),
+    ("512170", "医疗ETF"), ("512660", "军工ETF"), ("515790", "光伏ETF"),
+    ("515030", "新能源车ETF"), ("512880", "证券ETF"), ("518880", "黄金ETF"),
+    ("513100", "纳指ETF"), ("513500", "标普ETF"), ("513050", "中概ETF"),
+    ("159915", "创业板ETF"), ("159949", "创业板50ETF"), ("159919", "沪深300ETF"),
+]
+
+def load_all_stocks(force_refresh=False):
+    """
+    返回 [(code, name), ...] — 含全 A 股 + 指数 + ETF
+    优先读本地 CSV (秒开), 过期/强制则 AKShare 刷新 (5s)
+    """
+    result = []
+
+    # 1. 先加指数+ETF (固定, 不依赖网络)
+    result.extend(_INDEX_ETF_EXTRA)
+
+    # 2. 全 A 股: 读缓存 / AKShare 刷新
+    need_fetch = force_refresh or not os.path.exists(_A_SHARE_CSV)
+    if not need_fetch and os.path.exists(_A_SHARE_CSV):
+        mtime = os.path.getmtime(_A_SHARE_CSV)
+        if time.time() - mtime > _A_SHARE_TTL_SEC:
+            need_fetch = True
+
+    if need_fetch:
+        try:
+            import akshare as ak
+            df = ak.stock_info_a_code_name()
+            if df is not None and len(df) > 1000:
+                df.to_csv(_A_SHARE_CSV, index=False)
+                for _, row in df.iterrows():
+                    code = str(row['code']).strip()
+                    name = str(row['name']).strip()
+                    if len(code) == 6 and name:
+                        result.append((code, name))
+        except Exception:
+            pass  # 网络挂了就只用缓存
+
+    # 3. 读已有缓存兜底
+    if not need_fetch or not any(c in ["600519"] for c, _ in result):
+        if os.path.exists(_A_SHARE_CSV):
+            try:
+                df = pd.read_csv(_A_SHARE_CSV, dtype={'code': str})
+                for _, row in df.iterrows():
+                    code = str(row.get('code', '')).strip()
+                    name = str(row.get('name', '')).strip()
+                    if len(code) == 6 and name:
+                        result.append((code, name))
+            except Exception:
+                pass
+
+    # 4. 去重 (code 唯一, 指数/ETF 优先)
+    seen = set()
+    dedup = []
+    for code, name in result:
+        if code not in seen:
+            seen.add(code)
+            dedup.append((code, name))
+
+    return dedup
+
+def format_stock_options(stocks):
+    """把 [(code, name), ...] 转成下拉框用的 ["code name", ...]"""
+    return [f"{c} {n}" for c, n in stocks]
+
+# ═══════════════════════════════════════════════════════════════
 # 📡 数据层 — 新浪直连 API (分钟级, 东方财富已挂)
 # ═══════════════════════════════════════════════════════════════
 
@@ -620,41 +702,116 @@ def show_t_strategy_backtest_dialog(parent=None, default_codes=None):
     🎯 主入口: 做T策略回测 Dialog
 
     Args:
-        parent: 父窗口 (None 则新建 Tk)
+        parent: 主程序 App 实例 (有 .root + .holding_stocks_X) 或 Toplevel
         default_codes: 默认股票列表 ["600519","300750",...]
     """
     if parent is None:
         parent = tk.Tk()
         parent.withdraw()
 
-    win = tk.Toplevel(parent) if parent.winfo_exists() else tk.Tk()
-    win.title("🎯 做T策略回测 — 早买午卖量化统计 + AI 解读")
+    # ── 📥 从 parent (App 实例) 挖真实股票池 ──
+    _INJECTED_CODES = []   # [(code, name, source), ...]
+    _INJECT_HOLDING_COUNT = 0
+    _INJECT_HOT_COUNT = 0
+
+    def _collect_from_main_app():
+        items = []
+        try:
+            # parent 可能是 App 实例 (有 root + holding_stocks)
+            # 或者是 Toplevel (只有 tk 窗口属性)
+            app_obj = parent
+            if not hasattr(app_obj, 'holding_stocks'):
+                # 试试 parent.app 或 parent.master
+                app_obj = getattr(parent, 'app', None) or getattr(parent, 'master', None) or parent
+
+            # 遍历所有 holding_stocks_X 数组 (持仓/龙头/15Min/Main/同花顺/持仓1-8 等)
+            nonlocal _INJECT_HOLDING_COUNT
+            for attr_name in dir(app_obj):
+                if attr_name.startswith('holding_stocks') and isinstance(getattr(app_obj, attr_name, None), list):
+                    # 从属性名推断 Tab 来源
+                    tab_src = {
+                        'holding_stocks': '持仓Tab',
+                        'holding_stocks_2': '龙头股Tab',
+                        'holding_stocks_3': '15MinTab',
+                        'holding_stocks_4': 'MainTab',
+                        'holding_stocks_5': '持仓历史股Tab',
+                        'holding_stocks_6': '同花顺Tab',
+                    }.get(attr_name, attr_name)
+                    arr = getattr(app_obj, attr_name)
+                    for item in arr:
+                        if item and isinstance(item, (tuple, list)) and len(item) >= 2:
+                            name, code = str(item[0]).strip(), str(item[1]).strip()
+                            if code and re.fullmatch(r"\d{6}", code):
+                                items.append((code, name, tab_src))
+                                _INJECT_HOLDING_COUNT += 1
+        except Exception as e:
+            print(f"[做TDialog] 挖持仓失败: {e}")
+
+        # 方案2: 爬东方财富热榜 (索菱股份等在里面) — 后台线程
+        try:
+            import akshare as _ak
+            import threading as _thr
+            def _bg_fetch_hot():
+                nonlocal _INJECT_HOT_COUNT
+                try:
+                    hdf = _ak.stock_hot_rank_em()
+                    for _, row in hdf.head(30).iterrows():
+                        raw_code = str(row.get('代码', ''))  # "SZ002242"
+                        m = re.search(r'(\d{6})', raw_code)
+                        code = m.group(1) if m else raw_code[-6:]
+                        name = str(row.get('股票名称', '')).strip()
+                        if code and re.fullmatch(r"\d{6}", code):
+                            items.append((code, name, "东方财富热榜"))
+                            _INJECT_HOT_COUNT += 1
+                except Exception:
+                    pass
+            _thr.Thread(target=_bg_fetch_hot, daemon=True).start()
+        except Exception:
+            pass
+
+        return items
+
+    _INJECTED_CODES = _collect_from_main_app()
+
+    # 窗口 parent: 如果 parent 有 .root (App实例), 用它的 root
+    win_parent = getattr(parent, 'root', None) or (parent.winfo_toplevel() if hasattr(parent, 'winfo_toplevel') else parent)
+    win = tk.Toplevel(win_parent) if hasattr(win_parent, 'winfo_exists') and win_parent.winfo_exists() else tk.Tk()
+    win.title(f"🎯 做T策略回测 — 挖了 {_INJECT_HOLDING_COUNT} 只持仓股 + {_INJECT_HOT_COUNT} 只热榜")
     win.geometry("1280x820")
     win.configure(bg="#FAFAFA")
     win.attributes('-topmost', True)
 
-    # ═══════════ 顶部: 配置区 ═══════════
+    # ═══════════ 顶部: 配置区 (三独立下拉: 模式 + 买 + 卖 + gap) ═══════════
     ctrl = tk.Frame(win, bg="#E3F2FD", padx=10, pady=8)
     ctrl.pack(fill=tk.X)
 
     tk.Label(ctrl, text="🎯 做T策略回测", bg="#E3F2FD",
              fg="#01579B", font=("", 13, "bold")).pack(side=tk.LEFT, padx=(0, 12))
 
-    # 策略选择 — 分两类显示
-    tk.Label(ctrl, text="策略:", bg="#E3F2FD").pack(side=tk.LEFT)
-    # 构造下拉框选项, 兼容 INTRADAY (4元素) 和 T1_TRADE (5元素)
-    strat_options = []
-    strat_options.append("── 底仓对冲 (日内合法, 先卖后买) ──")
-    for s in INTRADAY_STRATEGIES:
-        strat_options.append(f"    INTRADAY: {s[0]}卖底仓 → {s[1]}买回")
-    strat_options.append("── T+N 隔日交易 (完全合规, A股T+1) ──")
-    for s in T1_TRADE_STRATEGIES:
-        strat_options.append(f"    T+{s[2]}: {s[0]}买 → T+{s[2]} {s[1]}卖")
-    default_strat_label = strat_options[2]  # 第一个 INTRADAY
-    strat_var = tk.StringVar(value=default_strat_label)
-    strat_cb = ttk.Combobox(ctrl, textvariable=strat_var, values=strat_options,
-                            width=42, state="readonly")
-    strat_cb.pack(side=tk.LEFT, padx=(2, 12))
+    # 模式下拉
+    tk.Label(ctrl, text="模式:", bg="#E3F2FD").pack(side=tk.LEFT)
+    mode_var = tk.StringVar(value="T+1 隔日")
+    mode_cb = ttk.Combobox(ctrl, textvariable=mode_var, state="readonly", width=10,
+                           values=["底仓对冲", "T+1 隔日", "T+2 隔日", "T+3 隔日"])
+    mode_cb.pack(side=tk.LEFT, padx=(2, 8))
+
+    # 买时刻
+    tk.Label(ctrl, text="买时刻:", bg="#E3F2FD", fg="#C62828").pack(side=tk.LEFT)
+    buy_var = tk.StringVar(value="09:45")
+    buy_cb = ttk.Combobox(ctrl, textvariable=buy_var, state="readonly", width=7,
+                          values=T_15MIN_TIMES)
+    buy_cb.pack(side=tk.LEFT, padx=(2, 4))
+
+    tk.Label(ctrl, text="→", bg="#E3F2FD", font=("", 12, "bold")).pack(side=tk.LEFT)
+
+    # 卖时刻
+    tk.Label(ctrl, text="卖时刻:", bg="#E3F2FD", fg="#2E7D32").pack(side=tk.LEFT)
+    sell_var = tk.StringVar(value="14:45")
+    sell_cb = ttk.Combobox(ctrl, textvariable=sell_var, state="readonly", width=7,
+                           values=T_15MIN_TIMES)
+    sell_cb.pack(side=tk.LEFT, padx=(2, 12))
+
+    # gap 天数 (只在 T+N 模式显示, 简化处理: mode 名字里带数字就自动取)
 
     # 周期
     tk.Label(ctrl, text="窗口:", bg="#E3F2FD").pack(side=tk.LEFT)
@@ -688,21 +845,77 @@ def show_t_strategy_backtest_dialog(parent=None, default_codes=None):
     left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 8))
     left.pack_propagate(False)
 
-    # 🛠️ 下拉可输入 Combobox (和主程序一致)
-    tk.Label(left, text="🔍 搜索/输入 (6位代码)", bg="#FAFAFA",
+    # 🛠️ 下拉可输入 Combobox — 全 A 股 5500+ 只 + 指数 + ETF (带搜索过滤)
+    tk.Label(left, text="🔍 搜索/输入 (代码或名称)", bg="#FAFAFA",
              font=("", 10, "bold")).pack(anchor="w")
 
-    _POPULAR_STOCKS = [
-        "600519 贵州茅台", "000858 五粮液", "601318 中国平安",
-        "000333 美的集团", "002415 海康威视", "600276 恒瑞医药",
-        "300750 宁德时代", "002594 比亚迪", "300014 亿纬锂能",
-        "600900 长江电力", "600036 招商银行", "601899 紫金矿业",
-        "000001 上证指数", "399001 深证成指", "399006 创业板指",
-        "510300 沪深300ETF", "510500 中证500ETF", "588000 科创50ETF",
-        "512480 半导体ETF", "512000 券商ETF", "512170 医疗ETF",
+    # 后台加载大列表 (不阻塞 UI)
+    _ALL_STOCKS = []
+    def _bg_load_stocks():
+        nonlocal _ALL_STOCKS
+        try:
+            _ALL_STOCKS = load_all_stocks()
+        except Exception:
+            _ALL_STOCKS = []
+    threading.Thread(target=_bg_load_stocks, daemon=True).start()
+
+    # 先塞一批 (立刻有下拉箭头, 不依赖后台加载 5606 只)
+    # ══ 1. 先放从主程序 parent 挖来的真实股票 (带来源标签) ══
+    _injected_opts = []
+    _seen = set()
+    for code, name, src in _INJECTED_CODES:
+        if code not in _seen and len(_injected_opts) < 80:
+            _seen.add(code)
+            tag = "📦" if "持仓" in src else "🔥" if "热榜" in src else "⭐"
+            _injected_opts.append(f"{code} {name} {tag}")
+
+    # ══ 2. 硬编码热门 (挖不到主程序时兜底) ══
+    _HOT_INITIAL = [
+        # ══ 持仓/资讯/龙头股 (高频出现) ══
+        "600519 贵州茅台", "300750 宁德时代", "002594 比亚迪",
+        "600900 长江电力", "600036 招商银行", "601318 中国平安",
+        "000858 五粮液", "000333 美的集团", "600276 恒瑞医药",
+        "002415 海康威视", "601899 紫金矿业", "300014 亿纬锂能",
+        "601012 隆基绿能", "002460 赣锋锂业", "000002 万科A",
+        "600809 山西汾酒", "000568 泸州老窖", "600030 中信证券",
+        "300760 迈瑞医疗", "000538 云南白药", "600196 复星医药",
+        "300015 爱尔眼科", "601166 兴业银行", "600031 三一重工",
+        "000725 京东方A", "002475 立讯精密", "300059 东方财富",
+        # ══ 半导体/AI/新能源热门 ══
+        "688981 中芯国际", "603986 兆易创新", "300782 卓胜微",
+        "603290 斯达半导", "300223 北京君正", "002049 紫光国微",
+        "688012 中微公司", "300274 阳光电源", "002129 中环股份",
+        "600438 通威股份", "002218 拓日新能", "300124 汇川技术",
     ]
-    _stock_cb = ttk.Combobox(left, values=_POPULAR_STOCKS, width=32, state="normal")
+
+    # 合并: 主程序注入优先 → 硬编码热门 → 指数/ETF
+    _INITIAL_OPTIONS = (
+        _injected_opts
+        + [o for o in _HOT_INITIAL if not any(o.startswith(c + " ") for c,_,_ in _INJECTED_CODES)]
+        + format_stock_options(_INDEX_ETF_EXTRA)
+    )
+
+    # 把注入的也加到 _ALL_STOCKS (让搜索过滤能找到)
+    for code, name, _src in _INJECTED_CODES:
+        if code not in _seen:
+            _ALL_STOCKS.append((code, name))
+            _seen.add(code)
+
+    _stock_cb = ttk.Combobox(left, values=_INITIAL_OPTIONS, width=32, state="normal")
     _stock_cb.pack(fill=tk.X, pady=(4, 2))
+
+    def _on_cb_key(e):
+        """用户键入时动态过滤下拉 (从 5606 只里查)"""
+        q = _stock_cb.get().strip()
+        if not q or len(_ALL_STOCKS) < 100:
+            return  # 后台还没加载完, 保留初始列表
+        ql = q.lower()
+        matched = [(c, n) for c, n in _ALL_STOCKS
+                   if c.startswith(q) or ql in n.lower()]
+        if matched:
+            _stock_cb['values'] = format_stock_options(matched[:200])
+
+    _stock_cb.bind("<KeyRelease>", _on_cb_key)
 
     _btn_row = tk.Frame(left, bg="#FAFAFA")
     _btn_row.pack(fill=tk.X, pady=(0, 4))
@@ -759,9 +972,11 @@ def show_t_strategy_backtest_dialog(parent=None, default_codes=None):
 
     def _refresh_list():
         _listbox.delete(0, tk.END)
+        # 快速 name lookup (用 dict 避免每次遍历 5500 只)
+        name_map = dict(_ALL_STOCKS) if _ALL_STOCKS else {}
         for c in _selected_codes:
-            matched = [s for s in _POPULAR_STOCKS if s.startswith(c + " ")]
-            _listbox.insert(tk.END, matched[0] if matched else c)
+            n = name_map.get(c, "")
+            _listbox.insert(tk.END, f"{c} {n}".strip())
         _lbl_selected.config(text=f"📋 已选标的 ({len(_selected_codes)})")
 
     _stock_cb.bind("<Return>", lambda e: _add_code())
@@ -856,34 +1071,23 @@ def show_t_strategy_backtest_dialog(parent=None, default_codes=None):
         return []
 
     def _resolve_strategy():
-        """从 strat_var 下拉框文本解析回策略 tuple"""
-        sel = strat_var.get()
+        """从三个独立下拉框 (模式 + 买 + 卖) 组合出策略 tuple"""
+        m = mode_var.get()
+        bt = buy_var.get()
+        st = sell_var.get()
 
-        # 跳过分隔线
-        if '──' in sel or not sel.strip():
-            return None  # None = 自动跑两种模式选最优
+        # 底仓对冲: 先卖后买 → INTRADAY(卖时刻, 买时刻, label)
+        if "底仓" in m:
+            # INTRADAY 模式: 第一个 tuple 元素是 sell_t (先卖底仓), 第二个是 buy_t (后买回)
+            return ('INTRADAY', st, bt, f'底仓对冲: {st}卖底仓→{bt}买回')
 
-        # INTRADAY: "INTRADAY: 10:00卖底仓 → 14:30买回"
-        if 'INTRADAY' in sel:
-            for s in INTRADAY_STRATEGIES:
-                # 匹配时间点
-                if f"{s[0]}卖底仓" in sel and f"{s[1]}买回" in sel:
-                    return ('INTRADAY',) + s
-            # fallback: 取第一个
-            return ('INTRADAY',) + INTRADAY_STRATEGIES[0]
-
-        # T1_TRADE: "T+1: 09:45买 → T+1 14:45卖"
-        if 'T+' in sel:
-            import re as _re
-            m = _re.search(r'T\+(\d+)', sel)
-            gap = int(m.group(1)) if m else 1
-            for s in T1_TRADE_STRATEGIES:
-                if s[2] == gap and f"{s[0]}买" in sel and f"{s[1]}卖" in sel:
-                    return ('T1_TRADE',) + s
-            # fallback
-            return ('T1_TRADE',) + T1_TRADE_STRATEGIES[0]
-
-        return None  # None → 自动选最优
+        # T+N 隔日: 买 → 卖
+        import re as _re
+        gap = 1
+        _m = _re.search(r'T\+(\d+)', m)
+        if _m:
+            gap = int(_m.group(1))
+        return ('T1_TRADE', bt, st, gap, f'T+{gap}: {bt}买→T+{gap} {st}卖')
 
     def _render_results(results):
         """渲染回测结果到 UI"""

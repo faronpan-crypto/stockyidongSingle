@@ -381,6 +381,8 @@ from ui.tab_warning import WarningMixin
 from ui.high_low_swing import show_t_zero_helper
 from ui.dialog_t_strategy import show_t_strategy_backtest_dialog
 from ui.dialog_macd_panel import show_macd_panel_dialog
+from ui.dialog_market_climate import show_market_climate_dialog
+from ui.dialog_n_pattern import show_n_pattern_dialog
 from ui.tab_cangwei import CangweiMixin
 from ui.tab_wencai import WencaiMixin
 from ui.tab_hot import HotMixin
@@ -5051,7 +5053,9 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("🎯做T", 8, lambda: show_t_zero_helper(self.root, app=self)),
                 ("📈均线买入", 8, self.show_ma_buy_monitor_dialog),
                 ("🧊冰点修复", 8, self.show_freeze_repair_monitor_dialog),
-                ("🔬做T回测", 8, lambda: show_t_strategy_backtest_dialog(self.root)),
+                ("🔬做T回测", 8, lambda: show_t_strategy_backtest_dialog(self)),
+                ("🌤️气候面板", 8, lambda: show_market_climate_dialog(self.root)),
+                ("📈做N战法", 8, lambda: show_n_pattern_dialog(self.root)),
                 ("📈MACD监控", 8, lambda: show_macd_panel_dialog(self.root)),
             ]
         except Exception as _e4:
