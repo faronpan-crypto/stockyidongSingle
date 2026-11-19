@@ -18,6 +18,378 @@ _KLINE_CACHE = {}          # (code, kind, days) → (df, timestamp)
 _KLINE_CACHE_TTL = 300     # 5 分钟过期
 _CN_MARKETDATA_FAIL = False  # 🆕 标记东方财富 index_zh_a_hist 是否已失败(一直挂则跳过)
 
+# ── 🆕 分钟级缓存 (盘中规律分析用) ──
+_MIN_CACHE = {}            # (sina_symbol, scale) → (df, timestamp)
+_MIN_CACHE_TTL = 120       # 2 分钟过期 (盘中会变)
+
+
+# ═══════════════════════════════════════════════════════════════
+# 🆕 盘中分钟级数据获取 (新浪直连 API, 东方财富分钟接口已挂)
+# ═══════════════════════════════════════════════════════════════
+
+def _to_sina_symbol(code, kind="index"):
+    """把 code 转成新浪格式 sh/sz + 6位数字"""
+    code = str(code).strip()
+    # 指数: 000/88/89 → sh, 399 → sz
+    if code.startswith("000") or code.startswith("88") or code.startswith("89"):
+        return f"sh{code}"
+    if code.startswith("000688"):   # 科创50
+        return f"sh{code}"
+    if code.startswith("399"):
+        return f"sz{code}"
+    # ETF: 51/52/58 → sh, 15/16 → sz
+    if kind in ("etf",):
+        if code.startswith(("51", "52", "58")):
+            return f"sh{code}"
+        return f"sz{code}"
+    # 个股/通用
+    if code.startswith("6"):
+        return f"sh{code}"
+    return f"sz{code}"
+
+
+def fetch_minute_data_sina(code, kind="index", scale=15, datalen=1023):
+    """
+    🕐 拉分钟级数据 (新浪 CN_MarketData, 东方财富分钟接口已挂)
+
+    Args:
+        code: 6位代码, 如 "000001"
+        kind: index / etf / stock (用于判断 sh/sz 前缀)
+        scale: 1/5/15/30/60 (分钟)
+        datalen: 最大 1023 (新浪限制)
+
+    Returns:
+        DataFrame with columns: day, date, time, open, high, low, close, volume, pct_change
+        or None on failure
+    """
+    import pandas as _pd
+    import requests as _r
+    import json as _json
+
+    sina_symbol = _to_sina_symbol(code, kind)
+    cache_key = (sina_symbol, scale, datalen)
+    now = _time.time()
+    if cache_key in _MIN_CACHE:
+        _cdf, _cts = _MIN_CACHE[cache_key]
+        if now - _cts < _MIN_CACHE_TTL and _cdf is not None:
+            print(f"[minute] 🆕 命中缓存 {sina_symbol} {scale}min: {len(_cdf)}行")
+            return _cdf.copy()
+
+    url = (f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/"
+           f"CN_MarketData.getKLineData?symbol={sina_symbol}&scale={scale}&ma=no&datalen={datalen}")
+    try:
+        resp = _r.get(url, timeout=15,
+                      headers={'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)'})
+        if resp.status_code != 200 or not resp.text.strip():
+            print(f"[minute] ❌ 新浪 API 失败 status={resp.status_code}")
+            return None
+        data = _json.loads(resp.text)
+    except Exception as e:
+        print(f"[minute] ❌ 请求失败: {type(e).__name__}: {str(e)[:120]}")
+        return None
+
+    if not data:
+        print(f"[minute] ❌ 返回空数据")
+        return None
+
+    df = _pd.DataFrame(data)
+    for c in ['open', 'high', 'low', 'close', 'volume']:
+        if c in df.columns:
+            df[c] = _pd.to_numeric(df[c], errors='coerce')
+    df['day'] = _pd.to_datetime(df['day'])
+    df['date'] = df['day'].dt.date
+    df['time'] = df['day'].dt.strftime('%H:%M')
+    df = df.sort_values('day').reset_index(drop=True)
+
+    # 计算每根 K 线的涨跌幅 (close vs open)
+    df['pct_change'] = (df['close'] - df['open']) / df['open'] * 100
+
+    _MIN_CACHE[cache_key] = (df.copy(), now)
+    print(f"[minute] ✅ {sina_symbol} {scale}min: {len(df)}行, "
+          f"{df['date'].iloc[0]} → {df['date'].iloc[-1]}")
+    return df
+
+
+# ═══════════════════════════════════════════════════════════════
+# 🕐 盘中规律核心分析 — 暴涨暴跌时间段统计 + 做T建议
+# ═══════════════════════════════════════════════════════════════
+
+# 交易窗口定义 (不同周期)
+_WINDOWS_15 = [
+    ('09:30', '09:45', '09:30-09:45'), ('09:45', '10:00', '09:45-10:00'),
+    ('10:00', '10:15', '10:00-10:15'), ('10:15', '10:30', '10:15-10:30'),
+    ('10:30', '10:45', '10:30-10:45'), ('10:45', '11:00', '10:45-11:00'),
+    ('11:00', '11:15', '11:00-11:15'), ('11:15', '11:30', '11:15-11:30'),
+    ('13:00', '13:15', '13:00-13:15'), ('13:15', '13:30', '13:15-13:30'),
+    ('13:30', '13:45', '13:30-13:45'), ('13:45', '14:00', '13:45-14:00'),
+    ('14:00', '14:15', '14:00-14:15'), ('14:15', '14:30', '14:15-14:30'),
+    ('14:30', '14:45', '14:30-14:45'), ('14:45', '15:00', '14:45-15:00'),
+]
+
+_WINDOWS_30 = [
+    ('09:30', '10:00', '09:30-10:00'), ('10:00', '10:30', '10:00-10:30'),
+    ('10:30', '11:00', '10:30-11:00'), ('11:00', '11:30', '11:00-11:30'),
+    ('13:00', '13:30', '13:00-13:30'), ('13:30', '14:00', '13:30-14:00'),
+    ('14:00', '14:30', '14:00-14:30'), ('14:30', '15:00', '14:30-15:00'),
+]
+
+_WINDOWS_60 = [
+    ('09:30', '10:30', '09:30-10:30'), ('10:30', '11:30', '10:30-11:30'),
+    ('13:00', '14:00', '13:00-14:00'), ('14:00', '15:00', '14:00-15:00'),
+]
+
+
+def _assign_window(time_str, scale=15):
+    """把 time 字符串归到对应窗口标签"""
+    windows = {15: _WINDOWS_15, 30: _WINDOWS_30, 60: _WINDOWS_60}.get(scale, _WINDOWS_15)
+    for start, end, label in windows:
+        if start <= time_str < end or (end == '15:00' and time_str == '15:00'):
+            return label
+    return None
+
+
+def analyze_intraday_patterns(code, kind="index", scale=15, threshold=0.5,
+                              windows_list=None, df_raw=None):
+    """
+    🕐 盘中规律统计核心
+
+    Args:
+        code: 6位代码
+        kind: index/etf/stock
+        scale: 15/30/60 (分钟窗口大小)
+        threshold: 暴涨暴跌阈值 (%)
+        windows_list: [10, 60, 250] — 不同天数窗口
+        df_raw: 已拉好的 df (可选, 不重复拉)
+
+    Returns:
+        dict: {
+            "code", "kind", "scale", "threshold",
+            "date_range": (start, end), "trade_days": N,
+            "windows": {窗口标签: {...统计...}},
+            "by_days": {10: {...}, 60: {...}, 250: {...}},  # 不同天数窗口
+            "suggestions": [...做T建议...],
+            "no_trade_periods": [...完全下行窗口...],
+            "t_optimal": [...最佳做T时间段...],
+        }
+    """
+    import pandas as pd
+    import numpy as np
+
+    if windows_list is None:
+        windows_list = [10, 60, 250]
+
+    if df_raw is None:
+        df_raw = fetch_minute_data_sina(code, kind=kind, scale=scale, datalen=1023)
+    if df_raw is None or len(df_raw) < 100:
+        return {"error": "分钟数据不足", "ok": False}
+
+    df = df_raw.copy()
+    df['window'] = df['time'].apply(lambda t: _assign_window(t, scale))
+    df = df.dropna(subset=['window'])
+    df['up_burst'] = df['pct_change'] >= threshold
+    df['down_burst'] = df['pct_change'] <= -threshold
+
+    trade_dates = sorted(df['date'].unique())
+    trade_days = len(trade_dates)
+
+    result = {
+        "ok": True,
+        "code": code,
+        "kind": kind,
+        "scale": scale,
+        "threshold": threshold,
+        "date_range": (str(trade_dates[0]), str(trade_dates[-1])),
+        "trade_days": trade_days,
+        "windows": {},
+        "by_days": {},
+        "suggestions": [],
+        "no_trade_periods": [],
+        "t_optimal": [],
+    }
+
+    # ═══ 1. 全周期窗口统计 ═══
+    grouped = df.groupby('window').agg(
+        total=('window', 'count'),
+        up_count=('up_burst', 'sum'),
+        down_count=('down_burst', 'sum'),
+        avg_pct=('pct_change', 'mean'),
+        max_up=('pct_change', 'max'),
+        max_down=('pct_change', 'min'),
+        median_pct=('pct_change', 'median'),
+    )
+    grouped['up_rate'] = (grouped['up_count'] / grouped['total'] * 100).round(1)
+    grouped['down_rate'] = (grouped['down_count'] / grouped['total'] * 100).round(1)
+    grouped['burst_rate'] = ((grouped['up_count'] + grouped['down_count']) / grouped['total'] * 100).round(1)
+    grouped['win_rate'] = (grouped['avg_pct'] > 0).astype(float) * 100  # 窗口上涨率
+
+    # 按窗口时间排序
+    window_order = [w[2] for w in {15: _WINDOWS_15, 30: _WINDOWS_30, 60: _WINDOWS_60}.get(scale, _WINDOWS_15)]
+    grouped = grouped.reindex([w for w in window_order if w in grouped.index])
+
+    for win_label, row in grouped.iterrows():
+        result["windows"][win_label] = {
+            "total": int(row['total']),
+            "up_count": int(row['up_count']),
+            "down_count": int(row['down_count']),
+            "up_rate": float(row['up_rate']),
+            "down_rate": float(row['down_rate']),
+            "burst_rate": float(row['burst_rate']),
+            "avg_pct": float(row['avg_pct']),
+            "median_pct": float(row['median_pct']),
+            "max_up": float(row['max_up']),
+            "max_down": float(row['max_down']),
+        }
+
+    # ═══ 2. 多天数窗口 (10天/60天/250天) 统计 ═══
+    for ndays in windows_list:
+        if trade_days < 5:
+            continue
+        # 取最后 min(ndays, trade_days) 个交易日
+        take_dates = trade_dates[-min(ndays, trade_days):]
+        sub = df[df['date'].isin(take_dates)].copy()
+        sub_trade_days = len(take_dates)
+
+        sub_grouped = sub.groupby('window').agg(
+            total=('window', 'count'),
+            up_count=('up_burst', 'sum'),
+            down_count=('down_burst', 'sum'),
+            avg_pct=('pct_change', 'mean'),
+            up_rate=('up_burst', 'mean'),
+            down_rate=('down_burst', 'mean'),
+        )
+        sub_grouped['up_rate'] = (sub_grouped['up_rate'] * 100).round(1)
+        sub_grouped['down_rate'] = (sub_grouped['down_rate'] * 100).round(1)
+        sub_grouped = sub_grouped.reindex([w for w in window_order if w in sub_grouped.index])
+
+        result["by_days"][ndays] = {
+            "trade_days": sub_trade_days,
+            "date_range": (str(take_dates[0]), str(take_dates[-1])),
+            "up_windows": sub_grouped['up_count'].sum(),
+            "down_windows": sub_grouped['down_count'].sum(),
+            "top_up": sub_grouped.nlargest(3, 'up_rate')[['up_rate', 'avg_pct']].to_dict(),
+            "top_down": sub_grouped.nlargest(3, 'down_rate')[['down_rate', 'avg_pct']].to_dict(),
+        }
+
+    # ═══ 3. 做T建议 (核心输出) ═══
+    suggestions = []
+    no_trade_periods = []
+    t_optimal = []
+
+    # 按 up_rate 排序找最佳做T窗口
+    sorted_up = sorted(result["windows"].items(),
+                       key=lambda x: -x[1]['up_rate'])
+    sorted_down = sorted(result["windows"].items(),
+                         key=lambda x: -x[1]['down_rate'])
+
+    # 完全向下的窗口 (avg_pct < -0.1% 且 up_rate < 15%) → 不建议做T
+    for label, stats in result["windows"].items():
+        if stats['avg_pct'] < -0.1 and stats['up_rate'] < 15:
+            no_trade_periods.append({
+                "window": label,
+                "avg_pct": stats['avg_pct'],
+                "up_rate": stats['up_rate'],
+                "max_down": stats['max_down'],
+            })
+
+    # 最佳做T窗口: up_rate >= 30% 且 avg_pct > 0.1%
+    for label, stats in sorted_up:
+        if stats['up_rate'] >= 30 and stats['avg_pct'] > 0.1:
+            t_optimal.append({
+                "window": label,
+                "up_rate": stats['up_rate'],
+                "avg_pct": stats['avg_pct'],
+                "trigger": f"{stats['up_rate']:.0f}%概率拉涨≥{threshold}%",
+            })
+        elif stats['up_rate'] >= 20 and stats['avg_pct'] > 0.05:
+            # 次级候选
+            t_optimal.append({
+                "window": label,
+                "up_rate": stats['up_rate'],
+                "avg_pct": stats['avg_pct'],
+                "trigger": f"{stats['up_rate']:.0f}%概率",
+            })
+
+    # 生成自然语言建议
+    if t_optimal:
+        top1 = t_optimal[0]
+        suggestions.append(
+            f"✅ 🎯 最佳做T窗口: {top1['window']} — 历史 {top1['up_rate']:.0f}% 概率 "
+            f"涨 ≥{threshold}%, 均涨幅 {top1['avg_pct']:+.2f}%"
+        )
+        if len(t_optimal) >= 2:
+            top2 = t_optimal[1]
+            suggestions.append(
+                f"✅ 🥈 次优做T窗口: {top2['window']} — {top2['up_rate']:.0f}% 概率"
+            )
+
+    if no_trade_periods:
+        worst = sorted(no_trade_periods, key=lambda x: x['avg_pct'])[0]
+        suggestions.append(
+            f"❌ 🛑 完全下行窗口: {worst['window']} — 均跌 {worst['avg_pct']:+.2f}%, "
+            f"暴涨概率仅 {worst['up_rate']:.0f}% → 不建议做T, 观望为主"
+        )
+
+    # 早/中/尾盘时段特征
+    morning_windows = [w for w in window_order if w and w < '11:30']
+    afternoon_windows = [w for w in window_order if w and w >= '13:00']
+    early_morning = [w for w in window_order if w and w.startswith('09')]
+    late_afternoon = [w for w in window_order if w and w.startswith('14')]
+
+    def _avg_rate(window_labels, metric):
+        vals = []
+        for w in window_labels:
+            s = result["windows"].get(w)
+            if s:
+                vals.append(s[metric])
+        return np.mean(vals) if vals else 0
+
+    morning_up = _avg_rate(morning_windows, 'up_rate')
+    afternoon_up = _avg_rate(afternoon_windows, 'up_rate')
+    early_up = _avg_rate(early_morning, 'up_rate')
+    late_up = _avg_rate(late_afternoon, 'up_rate')
+
+    if morning_up > afternoon_up + 3:
+        suggestions.append(f"📊 上午段暴涨概率({morning_up:.0f}%) > 下午段({afternoon_up:.0f}%) → 早盘做T更安全")
+    elif afternoon_up > morning_up + 3:
+        suggestions.append(f"📊 下午段暴涨概率({afternoon_up:.0f}%) > 上午段({morning_up:.0f}%) → 尾盘做T机会多")
+
+    if early_up > 35:
+        suggestions.append(f"🔥 开盘后30分钟暴涨概率 {early_up:.0f}% 最高 → 开盘集合竞价后盯紧, 9:30-10:00 是黄金做T窗口")
+    if late_up > 35:
+        suggestions.append(f"⏰ 尾盘14点后暴涨概率 {late_up:.0f}% 高 → 尾盘异动多, 适合超短线做T")
+
+    # 暴跌特征
+    worst_morning = min((result["windows"].get(w, {}).get('avg_pct', 0) for w in morning_windows), default=0)
+    worst_afternoon = min((result["windows"].get(w, {}).get('avg_pct', 0) for w in afternoon_windows), default=0)
+    if worst_morning < -0.1:
+        suggestions.append(f"⚠️ 上午有窗口均跌 {worst_morning:+.2f}% — 开盘杀跌后不要急着抄底, 等企稳信号")
+    if worst_afternoon < -0.1:
+        suggestions.append(f"⚠️ 下午有窗口均跌 {worst_afternoon:+.2f}% — 杀尾盘概率高, 收盘前谨慎加仓")
+
+    # 整体市场特征
+    total_burst_rate = (df['up_burst'].sum() + df['down_burst'].sum()) / len(df) * 100
+    if total_burst_rate > 40:
+        suggestions.append(f"⚡ 市场活跃度高 ({total_burst_rate:.0f}%窗口涨跌≥{threshold}%) — 波动率大, 做T机会多但风险也大")
+    elif total_burst_rate < 20:
+        suggestions.append(f"🌊 市场平静 ({total_burst_rate:.0f}%窗口涨跌≥{threshold}%) — 震荡为主, 做T空间有限")
+
+    # 做多空建议
+    positive_windows = sum(1 for s in result["windows"].values() if s['avg_pct'] > 0)
+    negative_windows = len(result["windows"]) - positive_windows
+    if positive_windows / max(len(result["windows"]), 1) > 0.65:
+        suggestions.append(f"📈 整体偏多 ({positive_windows}/{len(result['windows'])}窗口均涨) — 做多做T为主")
+    elif negative_windows / max(len(result["windows"]), 1) > 0.65:
+        suggestions.append(f"📉 整体偏空 ({negative_windows}/{len(result['windows'])}窗口均跌) — 做空或观望, 谨慎做多T")
+        # 清空做T窗口建议 (完全下行不建议做T)
+        t_optimal.clear()
+        suggestions.append("🚫 当前市场完全下行特征 → 不建议任何方向做T, 以观望/减仓为主")
+
+    result["suggestions"] = suggestions
+    result["no_trade_periods"] = no_trade_periods
+    result["t_optimal"] = t_optimal
+
+    return result
+
 
 # ═══════════════════════════════════════════════════════════════
 # 📋 预设标的
@@ -1111,6 +1483,98 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     # 🆕 Tab 4: 明日走势
     tab4 = tk.Frame(nb, bg="#F8FAFC")
     nb.add(tab4, text="🎯 明日走势")
+
+    # 🆕 Tab 5: 盘中规律 (暴涨暴跌时间段统计 + 做T建议)
+    tab5 = tk.Frame(nb, bg="#F8FAFC")
+    nb.add(tab5, text="🕐 盘中规律")
+
+    # ── Tab5 配置控件 ──
+    t5_ctrl = tk.Frame(tab5, bg="#E0F2F1")
+    t5_ctrl.pack(fill=tk.X, padx=6, pady=(6, 4))
+
+    tk.Label(t5_ctrl, text="🕐 盘中规律统计", bg="#E0F2F1",
+             fg="#00695C", font=("", 10, "bold")).pack(side=tk.LEFT, padx=(6, 12))
+
+    tk.Label(t5_ctrl, text="窗口:", bg="#E0F2F1").pack(side=tk.LEFT)
+    t5_scale_var = tk.StringVar(value="30分钟")
+    t5_scale_cb = ttk.Combobox(t5_ctrl, textvariable=t5_scale_var,
+                               values=["15分钟", "30分钟", "60分钟"],
+                               width=7, state="readonly")
+    t5_scale_cb.pack(side=tk.LEFT, padx=(2, 10))
+
+    tk.Label(t5_ctrl, text="暴涨阈值:", bg="#E0F2F1").pack(side=tk.LEFT)
+    t5_th_var = tk.StringVar(value="0.5")
+    t5_th_cb = ttk.Combobox(t5_ctrl, textvariable=t5_th_var,
+                            values=["0.3", "0.5", "0.8", "1.0"],
+                            width=5, state="readonly")
+    t5_th_cb.pack(side=tk.LEFT, padx=(2, 4))
+    tk.Label(t5_ctrl, text="%", bg="#E0F2F1").pack(side=tk.LEFT)
+
+    tk.Label(t5_ctrl, text=" 对比窗口:", bg="#E0F2F1").pack(side=tk.LEFT, padx=(10, 2))
+    t5_days_var = tk.StringVar(value="10/60/250")
+    t5_days_lbl = tk.Label(t5_ctrl, text=t5_days_var.get(), bg="#E0F2F1",
+                           fg="#00695C", font=("", 9, "bold"))
+    t5_days_lbl.pack(side=tk.LEFT)
+
+    t5_status = tk.StringVar(value="⏳ 点击按钮分析")
+    t5_status_lbl = tk.Label(t5_ctrl, textvariable=t5_status,
+                             bg="#E0F2F1", fg="#795548", font=("", 9))
+    t5_status_lbl.pack(side=tk.RIGHT, padx=8)
+
+    t5_btn = tk.Button(t5_ctrl, text="🔄 分析盘中规律",
+                       bg="#00695C", fg="white", activebackground="#00897B",
+                       font=("", 9, "bold"), cursor="hand2")
+    t5_btn.pack(side=tk.RIGHT, padx=6)
+
+    # Tab5 主体: 热力图 + 表格 + 建议区
+    t5_body = tk.Frame(tab5, bg="#F8FAFC")
+    t5_body.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+
+    # 左侧: 热力图/建议
+    t5_left = tk.Frame(t5_body, bg="#F8FAFC")
+    t5_left.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+    # 右侧: 多天数窗口对比 + 总览
+    t5_right = tk.Frame(t5_body, bg="#F8FAFC", width=380)
+    t5_right.pack(side=tk.RIGHT, fill=tk.Y, padx=(6, 0))
+    t5_right.pack_propagate(False)
+
+    # ── 左侧: 做T建议区 (顶部) ──
+    t5_sug_fr = tk.LabelFrame(t5_left, text="💡 做T时机建议",
+                              font=("", 10, "bold"), bg="#F8FAFC", fg="#00695C")
+    t5_sug_fr.pack(fill=tk.X, padx=4, pady=(0, 4))
+    t5_sug_text = scrolledtext.ScrolledText(t5_sug_fr, font=("", 10),
+                                            wrap=tk.WORD, height=6, state="disabled",
+                                            bg="#F1F8E9")
+    t5_sug_text.pack(fill=tk.X, padx=4, pady=4)
+
+    # ── 左侧: 热力图 (中部) ──
+    t5_heat_fr = tk.LabelFrame(t5_left, text="🔥 暴涨暴跌概率热力图 (时间窗口 × 概率%)",
+                               font=("", 10, "bold"), bg="#F8FAFC", fg="#00695C")
+    t5_heat_fr.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+    # ── 右侧: 多天数窗口对比 ──
+    t5_days_fr = tk.LabelFrame(t5_right, text="📊 多天数窗口对比",
+                               font=("", 10, "bold"), bg="#F8FAFC", fg="#00695C")
+    t5_days_fr.pack(fill=tk.X, padx=4, pady=(0, 4))
+
+    # ── 右侧: 全窗口统计表 ──
+    t5_table_fr = tk.LabelFrame(t5_right, text="📋 窗口明细 (按暴涨概率排序)",
+                                font=("", 10, "bold"), bg="#F8FAFC", fg="#00695C")
+    t5_table_fr.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+    t5_tv = ttk.Treeview(t5_table_fr,
+                         columns=("win", "up%", "down%", "avg%", "burst%"),
+                         show="headings", height=10)
+    t5_tv.heading("win", text="时间段")
+    t5_tv.heading("up%", text="暴涨%")
+    t5_tv.heading("down%", text="暴跌%")
+    t5_tv.heading("avg%", text="均涨%")
+    t5_tv.heading("burst%", text="活跃%")
+    t5_tv.column("win", width=90, anchor="center")
+    for c in ["up%", "down%", "avg%", "burst%"]:
+        t5_tv.column(c, width=55, anchor="center")
+    t5_tv.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
     # ── Tab1: 统计卡片 ──
     cards_fr = tk.Frame(tab1, bg="#F8FAFC")
@@ -2789,6 +3253,222 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
     cb.bind("<<ComboboxSelected>>", lambda e: _on_analyze())
     gap_cb.bind("<<ComboboxSelected>>", lambda e: _on_analyze())
     win_cb.bind("<<ComboboxSelected>>", lambda e: _on_analyze())
+
+    # ═══════════════════════════════════════════════════════
+    # 🆕 Tab5: 盘中规律独立分析 (不阻塞主流程)
+    # ═══════════════════════════════════════════════════════
+    def _scale_str_to_int(s):
+        return {"15分钟": 15, "30分钟": 30, "60分钟": 60}.get(s, 30)
+
+    def _render_tab5_result(result):
+        """Tab5 渲染: 热力图 + 表格 + 建议 + 多天数对比"""
+        try:
+            # 清空旧内容
+            for _w in t5_heat_fr.winfo_children():
+                _w.destroy()
+            t5_tv.delete(*t5_tv.get_children())
+
+            if not result.get("ok"):
+                tk.Label(t5_heat_fr,
+                         text=f"❌ {result.get('error', '分析失败')}",
+                         bg="#F8FAFC", fg="#C62828", font=("", 11)
+                         ).pack(pady=20)
+                return
+
+            windows = result.get("windows", {})
+            threshold = result.get("threshold", 0.5)
+            scale = result.get("scale", 30)
+
+            # ── 1. 建议区 ──
+            t5_sug_text.config(state="normal")
+            t5_sug_text.delete("1.0", tk.END)
+            header = (f"🕐 {name}({code}) 盘中规律 · {scale}min窗口 · 涨跌≥{threshold}%\n"
+                      f"📅 {result['date_range'][0]} ~ {result['date_range'][1]} "
+                      f"({result['trade_days']}个交易日)\n" + "═" * 55 + "\n\n")
+            t5_sug_text.insert(tk.END, header)
+            for i, s in enumerate(result.get("suggestions", []), 1):
+                t5_sug_text.insert(tk.END, f"{i}. {s}\n\n")
+            if not result.get("suggestions"):
+                t5_sug_text.insert(tk.END, "📊 暂无明确规律特征, 观察为主\n")
+            t5_sug_text.config(state="disabled")
+
+            # ── 2. 热力图 (用 matplotlib imshow) ──
+            try:
+                import matplotlib
+                matplotlib.use("TkAgg")
+                from matplotlib.figure import Figure
+                from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+                import matplotlib.pyplot as plt
+                import numpy as np
+
+                fig = Figure(figsize=(8, 3.5), dpi=100, facecolor="#F8FAFC")
+                ax = fig.add_subplot(111)
+
+                from ui.tab_index_pattern import _WINDOWS_15, _WINDOWS_30, _WINDOWS_60
+                w_def = {15: _WINDOWS_15, 30: _WINDOWS_30, 60: _WINDOWS_60}.get(scale, _WINDOWS_30)
+                window_labels = [w[2] for w in w_def]
+
+                # 构造 3 行热力图: up_rate, down_rate, burst_rate
+                heat = np.zeros((3, len(window_labels)))
+                for j, wl in enumerate(window_labels):
+                    s = windows.get(wl, {})
+                    heat[0, j] = s.get('up_rate', 0)
+                    heat[1, j] = s.get('down_rate', 0)
+                    heat[2, j] = s.get('burst_rate', 0)
+
+                # 归一化到 0-1 给 colormap
+                vmax = max(heat.max(), 1)
+
+                # 3 行分别用红色(暴涨)、紫色(暴跌)、橙色(活跃)
+                row_colors = ['YlGn', 'YlOrRd', 'BuPu']
+                row_titles = ['🟢 暴涨概率%', '🔴 暴跌概率%', '⚡ 活跃(暴涨+暴跌)%']
+
+                # 拼一个大热力图
+                im = ax.imshow(heat, aspect='auto', cmap='RdYlGn',
+                               vmin=0, vmax=vmax, interpolation='nearest')
+
+                # 每行用不同颜色叠加 (实际用 RGB 混合)
+                ax.set_yticks(range(3))
+                ax.set_yticklabels(row_titles, fontsize=9)
+                ax.set_xticks(range(len(window_labels)))
+                ax.set_xticklabels(window_labels, fontsize=7, rotation=30, ha='right')
+
+                # 每个格子里写数值
+                for i in range(3):
+                    for j in range(len(window_labels)):
+                        val = heat[i, j]
+                        txt_color = "white" if val > vmax * 0.5 else "black"
+                        ax.text(j, i, f"{val:.0f}%", ha='center', va='center',
+                                fontsize=8, fontweight='bold', color=txt_color)
+
+                # 自定义 colormap: 上行绿, 下行红
+                from matplotlib.colors import LinearSegmentedColormap
+                green_cm = LinearSegmentedColormap.from_list('up_green',
+                            ['#E8F5E9', '#66BB6A', '#1B5E20'])
+                red_cm = LinearSegmentedColormap.from_list('down_red',
+                            ['#FFEBEE', '#EF5350', '#B71C1C'])
+                purple_cm = LinearSegmentedColormap.from_list('burst_purple',
+                            ['#F3E5F5', '#AB47BC', '#4A148C'])
+
+                # 画三个小热力图替代 (更直观)
+                fig.clear()
+                axes_arr = [
+                    fig.add_subplot(3, 1, 1),
+                    fig.add_subplot(3, 1, 2),
+                    fig.add_subplot(3, 1, 3),
+                ]
+                cms = [green_cm, red_cm, purple_cm]
+                row_titles = ['🟢 暴涨概率 (涨≥' + str(threshold) + '%)',
+                              '🔴 暴跌概率 (跌≥' + str(threshold) + '%)',
+                              '⚡ 活跃窗口概率 (|涨跌幅|≥' + str(threshold) + '%)']
+
+                for ri, (ax_i, cm_i, title_i) in enumerate(zip(axes_arr, cms, row_titles)):
+                    row_data = heat[ri:ri+1, :]
+                    im_i = ax_i.imshow(row_data, aspect='auto', cmap=cm_i,
+                                       vmin=0, vmax=max(vmax, 2))
+                    ax_i.set_title(title_i, fontsize=10, fontweight='bold', loc='left', pad=3)
+                    ax_i.set_yticks([])
+                    if ri == 2:  # 最后一行才显示 x 轴
+                        ax_i.set_xticks(range(len(window_labels)))
+                        ax_i.set_xticklabels(window_labels, fontsize=7, rotation=30, ha='right')
+                    else:
+                        ax_i.set_xticks([])
+                    # 格子数值
+                    for j in range(len(window_labels)):
+                        val = heat[ri, j]
+                        txt_color = "white" if val > vmax * 0.4 else "black"
+                        ax_i.text(j, 0, f"{val:.0f}", ha='center', va='center',
+                                  fontsize=7, fontweight='bold', color=txt_color)
+                fig.tight_layout(h_pad=0.3)
+
+                canvas = FigureCanvasTkAgg(fig, master=t5_heat_fr)
+                canvas.draw()
+                canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+            except Exception as _e_heat:
+                import traceback; traceback.print_exc()
+                tk.Label(t5_heat_fr, text=f"❌ 热力图渲染失败: {_e_heat}",
+                         bg="#F8FAFC", fg="#C62828").pack(pady=10)
+
+            # ── 3. 右侧表格 (按 up_rate 排序) ──
+            sorted_w = sorted(windows.items(), key=lambda x: -x[1].get('up_rate', 0))
+            for wl, s in sorted_w:
+                vals = (wl,
+                        f"{s['up_rate']:.1f}%",
+                        f"{s['down_rate']:.1f}%",
+                        f"{s['avg_pct']:+.2f}%",
+                        f"{s['burst_rate']:.1f}%")
+                row_id = t5_tv.insert("", tk.END, values=vals)
+                # 行颜色: up_rate 高 → 绿色背景, down_rate 高 → 红色背景
+                if s['up_rate'] >= 30:
+                    t5_tv.tag_configure("best", background="#E8F5E9")
+                    t5_tv.item(row_id, tags=("best",))
+                elif s['down_rate'] >= 20:
+                    t5_tv.tag_configure("worst", background="#FFEBEE")
+                    t5_tv.item(row_id, tags=("worst",))
+
+            # ── 4. 右侧: 多天数窗口对比 ──
+            for _w in t5_days_fr.winfo_children():
+                _w.destroy()
+            tk.Label(t5_days_fr, text="近N天暴涨/暴跌窗口数对比:",
+                     bg="#F8FAFC", fg="#00695C", font=("", 9, "bold")
+                     ).pack(anchor="w", padx=4, pady=(4, 2))
+            for ndays, info in sorted(result.get("by_days", {}).items()):
+                row = tk.Frame(t5_days_fr, bg="#F8FAFC")
+                row.pack(fill=tk.X, padx=4, pady=1)
+                tk.Label(row, text=f"近{ndays}天 ({info['trade_days']}日)",
+                         bg="#F8FAFC", fg="#555", font=("", 9)
+                         ).pack(side=tk.LEFT)
+                tk.Label(row, text=f"🟢{info['up_windows']}  🔴{info['down_windows']}",
+                         bg="#F8FAFC", fg="#00695C", font=("", 9, "bold")
+                         ).pack(side=tk.RIGHT)
+                tk.Label(row, text=f"  {info['date_range'][0][5:]}",
+                         bg="#F8FAFC", fg="#9E9E9E", font=("", 8)
+                         ).pack(side=tk.RIGHT)
+
+            t5_status.set(f"✅ 完成 | {result['trade_days']}日 | {scale}min | 阈值≥{threshold}%")
+
+        except Exception as _e:
+            import traceback; traceback.print_exc()
+            t5_status.set(f"❌ 渲染失败: {_e}")
+
+    def _on_tab5_click():
+        """独立触发 Tab5 盘中规律分析"""
+        if t5_btn.cget("state") == "disabled":
+            return
+        t5_btn.config(state="disabled")
+        t5_status.set("⏳ 拉分钟级数据... 新浪API...")
+
+        # 先从 combo_var 拿到当前选中的标的
+        sel_text = combo_var.get()
+        _sel_name, _sel_code, _sel_kind, _need = _parse_selection(sel_text)
+        if _sel_code is None:
+            t5_status.set("❌ 请先选择有效标的"); t5_btn.config(state="normal")
+            return
+
+        scale = _scale_str_to_int(t5_scale_var.get())
+        threshold = float(t5_th_var.get())
+
+        def _worker5():
+            try:
+                # 日线级别走 fetch_kline, 分钟级走新浪
+                _result = analyze_intraday_patterns(
+                    _sel_code, kind=_sel_kind, scale=scale, threshold=threshold
+                )
+                win.after(0, lambda: _render_tab5_result(_result))
+            except Exception as _e5:
+                import traceback; traceback.print_exc()
+                win.after(0, lambda: t5_status.set(f"❌ {_e5}"))
+                win.after(0, lambda: t5_btn.config(state="normal"))
+            else:
+                win.after(0, lambda: t5_btn.config(state="normal"))
+
+        threading.Thread(target=_worker5, daemon=True).start()
+
+    t5_btn.config(command=_on_tab5_click)
+    # 切换标的/窗口/阈值时自动重新分析
+    t5_scale_cb.bind("<<ComboboxSelected>>", lambda e: _on_tab5_click())
+    t5_th_cb.bind("<<ComboboxSelected>>", lambda e: _on_tab5_click())
 
     # 自动跑一次 (默认选中项) — 延迟到 mainloop 稳定后
     try:

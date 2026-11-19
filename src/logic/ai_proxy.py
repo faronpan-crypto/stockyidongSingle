@@ -47,24 +47,68 @@ PROVIDERS = {
 
 # ── 代理 Token (动态生成, 启动时打印给主程序读) ──
 _SECRET_FILE = "/tmp/stock_ai_proxy.secret"
+# 模块级仅持有环境变量值, 绝不主动生成 —— 防止主程序 import 时误写文件!
 PROXY_SECRET = os.environ.get("STOCK_AI_PROXY_SECRET", "")
-if not PROXY_SECRET:
+
+
+def _proxy_startup_init():
+    """🛡️ 只在代理进程启动时调用一次: 读/生成 secret 并写文件
+
+    主程序 import ai_proxy.py 时不应触发任何文件写入或 secret 生成。
+    """
+    global PROXY_SECRET
+    if PROXY_SECRET:
+        return   # 环境变量已提供, 直接用
     # 先看有没有前一次留下的 (代理重启时复用, 主程序不用重配)
     if os.path.exists(_SECRET_FILE):
         try:
             PROXY_SECRET = open(_SECRET_FILE).read().strip()
+            if PROXY_SECRET:
+                return
         except Exception:
             pass
-    if not PROXY_SECRET:
-        PROXY_SECRET = hashlib.sha256(str(os.getpid()).encode() + str(time.time()).encode()).hexdigest()[:16]
-        # 写入临时文件, 供主程序读取 (主程序启动时 fork 代理会看到同一个)
-        with open(_SECRET_FILE, 'w') as f:
-            f.write(PROXY_SECRET)
-        # 权限收窄
+    # 真没有 → 生成新的 (只在代理进程里发生)
+    PROXY_SECRET = hashlib.sha256(str(os.getpid()).encode() + str(time.time()).encode()).hexdigest()[:16]
+    with open(_SECRET_FILE, 'w') as f:
+        f.write(PROXY_SECRET)
+    try:
+        os.chmod(_SECRET_FILE, 0o600)
+    except Exception:
+        pass
+
+
+def ensure_secret_file() -> str:
+    """🛡️ 统一入口: 确保 /tmp/stock_ai_proxy.secret 存在
+
+    场景: macOS /tmp 会被系统定期清理, 代理进程还在跑但 secret 文件没了 →
+    主程序所有 AI 调用报 '代理 secret 不存在'。
+
+    自动恢复策略:
+      ① 文件存在 → 直接返回
+      ② 文件不存在 → 尝试向运行中的代理 GET /token 拉回 → 写文件 → 返回
+      ③ 代理也没跑 → 返回空串
+    """
+    if os.path.exists(_SECRET_FILE):
         try:
-            os.chmod(_SECRET_FILE, 0o600)
+            return open(_SECRET_FILE).read().strip()
         except Exception:
             pass
+    # 尝试从运行中的代理拉回
+    try:
+        import requests as _r
+        resp = _r.get("http://127.0.0.1:8787/token", timeout=2)
+        if resp.status_code == 200:
+            token = resp.json().get("proxy_token", "")
+            if token:
+                with open(_SECRET_FILE, 'w') as f:
+                    f.write(token)
+                try: os.chmod(_SECRET_FILE, 0o600)
+                except Exception: pass
+                print(f"[ai_proxy] 🛡️ secret 文件被清, 已从运行中代理自动恢复", flush=True)
+                return token
+    except Exception:
+        pass
+    return ""
 
 
 def make_token(nonce: str) -> str:
@@ -221,6 +265,7 @@ _start = time.time()
 def main():
     global _start
     _start = time.time()
+    _proxy_startup_init()   # 🛡️ 只在代理进程里生成/恢复 secret
     server = HTTPServer((HOST, PORT), ProxyHandler)
     print(f"🔒 AI 代理启动: http://{HOST}:{PORT}")
     print(f"   PROXY_SECRET = {PROXY_SECRET}")

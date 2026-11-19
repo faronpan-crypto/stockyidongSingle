@@ -6270,10 +6270,13 @@ def _robust_ai_call(prompt, system_prompt="", max_tokens=1500, win=None):
         headers = {"Content-Type": "application/json"}
 
         if is_proxy:
-            _secret_path = "/tmp/stock_ai_proxy.secret"
-            if not _os.path.exists(_secret_path):
-                print(f"[🤖AI] 代理 secret 不存在"); continue
-            _proxy_secret = open(_secret_path).read().strip()
+            try:
+                from logic.ai_proxy import ensure_secret_file
+                _proxy_secret = ensure_secret_file()
+            except Exception:
+                _proxy_secret = ""
+            if not _proxy_secret:
+                print(f"[🤖AI] 代理 secret 不存在 (代理未启动或 /tmp 被清理)"); continue
             _nonce = _secrets.token_hex(8)
             _proxy_token = _hmac.new(
                 _proxy_secret.encode(),

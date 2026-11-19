@@ -93,7 +93,10 @@ def _test_one(provider_name, api_key):
     """用代理测一个 provider 的 key 能不能用（返回 ok/fail + 说明）"""
     import requests, hmac, hashlib, secrets
     try:
-        secret = open("/tmp/stock_ai_proxy.secret").read().strip()
+        from logic.ai_proxy import ensure_secret_file
+        secret = ensure_secret_file()
+        if not secret:
+            return False, "代理 secret 不存在 (代理未启动或 /tmp 被清理)"
     except Exception:
         return False, "代理 secret 不存在"
     nonce = secrets.token_hex(8)

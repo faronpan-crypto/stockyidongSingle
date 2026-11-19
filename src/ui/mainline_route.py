@@ -521,9 +521,13 @@ AI 会用该大V的交易体系，结合当前板块数据进行专属分析
             import hmac as _hmac, hashlib as _hashlib, secrets as _secrets, os as _os
 
             _secret_path = "/tmp/stock_ai_proxy.secret"
-            if not _os.path.exists(_secret_path):
-                return "❌ AI 代理 secret 文件不存在"
-            _proxy_secret = open(_secret_path).read().strip()
+            try:
+                from logic.ai_proxy import ensure_secret_file
+                _proxy_secret = ensure_secret_file()
+            except Exception:
+                _proxy_secret = ""
+            if not _proxy_secret:
+                return "❌ AI 代理 secret 文件不存在 (代理未启动或 /tmp 被清理)"
             _nonce = _secrets.token_hex(8)
             _proxy_token = _hmac.new(
                 _proxy_secret.encode(),
@@ -684,7 +688,13 @@ def _open_key_dialog():
         status_var.set("⏳ 验证新代理 ..."); win.update()
         try:
             import requests, hmac, hashlib, secrets
-            secret = open("/tmp/stock_ai_proxy.secret").read().strip()
+            try:
+                from logic.ai_proxy import ensure_secret_file
+                secret = ensure_secret_file()
+            except Exception:
+                secret = ""
+            if not secret:
+                return "❌ AI 代理 secret 文件不存在"
             nonce = secrets.token_hex(8)
             ptoken = hmac.new(secret.encode(), ("ai_proxy"+nonce).encode(),
                               hashlib.sha256).hexdigest()[:16]

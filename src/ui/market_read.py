@@ -117,10 +117,13 @@ def _ai_call(messages, max_tokens=3000, timeout=60):
         except Exception: pass
 
         # 2) secret
-        secret_path = "/tmp/stock_ai_proxy.secret"
-        if not _os.path.exists(secret_path):
-            return None, "❌ AI 代理 secret 不存在 — 请先在主程序点🤖AI设置启动代理"
-        secret = open(secret_path).read().strip()
+        try:
+            from logic.ai_proxy import ensure_secret_file
+            secret = ensure_secret_file()
+        except Exception:
+            secret = ""
+        if not secret:
+            return None, "❌ AI 代理 secret 不存在 (代理未启动或 /tmp 被清理)"
 
         # 3) 构造签名
         nonce = _secrets.token_hex(8)

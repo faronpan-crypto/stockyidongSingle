@@ -276,6 +276,11 @@ class AiMixin:
 
     def _get_proxy_secret(self):
         try:
+            from logic.ai_proxy import ensure_secret_file
+            s = ensure_secret_file()
+            if s: return s
+        except Exception: pass
+        try:
             if os.path.exists(self._PROXY_SECRET_FILE):
                 return open(self._PROXY_SECRET_FILE).read().strip()
         except Exception: pass

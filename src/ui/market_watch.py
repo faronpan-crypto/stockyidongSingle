@@ -78,10 +78,13 @@ def _ai_call(messages, max_tokens=1800, timeout=25):
     """统一 AI 代理调用，支持 vision（image_url）"""
     try:
         import requests
-        secret_path = "/tmp/stock_ai_proxy.secret"
-        if not _os.path.exists(secret_path):
-            return None, "❌ AI 代理 secret 不存在"
-        secret = open(secret_path).read().strip()
+        try:
+            from logic.ai_proxy import ensure_secret_file
+            secret = ensure_secret_file()
+        except Exception:
+            secret = ""
+        if not secret:
+            return None, "❌ AI 代理 secret 不存在 (代理未启动或 /tmp 被清理)"
         nonce = _secrets.token_hex(8)
         ptoken = _hmac.new(secret.encode(), ("ai_proxy" + nonce).encode(),
                            _hashlib.sha256).hexdigest()[:16]
