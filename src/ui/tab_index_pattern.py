@@ -3263,6 +3263,10 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
     def _render_tab5_result(result):
         """Tab5 渲染: 热力图 + 表格 + 建议 + 多天数对比"""
         try:
+            # 🛡️ 从 result 取 name/code, 不依赖闭包
+            _name = result.get("name", "标的")
+            _code = result.get("code", "")
+
             # 清空旧内容
             for _w in t5_heat_fr.winfo_children():
                 _w.destroy()
@@ -3282,9 +3286,12 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
             # ── 1. 建议区 ──
             t5_sug_text.config(state="normal")
             t5_sug_text.delete("1.0", tk.END)
-            header = (f"🕐 {name}({code}) 盘中规律 · {scale}min窗口 · 涨跌≥{threshold}%\n"
-                      f"📅 {result['date_range'][0]} ~ {result['date_range'][1]} "
-                      f"({result['trade_days']}个交易日)\n" + "═" * 55 + "\n\n")
+            _dr = result.get('date_range', ('?', '?'))
+            if len(_dr) < 2:
+                _dr = ('?', '?')
+            header = (f"🕐 {_name}({_code}) 盘中规律 · {scale}min窗口 · 涨跌≥{threshold}%\n"
+                      f"📅 {_dr[0]} ~ {_dr[1]} "
+                      f"({result.get('trade_days', '?')}个交易日)\n" + "═" * 55 + "\n\n")
             t5_sug_text.insert(tk.END, header)
             for i, s in enumerate(result.get("suggestions", []), 1):
                 t5_sug_text.insert(tk.END, f"{i}. {s}\n\n")
@@ -3416,13 +3423,15 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
             for ndays, info in sorted(result.get("by_days", {}).items()):
                 row = tk.Frame(t5_days_fr, bg="#F8FAFC")
                 row.pack(fill=tk.X, padx=4, pady=1)
-                tk.Label(row, text=f"近{ndays}天 ({info['trade_days']}日)",
+                tk.Label(row, text=f"近{ndays}天 ({info.get('trade_days', '?')}日)",
                          bg="#F8FAFC", fg="#555", font=("", 9)
                          ).pack(side=tk.LEFT)
-                tk.Label(row, text=f"🟢{info['up_windows']}  🔴{info['down_windows']}",
+                tk.Label(row, text=f"🟢{info.get('up_windows', 0)}  🔴{info.get('down_windows', 0)}",
                          bg="#F8FAFC", fg="#00695C", font=("", 9, "bold")
                          ).pack(side=tk.RIGHT)
-                tk.Label(row, text=f"  {info['date_range'][0][5:]}",
+                _dr2 = info.get('date_range', ('', ''))
+                _dr_label = _dr2[0][5:] if isinstance(_dr2, (tuple, list)) and len(_dr2) >= 2 else ''
+                tk.Label(row, text=f"  {_dr_label}",
                          bg="#F8FAFC", fg="#9E9E9E", font=("", 8)
                          ).pack(side=tk.RIGHT)
 
@@ -3430,7 +3439,10 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
 
         except Exception as _e:
             import traceback; traceback.print_exc()
+            # 🆕 写入完整 traceback 到 status, 方便用户截图定位
+            tb_str = traceback.format_exc()
             t5_status.set(f"❌ 渲染失败: {_e}")
+            print(f"[Tab5_Render_Error]\n{tb_str}")
 
     def _on_tab5_click():
         """独立触发 Tab5 盘中规律分析"""
@@ -3455,6 +3467,8 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 _result = analyze_intraday_patterns(
                     _sel_code, kind=_sel_kind, scale=scale, threshold=threshold
                 )
+                # 🛡️ 把 name 塞进 result 避免闭包变量失效
+                _result["name"] = _sel_name
                 win.after(0, lambda: _render_tab5_result(_result))
             except Exception as _e5:
                 import traceback; traceback.print_exc()

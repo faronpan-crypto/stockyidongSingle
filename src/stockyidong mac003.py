@@ -379,6 +379,8 @@ from ui.tab_wordcloud import WordcloudMixin
 from ui.tab_dapan import DapanMixin
 from ui.tab_warning import WarningMixin
 from ui.high_low_swing import show_t_zero_helper
+from ui.dialog_t_strategy import show_t_strategy_backtest_dialog
+from ui.dialog_macd_panel import show_macd_panel_dialog
 from ui.tab_cangwei import CangweiMixin
 from ui.tab_wencai import WencaiMixin
 from ui.tab_hot import HotMixin
@@ -5049,6 +5051,8 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("🎯做T", 8, lambda: show_t_zero_helper(self.root, app=self)),
                 ("📈均线买入", 8, self.show_ma_buy_monitor_dialog),
                 ("🧊冰点修复", 8, self.show_freeze_repair_monitor_dialog),
+                ("🔬做T回测", 8, lambda: show_t_strategy_backtest_dialog(self.root)),
+                ("📈MACD监控", 8, lambda: show_macd_panel_dialog(self.root)),
             ]
         except Exception as _e4:
             print(f"[📰Row4❌] 按钮定义炸了: {_e4}", flush=True)
