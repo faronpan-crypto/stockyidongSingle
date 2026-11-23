@@ -2253,7 +2253,46 @@ class TechStageMixin:
         vsb.pack(side=tk.RIGHT, fill=tk.Y, pady=4)
 
         self._ts_hist_tv = tv
+        # 🆕 双击 → 重新扫描（用历史记录里保存的范围，拉实时数据重新跑一遍）
+        def _on_hist_double(_evt=None):
+            sel = tv.selection()
+            if not sel: return
+            row_id = int(sel[0])
+            # 读 scope
+            rows2 = self._ts_list_history()
+            scope_str = ""
+            for r in rows2:
+                if r[0] == row_id:
+                    scope_str = r[2] or ""; break
+            self._ts_rescan_from_history(row_id, scope_str)
+        tv.bind("<Double-Button-1>", _on_hist_double)
+        # 右键菜单
+        import tkinter as _tk
+        _hmenu = _tk.Menu(tv, tearoff=0)
+        _hmenu.add_command(label="🚀 重新扫描（拉实时数据）", command=_on_hist_double)
+        _hmenu.add_command(label="📂 只载入旧 JSON", command=self._ts_load_selected_history)
+        _hmenu.add_separator()
+        _hmenu.add_command(label="🗑 删除选中", command=self._ts_delete_selected_history)
+        tv.bind("<Button-3>", lambda e: _hmenu.tk_popup(e.x_root, e.y_root))
+        tv.bind("<Button-2>", lambda e: _hmenu.tk_popup(e.x_root, e.y_root))
+
         self._ts_refresh_history_list()
+
+    def _ts_rescan_from_history(self, row_id, scope_str):
+        """🚀 用历史记录里的范围重新扫描 —— 拉实时数据 → 生成新卡片+图"""
+        scope_keys = [s.strip() for s in scope_str.split(",") if s.strip()]
+        self._ts_status.set(f"🚀 历史 #{row_id}: 用范围 [{scope_str or 'holding'}] 重新扫描...")
+        # 1. 把 scope 对应的 Checkbutton 都勾上
+        for k, v in self._ts_scope_vars.items():
+            try: v.set(k in scope_keys)
+            except: pass
+        # 2. 切回实时扫描 Tab
+        try: self._ts_hist_nb.select(0)
+        except: pass
+        # 3. 开始扫描 (异步)
+        try: self._ts_start_scan_from_scope()
+        except Exception as e:
+            self._ts_status.set(f"❌ 重新扫描失败: {e}")
 
     def _ts_refresh_history_list(self):
         """刷新历史列表"""

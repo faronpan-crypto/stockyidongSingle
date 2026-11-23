@@ -8570,6 +8570,710 @@ class DapanMixin:
             notebook.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
             self.sentiment_zone_notebook = notebook
             self.sentiment_zone_text_widgets = {}
+
+            # ── 🆕 Tab 0a: 🌤️ 60Min 气候 (在情绪复盘前) ──
+            try:
+                import threading as _th_cl
+                from datetime import datetime as _dt_now
+                from ui.dialog_market_climate import (INDEX_LIST as _CLI_IDX, ETF_LIST as _CLI_ETF,
+                                                      ETF_CATEGORIES as _CLI_ETF_CAT,
+                                                      _analyze_60min as _cli_60, _analyze_15min as _cli_15)
+
+                _HELP_TEXT = """🌤️  气候面板 · 逻辑说明
+═══════════════════════════════════════
+
+📊 数据来源:
+   • 新浪财经 60min / 15min K线 (scale=60/15, datalen=300)
+   • 计算 A股标准 MACD(12, 26, 9)
+   • DIF = EMA12 - EMA26
+   • DEA = DIF 的 EMA9
+   • BAR = (DIF - DEA) × 2
+
+🎯 多空判断铁律 (唯一标准):
+   • DIF > 0 → 🔴 红区 (方向做多)
+   • DIF < 0 → 🟢 绿区 (方向做空/防御)
+   • BAR 只做动能加成, 不改变多空方向
+     - 红区 BAR+ → 强势做多
+     - 红区 BAR- → 顶背离 (警惕)
+     - 绿区 BAR+ → 零轴下临时反弹 (陷阱!)
+     - 绿区 BAR- → 加速空
+
+📈 气候分级:
+   • 🔴 做多气候  红区 ≥70%  → 仓位 80-100%
+   • 🟡 中性偏多  红区 ≥50%  → 仓位 50-70%
+   • 🟠 中性偏空  红区 ≥30%  → 仓位 30-50%
+   • 🟢 空方主导  红区 <30%  → 仓位 0-20% 或空仓
+
+📋 监控清单:
+   • 指数组 (7只): 上证/深证/创业板/科创50/沪深300/中证500/中证1000
+   • ETF组 (44只, 7大分类):
+     1️⃣ 宽基指数 (7): 上证50/沪深300/中证A500/中证500/中证1000/科创50/创业板50
+     2️⃣ 科技AI (9): 芯片/科创芯片/半导体设备/AI/通信/机器人/工业母机/云计算/软件
+     3️⃣ 新能源周期 (8): 新能源车/电池/光伏/有色/工业有色/稀土/化工/煤炭
+     4️⃣ 消费医药 (9): 消费/食品饮料/酒/家电/医药/创新药/恒生医疗/中药/生物科技
+     5️⃣ 金融红利 (6): 证券/银行/金融/红利/自由现金流/黄金
+     6️⃣ 跨境全球 (6): 恒生/恒生互联网/中概互联/纳指100/标普500/日经225
+     7️⃣ 传媒主题 (6): 游戏/传媒/旅游/军工/房地产/养殖
+
+⚠️ 风险提示: 仅供参考, 不构成投资建议
+"""
+
+                def _show_help_popup():
+                    """❓逻辑帮助弹窗 (可调节字体)"""
+                    help_win = tk.Toplevel(self.root)
+                    help_win.title("🌤️ 气候面板逻辑说明")
+                    help_win.geometry("720x620")
+                    help_win.transient(self.root)
+                    help_win.grab_set()
+                    # 字体/背景控件
+                    ctrl = tk.Frame(help_win, bg="#E3F2FD"); ctrl.pack(fill=tk.X, padx=8, pady=(8, 4))
+                    tk.Label(ctrl, text="字体:", bg="#E3F2FD").pack(side=tk.LEFT)
+                    font_var = tk.IntVar(value=14)
+                    font_scale = tk.Scale(ctrl, from_=10, to=22, orient=tk.HORIZONTAL,
+                                          variable=font_var, length=160, bg="#E3F2FD", highlightthickness=0)
+                    font_scale.pack(side=tk.LEFT, padx=(4, 12))
+                    tk.Label(ctrl, text="背景:", bg="#E3F2FD").pack(side=tk.LEFT)
+                    bg_var = tk.StringVar(value="#FFFDE7")
+                    for bc, bn in [("#FFFDE7", "米黄"), ("#E8F5E9", "浅绿"),
+                                   ("#E3F2FD", "浅蓝"), ("#FAFAFA", "白")]:
+                        tk.Radiobutton(ctrl, text=bn, variable=bg_var, value=bc,
+                                       bg="#E3F2FD").pack(side=tk.LEFT, padx=2)
+                    txt = scrolledtext.ScrolledText(help_win, wrap=tk.WORD, font=("Menlo", 14),
+                                                     bg="#FFFDE7", fg="#263238", padx=12, pady=8)
+                    txt.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 8))
+                    txt.insert("1.0", _HELP_TEXT); txt.config(state=tk.DISABLED)
+                    def _update_font(*_):
+                        txt.config(font=("Menlo", font_var.get()), bg=bg_var.get())
+                    font_var.trace_add("write", _update_font)
+                    bg_var.trace_add("write", _update_font)
+
+                def _make_climate_tab(parent_nb, title, analyzer):
+                    """创建一个气候 Tab (Canvas 红/绿条 + ❓帮助 + 进度条 + 时间戳)"""
+                    frame = ttk.Frame(parent_nb)
+                    parent_nb.add(frame, text=title)
+                    top = ttk.Frame(frame); top.pack(fill=tk.X, padx=6, pady=(6, 2))
+                    status = tk.Label(top, text=f"⏳ 等待启动 {title}...",
+                                      fg="#666", anchor="w")
+                    status.pack(side=tk.LEFT, fill=tk.X, expand=True)
+                    # 右侧按钮区 (时间戳 + ❓帮助 + 刷新)
+                    right_btns = ttk.Frame(top); right_btns.pack(side=tk.RIGHT)
+                    ts_label = tk.Label(right_btns, text="", fg="#888", font=("", 9))
+                    ts_label.pack(side=tk.LEFT, padx=(0, 6))
+                    ttk.Button(right_btns, text="❓", width=2,
+                               command=_show_help_popup).pack(side=tk.LEFT, padx=(0, 4))
+                    refresh_btn = ttk.Button(right_btns, text="🔄 刷新", width=6)
+                    refresh_btn.pack(side=tk.LEFT)
+                    # 🆕 进度条
+                    pb = ttk.Progressbar(frame, mode="determinate", length=400)
+                    pb.pack(fill=tk.X, padx=6, pady=(0, 4))
+
+                    # Canvas 区域 (可滚动)
+                    canvas_wrap = ttk.Frame(frame); canvas_wrap.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+                    cv = tk.Canvas(canvas_wrap, bg="#FAFAFA", highlightthickness=0)
+                    vsb = ttk.Scrollbar(canvas_wrap, orient=tk.VERTICAL, command=cv.yview)
+                    cv.configure(yscrollcommand=vsb.set)
+                    vsb.pack(side=tk.RIGHT, fill=tk.Y)
+                    cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+                    inner = ttk.Frame(cv, style="TFrame")
+                    cv_win = cv.create_window((0, 0), window=inner, anchor="nw")
+                    def _on_cfg(e):
+                        cv.itemconfigure(cv_win, width=e.width)
+                        cv.configure(scrollregion=cv.bbox("all"))
+                    cv.bind("<Configure>", _on_cfg)
+                    inner.bind("<Configure>", lambda e: cv.configure(scrollregion=cv.bbox("all")))
+                    def _wheel(e): cv.yview_scroll(int(-1*(e.delta/120)), "units")
+                    cv.bind_all("<MouseWheel>", _wheel)
+                    return frame, status, cv, inner, refresh_btn, ts_label, pb
+
+                def _draw_climate_bars(inner_frame, results, title_str, status_lbl, ts_lbl=None,
+                                       custom_groups=None):
+                    """在 inner_frame 里画红/绿条 (分类显示)
+                    custom_groups: 可选 list[tuple[str, list[dict]]] → [(组名, 该组results), ...]
+                                   有就用, 没有就用默认 ETF/指数分组"""
+                    import tkinter as _tk2
+                    for w in inner_frame.winfo_children(): w.destroy()
+                    if not results:
+                        tk.Label(inner_frame, text="❌ 数据拉取失败 (非交易时段? 请点刷新)",
+                                 fg="#C62828", font=("", 11)).pack(pady=20); return
+
+                    ok_results = [r for r in results if r.get('ok')]
+                    n_ok = len(ok_results)
+                    red_n = sum(1 for r in ok_results if r['dif_pos'])
+                    green_n = n_ok - red_n
+                    red_pct = red_n / n_ok * 100 if n_ok > 0 else 0
+                    red_color = "#D32F2F"; green_color = "#388E3C"
+                    climate = ("🔴 做多气候" if red_pct >= 70 else
+                               "🟡 中性偏多" if red_pct >= 50 else
+                               "🟠 中性偏空" if red_pct >= 30 else "🟢 空方主导")
+
+                    if ts_lbl is not None:
+                        ts_lbl.configure(text=f"🕐 {_dt_now.now().strftime('%H:%M:%S')} 拉取")
+
+                    sum_frame = tk.Frame(inner_frame, bg="#ECEFF1", padx=8, pady=6)
+                    sum_frame.pack(fill=tk.X, pady=(0, 8))
+                    tk.Label(sum_frame, text=f"{climate}  |  红区 {red_n}/{n_ok} ({red_pct:.0f}%)  |  "
+                                             f"绿区 {green_n}/{n_ok} ({100-red_pct:.0f}%)",
+                             font=("", 12, "bold"), bg="#ECEFF1", fg="#263238").pack(side=tk.LEFT)
+                    bar_canvas = tk.Canvas(sum_frame, height=18, bg="#ECEFF1", highlightthickness=0)
+                    bar_canvas.pack(side=tk.RIGHT, fill=tk.X, expand=True, padx=(10, 0))
+                    def _paint_sum():
+                        w = bar_canvas.winfo_width() or 400
+                        bar_canvas.delete("all")
+                        rw = int(w * red_pct / 100)
+                        bar_canvas.create_rectangle(0, 2, rw, 16, fill=red_color, outline="")
+                        bar_canvas.create_rectangle(rw, 2, w, 16, fill=green_color, outline="")
+                    bar_canvas.after(50, _paint_sum)
+                    bar_canvas.bind("<Configure>", lambda e: _paint_sum())
+
+                    def _draw_group(gname, rows):
+                        if not rows: return
+                        gh = tk.Frame(inner_frame, bg="#B0BEC5", padx=8, pady=3)
+                        gh.pack(fill=tk.X, pady=(6, 0))
+                        g_ok = [r for r in rows if r.get('ok')]
+                        g_skip = len(rows) - len(g_ok)
+                        g_red = sum(1 for r in g_ok if r['dif_pos'])
+                        g_pct = g_red / len(g_ok) * 100 if g_ok else 0
+                        g_em = "🔴" if g_pct >= 70 else "🟡" if g_pct >= 50 else "🟠" if g_pct >= 30 else "🟢"
+                        _gh_text = f"{g_em} {gname} ({len(rows)}只, 红{g_red}/{len(g_ok)}"
+                        if g_skip > 0: _gh_text += f", ⏭️跳过{g_skip}"
+                        _gh_text += ")"
+                        tk.Label(gh, text=_gh_text, font=("", 11, "bold"), bg="#B0BEC5", fg="#263238").pack(side=tk.LEFT)
+                        row_bg = "#FAFAFA"; alt_bg = "#F5F5F5"; skip_bg = "#ECEFF1"
+                        for idx, r in enumerate(rows):
+                            rbg = skip_bg if not r.get('ok') else (row_bg if idx % 2 == 0 else alt_bg)
+                            row = tk.Frame(inner_frame, bg=rbg); row.pack(fill=tk.X)
+                            if not r.get('ok'):
+                                # 🚀 失败行: 灰显完整宽度 + 醒目标注 + 跳过
+                                _err = r.get('error', '')[:30]
+                                tk.Label(row, text=f"⏭️  ❌ {r.get('name','?')}  ({r.get('code','?')})  — 未取得数据 ({_err})",
+                                         bg=rbg, fg="#90A4AE", anchor="w", width=60,
+                                         font=("", 9)).pack(side=tk.LEFT, padx=4, pady=2, fill=tk.X, expand=True)
+                                continue
+                            color = red_color if r['dif_pos'] else green_color
+                            em = "🔴" if r['dif_pos'] else "🟢"
+                            bem = "🔴" if r['bar_pos'] else "🟢"
+                            tk.Label(row, text=f"{em} {r['name']}", bg=rbg, width=16,
+                                     font=("", 10, "bold")).pack(side=tk.LEFT, padx=(8, 2), pady=2)
+                            tk.Label(row, text=f"({r['code']})", bg=rbg, width=8, fg="#666").pack(side=tk.LEFT, pady=2)
+                            bar = tk.Canvas(row, height=16, bg=rbg, highlightthickness=0)
+                            bar.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(4, 4))
+                            dv = r['dif']; bv = r['bar']
+                            mx = max(abs(dv), abs(bv), 0.0001)
+                            # ✅ 带默认参数的 lambda — 修复 Python 闭包陷阱!
+                            def _pb(b, d, bb, m, cl, bp):
+                                w = b.winfo_width() or 400
+                                b.delete("all"); c = w // 2
+                                b.create_line(c, 0, c, 16, fill="#999", width=1)
+                                dp = int(w * 0.45 * abs(d) / m)
+                                if d >= 0: b.create_rectangle(c, 3, c + dp, 13, fill=cl, outline="")
+                                else: b.create_rectangle(c - dp, 3, c, 13, fill=cl, outline="")
+                                bp2 = int(w * 0.45 * abs(bb) / m)
+                                if bb >= 0: b.create_line(c, 14, c + bp2, 14, fill=red_color if bp else green_color, width=2)
+                                else: b.create_line(c - bp2, 14, c, 14, fill=red_color if bp else green_color, width=2)
+                            bar.after(50, lambda b=bar, d=dv, bb=bv, m=mx, cl=color, bp=r['bar_pos']: _pb(b, d, bb, m, cl, bp))
+                            bar.bind("<Configure>", lambda e, b=bar, d=dv, bb=bv, m=mx, cl=color, bp=r['bar_pos']: _pb(b, d, bb, m, cl, bp))
+                            tk.Label(row, text=f"DIF={dv:+.3f}", bg=rbg, width=10, font=("Consolas", 9)).pack(side=tk.LEFT, pady=2)
+                            tk.Label(row, text=f"{bem}BAR={bv:+.3f}", bg=rbg, width=12, font=("Consolas", 9)).pack(side=tk.LEFT, pady=2)
+                            # 🆕 红/绿第几根 + MACD增减 + DIF趋势
+                            consec = r.get('consecutive_bar', 0)
+                            bar_tr = r.get('bar_trend', '-')
+                            dif_tr = r.get('dif_trend', '-')
+                            # 红柱 → 红色数字, 绿柱 → 绿色数字
+                            consec_color = red_color if r['bar_pos'] else green_color
+                            consec_label = f"🔴第{consec}根" if r['bar_pos'] else f"🟢第{consec}根"
+                            tk.Label(row, text=consec_label, bg=rbg, width=10,
+                                     fg=consec_color, font=("", 9, "bold")).pack(side=tk.LEFT, pady=2)
+                            bar_tr_color = red_color if "增" in bar_tr else (green_color if "减" in bar_tr else "#666")
+                            tk.Label(row, text=f"MACD{bar_tr}", bg=rbg, width=9,
+                                     fg=bar_tr_color, font=("", 9, "bold")).pack(side=tk.LEFT, pady=2)
+                            dif_tr_color = red_color if "↑" in dif_tr else (green_color if "↓" in dif_tr else "#666")
+                            tk.Label(row, text=f"DIF{dif_tr}", bg=rbg, width=10,
+                                     fg=dif_tr_color, font=("", 9)).pack(side=tk.LEFT, pady=2)
+
+                    if custom_groups is not None:
+                        # 🆕 自定义分组模式: 直接按 (group_name, rows) 列表画
+                        for gname, rows in custom_groups:
+                            _draw_group(gname, rows)
+                    else:
+                        # 默认 ETF/指数分组
+                        idx_results = [r for r in results if r.get("_kind") == "index"]
+                        etf_results = [r for r in results if r.get("_kind") == "etf"]
+                        _draw_group("📊 指数基准 (7只)", idx_results)
+                        for _cat_name, _si, _ei in _CLI_ETF_CAT:
+                            _cat_rows = []
+                            for _kind, _code, _prefix, _name in _CLI_ETF[_si:_ei]:
+                                for r in etf_results:
+                                    if r['code'] == _code:
+                                        _cat_rows.append(r); break
+                            _draw_group(_cat_name + f" ({len(_cat_rows)}只)", _cat_rows)
+
+                    # ⚠️ 不再在此覆盖 status_lbl — 由调用方 (_done) 统一设最终状态
+
+                def _run_climate(analyzer, inner, status_lbl, ts_lbl=None, pb=None):
+                    """🚀并发版 + 进度条 + 节流UI更新 + 快速跳过失败"""
+                    import traceback as _tb2
+                    from concurrent.futures import ThreadPoolExecutor, as_completed
+                    pool_list = list(_CLI_IDX) + list(_CLI_ETF)
+                    total = len(pool_list)
+                    period_tag = "60Min" if analyzer == _cli_60 else "15Min"
+                    print(f"[🌤️{period_tag}] 🚀 准备并发拉 {total}只 (3线程, timeout=5s)", flush=True)
+                    if pb: pb.configure(value=0)
+                    status_lbl.configure(text=f"⏳ [{0}/{total}] 等待启动...", fg="#666")
+                    def _work():
+                        results = []; done = [0]; ok_c = [0]; skip_c = [0]
+                        _last_pct_sent = [-1]  # 节流: 相同进度不重复 after(0)
+                        def _one(kind, code, prefix, name):
+                            try:
+                                r = analyzer(code, prefix, name)
+                                if r.get('ok'): ok_c[0] += 1
+                                else:
+                                    skip_c[0] += 1
+                                    print(f"[🌤️{period_tag}] ⏭️ 跳过 {name}({code}): {r.get('error','?')[:40]}", flush=True)
+                            except Exception as _e:
+                                _tb2.print_exc()
+                                skip_c[0] += 1
+                                print(f"[🌤️{period_tag}] ⏭️ 异常跳过 {name}({code}): {str(_e)[:50]}", flush=True)
+                                r = {"ok": False, "error": str(_e)[:40], "code": code, "name": name,
+                                     "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False}
+                            r["_kind"] = kind
+                            return r
+                        t0 = __import__("time").time()
+                        with ThreadPoolExecutor(max_workers=2) as _pool:
+                            futures = {_pool.submit(_one, *t): t for t in pool_list}
+                            for fut in as_completed(futures):
+                                t = futures[fut]
+                                try:
+                                    r = fut.result()
+                                except Exception as _e:
+                                    skip_c[0] += 1
+                                    r = {"ok": False, "error": str(_e)[:40], "code": t[1], "name": t[3],
+                                         "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False,
+                                         "_kind": t[0]}
+                                results.append(r)
+                                done[0] += 1
+                                # 🚀 节流: 只有进度变化 ≥ 5% 或最后 1 只才 UI 更新
+                                pct = int(done[0] / max(total, 1) * 100)
+                                is_last = done[0] == total
+                                if pct != _last_pct_sent[0] or is_last:
+                                    _last_pct_sent[0] = pct
+                                    ok_m = "✅" if r.get('ok') else "⏭️"
+                                    def _update(p=pct, d=done[0], tt=total, n=t[3], ok=ok_m, okc=ok_c[0], sk=skip_c[0]):
+                                        if pb: pb.configure(value=p)
+                                        status_lbl.configure(text=f"⏳ [{d}/{tt}] {n} {ok} | ok={okc} 跳过={sk}", fg="#666")
+                                    self.root.after(0, _update)
+                        _elapsed = __import__("time").time() - t0
+                        # 🚀 算红区绿区 + 气候 (从 draw 搬过来)
+                        _ok_r = [r for r in results if r.get('ok')]
+                        _rn = sum(1 for r in _ok_r if r['dif_pos'])
+                        _gn = len(_ok_r) - _rn
+                        _rp = _rn / max(len(_ok_r), 1) * 100
+                        _climate = ("🔴 做多" if _rp >= 70 else "🟡 偏多" if _rp >= 50
+                                    else "🟠 偏空" if _rp >= 30 else "🟢 空方")
+                        print(f"[🌤️{period_tag}] ✅ 拉完! ok={ok_c[0]}/{total} 跳过={skip_c[0]} 耗时={_elapsed:.1f}s 气候={_climate}", flush=True)
+                        def _done(rn=_rn, gn=_gn, clim=_climate, el=_elapsed):
+                            try:
+                                if pb: pb.configure(value=100)
+                                # 🚀 先设完整最终统计, 再画 (draw 不再覆盖)
+                                _final_txt = f"✅ {clim} | 红{rn}/绿{gn} | ok={ok_c[0]}/{total} 跳过={skip_c[0]} | {el:.1f}s"
+                                status_lbl.configure(text=_final_txt, fg="#2E7D32")
+                                _draw_climate_bars(inner, results, "climate", status_lbl, ts_lbl)
+                                print(f"[🌤️{period_tag}] ✅ draw 成功", flush=True)
+                            except Exception as _e2:
+                                _tb2.print_exc()
+                                print(f"[🌤️{period_tag}] ❌ draw 失败: {_e2}", flush=True)
+                        self.root.after(50, _done)  # 延后 50ms, 让最后一次进度条更新先显示
+                    _th_cl.Thread(target=_work, daemon=True).start()
+                    status_lbl.configure(text=f"⏳ 启动 {period_tag}...", fg="#666")
+
+                # 创建两个 Tab (7 返回值, 含进度条)
+                _tab60, _st60, _cv60, _inner60, _rb60, _ts60, _pb60 = _make_climate_tab(notebook, "🌤️ETF-60Min", _cli_60)
+                _tab15, _st15, _cv15, _inner15, _rb15, _ts15, _pb15 = _make_climate_tab(notebook, "🌤️ETF-15Min", _cli_15)
+                # 🚀 刷新按钮闭包安全绑定 (只引用 ETF Tab 变量, 此时已存在)
+                _rb60.configure(command=lambda a=_cli_60, i=_inner60, s=_st60, t=_ts60, p=_pb60: _run_climate(a, i, s, t, p))
+                _rb15.configure(command=lambda a=_cli_15, i=_inner15, s=_st15, t=_ts15, p=_pb15: _run_climate(a, i, s, t, p))
+                # 🚀 串行 after() 调度 放在所有 4 个 Tab 创建完之后 (见下方 L9268+)
+
+                # ── 🆕 Tab 0c: 💼 持仓股气候 (5组股票 × 60Min MACD + 进度条) ──
+                def _guess_prefix(code6):
+                    if code6.startswith(("6", "9")): return "sh"
+                    if code6.startswith(("0", "3")): return "sz"
+                    return "sh"
+                def _extract_code(raw):
+                    """从 sh601318 / 601318 / dict 提取 (prefix, code6, name)"""
+                    import re as _rx
+                    if isinstance(raw, dict):
+                        nm = str(raw.get("name", raw.get("标题", "")))
+                        code_raw = str(raw.get("code", ""))
+                    elif isinstance(raw, (list, tuple)) and len(raw) >= 2:
+                        code_raw = str(raw[0]); nm = str(raw[1])
+                    else:
+                        code_raw = str(raw); nm = code_raw
+                    code_raw = code_raw.strip()
+                    prefix = ""
+                    m2 = _rx.match(r"^(sh|sz|bj)(\d{6})$", code_raw)
+                    if m2: prefix = m2.group(1); code6 = m2.group(2)
+                    else:
+                        m = _rx.search(r"(\d{6})", code_raw)
+                        code6 = m.group(1) if m else code_raw
+                    if not prefix: prefix = _guess_prefix(code6)
+                    return prefix, code6, nm
+                def _analyze_stock_60(prefix, code6, name):
+                    return _cli_60(code6, prefix, name)
+
+                _EM_HOT_FOR_STOCK = {
+                    "🔬半导体": [("sh","688256","寒武纪"),("sh","688041","海光信息"),("sh","688981","中芯国际"),
+                                ("sz","002371","北方华创"),("sh","603501","韦尔股份"),("sh","688012","中微公司")],
+                    "🔗CPO/光模块": [("sz","300308","中际旭创"),("sz","300502","新易盛"),("sz","002281","光迅科技"),
+                                    ("sz","300394","天孚通信"),("sz","000988","华工科技")],
+                    "🤖机器人": [("sz","002747","埃斯顿"),("sz","300124","汇川技术"),("sh","603728","鸣志电器")],
+                    "⛏️有色/黄金": [("sh","601899","紫金矿业"),("sh","600489","中金黄金"),("sh","600547","山东黄金"),("sh","600362","江西铜业")],
+                    "🏦金融": [("sh","601318","中国平安"),("sh","600036","招商银行"),("sh","600030","中信证券")],
+                    "💊医药": [("sh","600276","恒瑞医药"),("sz","300760","迈瑞医疗"),("sh","603259","药明康德")],
+                    "🛒消费/白酒": [("sh","600519","贵州茅台"),("sz","000858","五粮液"),("sh","600809","山西汾酒")],
+                    "🔋新能源": [("sz","300750","宁德时代"),("sz","002594","比亚迪"),("sh","601012","隆基绿能")],
+                }
+                def _try_cache_fixed(source_key):
+                    """🔧修复版: 正确找项目根 data/ 下的缓存"""
+                    import json as _j, os as _os2, glob as _glob
+                    from datetime import datetime as _dt2
+                    _today = _dt2.now().strftime("%Y%m%d")
+                    # 多个候选路径 (都指向项目根 data/)
+                    here = _os2.path.dirname(_os2.path.abspath(__file__))
+                    candidates = [
+                        _os2.path.normpath(_os2.path.join(here, "..", "..", "data")),  # src/ui → src → root/data
+                        _os2.path.normpath(_os2.path.join(here, "..", "data")),        # src/ui → src/data
+                        "data",  # cwd/data (直接 run)
+                    ]
+                    # 1) 先找今天的
+                    for base in candidates:
+                        p = _os2.path.join(base, f"stamp_cache_{source_key}_{_today}.json")
+                        if _os2.path.exists(p):
+                            try:
+                                with open(p, "r", encoding="utf-8") as f: d = _j.load(f)
+                                if isinstance(d, list) and d: return d, p
+                            except Exception: pass
+                    # 2) 兜底: 找最近的
+                    for base in candidates:
+                        files = sorted(_glob.glob(_os2.path.join(base, f"stamp_cache_{source_key}_*.json")), reverse=True)
+                        if files:
+                            try:
+                                with open(files[0], "r", encoding="utf-8") as f: d = _j.load(f)
+                                if isinstance(d, list) and d: return d, files[0]
+                            except Exception: pass
+                    return [], None
+
+                def _get_stock_groups_for_climate():
+                    """→ dict[group_name] = list of (prefix, code6, name, src)
+                    🔧 真实数据源: src/config/ai_config.json (首页持仓股 Tab 完全同源)"""
+                    import json as _j, os as _os2
+                    groups = {"👤 首页持仓": [], "🦅 龙头/热门": [],
+                              "📯 淘股吧热股": [], "🧭 韭研热股": [], "🏷️ 热门板块": []}
+
+                    # ── 🔧 新增: 直接读 ai_config.json 拿首页真实持仓股 ──
+                    _here = _os2.path.dirname(_os2.path.abspath(__file__))
+                    _config_path = _os2.path.normpath(_os2.path.join(_here, "..", "config", "ai_config.json"))
+                    _cfg = {}
+                    if _os2.path.exists(_config_path):
+                        try:
+                            with open(_config_path, "r", encoding="utf-8") as f:
+                                _cfg = _j.load(f)
+                        except Exception: pass
+
+                    def _parse_holding_list(raw_list):
+                        """把 holding_stocks 格式转成 (prefix, code6, name)"""
+                        out = []
+                        for item in raw_list or []:
+                            try:
+                                if isinstance(item, dict):
+                                    nm = str(item.get("stock_name", "") or item.get("name", ""))
+                                    code = str(item.get("stock_code", "") or item.get("code", ""))
+                                elif isinstance(item, (list, tuple)) and len(item) >= 2:
+                                    nm, code = str(item[0]), str(item[1])
+                                else:
+                                    continue
+                                if not code or not nm: continue
+                                prefix, c6, nm2 = _extract_code({"code": code, "name": nm})
+                                if c6 and len(c6) == 6:
+                                    out.append((prefix, c6, nm2))
+                            except Exception: pass
+                        return out
+
+                    # 1) 👤 首页持仓 = group 1 (holding_stocks)
+                    for prefix, c6, nm in _parse_holding_list(_cfg.get("holding_stocks", [])):
+                        groups["👤 首页持仓"].append((prefix, c6, nm, "首页持仓"))
+                    # 2) 🦅 龙头 = group 2 (holding_stocks_2)
+                    for prefix, c6, nm in _parse_holding_list(_cfg.get("holding_stocks_2", [])):
+                        groups["🦅 龙头/热门"].append((prefix, c6, nm, "龙头组"))
+                    # 3) 持仓历史股 = group 5 (holding_stocks_5)
+                    for prefix, c6, nm in _parse_holding_list(_cfg.get("holding_stocks_5", [])):
+                        groups["🦅 龙头/热门"].append((prefix, c6, nm, "历史股"))
+                    # 4) 热门/同花顺 = group 6 (holding_stocks_6)
+                    for prefix, c6, nm in _parse_holding_list(_cfg.get("holding_stocks_6", [])):
+                        groups["🏷️ 热门板块"].append((prefix, c6, nm, "热门组"))
+
+                    # 3+4) 淘股吧 / 韭研 (self属性 → 缓存文件)
+                    for attr_list, gname in [
+                        (["_taoguba_stamp_data"], "📯 淘股吧热股"),
+                        (["_jiuyan_stamp_data"], "🧭 韭研热股"),
+                    ]:
+                        data = []
+                        for a in attr_list:
+                            d = getattr(self, a, None) or []
+                            if d: data = d; break
+                        if not data:
+                            data, _ = _try_cache_fixed(gname.split(" ")[0].replace("📯","").replace("🧭","").strip() or "taoguba")
+                        # 修正: 真正的 source_key 是 "taoguba" / "jiuyan"
+                        if gname == "📯 淘股吧热股" and not data: data, _ = _try_cache_fixed("taoguba")
+                        if gname == "🧭 韭研热股" and not data: data, _ = _try_cache_fixed("jiuyan")
+                        for raw in (data or []):
+                            try:
+                                prefix, c6, nm = _extract_code(raw)
+                                if c6 and len(c6) == 6:
+                                    groups[gname].append((prefix, c6, nm, gname))
+                            except Exception: pass
+
+                    # 硬编码兜底 (空组就加)
+                    _fallback = {
+                        "👤 首页持仓": [("sh","600519","贵州茅台"),("sz","300750","宁德时代"),("sz","002594","比亚迪"),("sh","601318","中国平安")],
+                        "🦅 龙头/热门": [("sh","688256","寒武纪"),("sz","300308","中际旭创"),("sz","300394","天孚通信"),("sh","603501","韦尔股份")],
+                        "📯 淘股吧热股": [("sh","688981","中芯国际"),("sz","002371","北方华创"),("sz","300496","中科创达")],
+                        "🧭 韭研热股": [("sz","000858","五粮液"),("sh","600036","招商银行"),("sh","600900","长江电力")],
+                    }
+                    for k, fb in _fallback.items():
+                        if not groups[k]:
+                            for prefix, c6, nm in fb:
+                                groups[k].append((prefix, c6, nm, "兜底"))
+                    # 🏷️ 热门板块 — 用 EM_HOT_FOR_STOCK (永远不空)
+                    if not groups["🏷️ 热门板块"]:
+                        for bk, stocks in _EM_HOT_FOR_STOCK.items():
+                            for prefix, c6, nm in stocks[:4]:
+                                groups["🏷️ 热门板块"].append((prefix, c6, nm, bk))
+
+                    # 去重 + 限 20
+                    out = {}
+                    for k, lst in groups.items():
+                        seen = set(); dedup = []
+                        for prefix, c6, nm, src in lst:
+                            if c6 not in seen and len(c6) == 6:
+                                seen.add(c6); dedup.append((prefix, c6, nm, src))
+                        out[k] = dedup[:20]
+                    return out
+
+                # 创建 Tab (手动建, 带进度条)
+                _tab_stk = ttk.Frame(notebook); notebook.add(_tab_stk, text="💼自持股-60Min")
+                _st_stk = tk.Label(_tab_stk, text="⏳ 准备加载...", fg="#666", anchor="w")
+                _ts_stk = tk.Label(_tab_stk, text="", fg="#888", font=("", 9))
+                _pb_stk = ttk.Progressbar(_tab_stk, mode="determinate", length=400)
+                _rb_stk = ttk.Button(_tab_stk, text="🔄 刷新", width=6)
+                _help_stk = ttk.Button(_tab_stk, text="❓", width=2, command=_show_help_popup)
+
+                _top_stk = ttk.Frame(_tab_stk); _top_stk.pack(fill=tk.X, padx=6, pady=(6, 2))
+                _st_stk.pack(side=tk.LEFT, fill=tk.X, expand=True, in_=_top_stk)
+                _btns_stk = ttk.Frame(_top_stk); _btns_stk.pack(side=tk.RIGHT)
+                _ts_stk.pack(side=tk.LEFT, padx=(0, 6), in_=_btns_stk)
+                _help_stk.pack(side=tk.LEFT, padx=(0, 4), in_=_btns_stk)
+                _rb_stk.pack(side=tk.LEFT, in_=_btns_stk)
+                _pb_stk.pack(fill=tk.X, padx=6, pady=(0, 4))
+
+                _cv_stk = tk.Canvas(_tab_stk, bg="#FAFAFA", highlightthickness=0)
+                _vsb_stk = ttk.Scrollbar(_tab_stk, orient=tk.VERTICAL, command=_cv_stk.yview)
+                _cv_stk.configure(yscrollcommand=_vsb_stk.set)
+                _vsb_stk.pack(side=tk.RIGHT, fill=tk.Y)
+                _cv_stk.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=(0, 4))
+                _inner_stk = ttk.Frame(_cv_stk)
+                _cv_win_stk = _cv_stk.create_window((0, 0), window=_inner_stk, anchor="nw")
+                def _on_cfg_stk(e): _cv_stk.itemconfigure(_cv_win_stk, width=e.width); _cv_stk.configure(scrollregion=_cv_stk.bbox("all"))
+                _cv_stk.bind("<Configure>", _on_cfg_stk)
+                _inner_stk.bind("<Configure>", lambda e: _cv_stk.configure(scrollregion=_cv_stk.bbox("all")))
+                def _wheel_stk(e): _cv_stk.yview_scroll(int(-1*(e.delta/120)), "units")
+                _cv_stk.bind_all("<MouseWheel>", _wheel_stk)
+
+                def _draw_stock_climate(inner, groups, status_lbl, ts_lbl=None):
+                    """🎯 直接复用 ETF 气候的 _draw_climate_bars (格式 100% 一致)"""
+                    # groups 是 dict[group_name] → list[results]
+                    # custom_groups 需要 list[tuple[str, list]]
+                    custom = [(gname, rows) for gname, rows in groups.items() if rows]
+                    # 也展平成一个大 results (用于汇总计算)
+                    flat = [r for rows in groups.values() for r in rows]
+                    _draw_climate_bars(inner, flat, "stock_climate", status_lbl, ts_lbl,
+                                       custom_groups=custom)
+
+                def _run_stock_climate(inner, status_lbl, ts_lbl, pb):
+                    """带进度条 + 详细状态 + 🚀并发拉取"""
+                    import threading as _th2
+                    from concurrent.futures import ThreadPoolExecutor, as_completed
+                    groups = _get_stock_groups_for_climate()
+                    # 展平成 (gname, prefix, c6, nm, src) 列表方便并发
+                    flat_tasks = []
+                    for gname, items in groups.items():
+                        for prefix, c6, nm, src in items:
+                            flat_tasks.append((gname, prefix, c6, nm, src))
+                    total = len(flat_tasks)
+                    print(f"[💼60min] 准备并发拉 {total}只 (5线程)", flush=True)
+                    def _work():
+                        import traceback as _tb
+                        out = {g: [] for g in groups.keys()}
+                        done = [0]
+                        def _one(gname, prefix, c6, nm, src):
+                            try:
+                                r = _analyze_stock_60(prefix, c6, nm)
+                            except Exception as _e:
+                                r = {"ok": False, "error": str(_e)[:40], "code": c6, "name": nm,
+                                     "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False,
+                                     "_src": src}
+                            r["_src"] = src; r["_kind"] = "stock"; r["_gname"] = gname
+                            return r
+                        with ThreadPoolExecutor(max_workers=2) as _pool:
+                            futures = {_pool.submit(_one, *t): t for t in flat_tasks}
+                            for fut in as_completed(futures):
+                                t = futures[fut]
+                                try:
+                                    r = fut.result()
+                                except Exception as _e:
+                                    _tb.print_exc()
+                                    r = {"ok": False, "error": str(_e)[:40], "code": t[2], "name": t[3],
+                                         "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False,
+                                         "_src": t[4], "_gname": t[0]}
+                                gname = r.pop("_gname")
+                                out[gname].append(r)
+                                done[0] += 1
+                                pct = int(done[0] / max(total, 1) * 100)
+                                ok_m = "✅" if r.get('ok') else "❌"
+                                def _update(p=pct, d=done[0], tt=total, n=t[3], ok=ok_m, g=t[0]):
+                                    pb.configure(value=p)
+                                    status_lbl.configure(text=f"⏳ [{d}/{tt}] {g} — {n} {ok}", fg="#666")
+                                self.root.after(0, _update)
+                        print(f"[💼60min] 拉完! ok={sum(1 for gv in out.values() for r in gv if r.get('ok'))}/{total}", flush=True)
+                        def _done():
+                            try:
+                                pb.configure(value=100)
+                                _draw_stock_climate(inner, out, status_lbl, ts_lbl)
+                                print(f"[💼60min] ✅ draw 成功", flush=True)
+                            except Exception as _e2:
+                                _tb.print_exc()
+                                print(f"[💼60min] ❌ draw 失败: {_e2}", flush=True)
+                        self.root.after(0, _done)
+                    try:
+                        _th2.Thread(target=_work, daemon=True).start()
+                        status_lbl.configure(text=f"⏳ 开始并发拉取 {total} 只 60min (5线程, 5组)...", fg="#666")
+                        pb.configure(value=0)
+                    except Exception as _e3:
+                        import traceback as _tb3; _tb3.print_exc()
+                        status_lbl.configure(text=f"❌ 启动失败: {_e3}", fg="#C62828")
+
+                _rb_stk.configure(command=lambda i=_inner_stk, s=_st_stk, t=_ts_stk, p=_pb_stk: _run_stock_climate(i, s, t, p))
+                # 🚀 自动启动已统一到上面的串行调度
+
+                # ── 🆕 Tab 0d: 💼 持仓股 15Min 气候 (复用分组, analyzer=15min) ──
+                def _run_stock_climate_period(inner, status_lbl, ts_lbl, pb, analyzer, period_label):
+                    """🚀并发版本"""
+                    import threading as _th2b
+                    from concurrent.futures import ThreadPoolExecutor, as_completed
+                    groups = _get_stock_groups_for_climate()
+                    flat_tasks = []
+                    for gname, items in groups.items():
+                        for prefix, c6, nm, src in items:
+                            flat_tasks.append((gname, prefix, c6, nm, src))
+                    total = len(flat_tasks)
+                    print(f"[💼{period_label}] 准备并发拉 {total}只 (5线程)", flush=True)
+                    def _work():
+                        import traceback as _tb2
+                        out = {g: [] for g in groups.keys()}
+                        done = [0]
+                        def _one(gname, prefix, c6, nm, src):
+                            try:
+                                r = analyzer(c6, prefix, nm)
+                            except Exception as _e:
+                                r = {"ok": False, "error": str(_e)[:40], "code": c6, "name": nm,
+                                     "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False,
+                                     "_src": src}
+                            r["_src"] = src; r["_kind"] = "stock"; r["_gname"] = gname
+                            return r
+                        with ThreadPoolExecutor(max_workers=2) as _pool:
+                            futures = {_pool.submit(_one, *t): t for t in flat_tasks}
+                            for fut in as_completed(futures):
+                                t = futures[fut]
+                                try:
+                                    r = fut.result()
+                                except Exception as _e:
+                                    _tb2.print_exc()
+                                    r = {"ok": False, "error": str(_e)[:40], "code": t[2], "name": t[3],
+                                         "dif": 0, "dea": 0, "bar": 0, "dif_pos": False, "bar_pos": False,
+                                         "_src": t[4], "_gname": t[0]}
+                                gname = r.pop("_gname")
+                                out[gname].append(r)
+                                done[0] += 1
+                                pct = int(done[0] / max(total, 1) * 100)
+                                ok_m = "✅" if r.get('ok') else "❌"
+                                def _update(p=pct, d=done[0], tt=total, n=t[3], ok=ok_m, g=t[0]):
+                                    pb.configure(value=p)
+                                    status_lbl.configure(text=f"⏳ [{d}/{tt}] {g} — {n} {ok}", fg="#666")
+                                self.root.after(0, _update)
+                        print(f"[💼{period_label}] 拉完! ok={sum(1 for gv in out.values() for r in gv if r.get('ok'))}/{total}", flush=True)
+                        def _done():
+                            try:
+                                pb.configure(value=100)
+                                _draw_stock_climate(inner, out, status_lbl, ts_lbl)
+                                print(f"[💼{period_label}] ✅ draw 成功", flush=True)
+                            except Exception as _e2:
+                                _tb2.print_exc()
+                                print(f"[💼{period_label}] ❌ draw 失败: {_e2}", flush=True)
+                        self.root.after(0, _done)
+                    try:
+                        _th2b.Thread(target=_work, daemon=True).start()
+                        status_lbl.configure(text=f"⏳ 并发拉取 {total} 只 {period_label} (5线程)...", fg="#666")
+                        pb.configure(value=0)
+                    except Exception as _e3:
+                        import traceback as _tb3; _tb3.print_exc()
+                        status_lbl.configure(text=f"❌ 启动失败: {_e3}", fg="#C62828")
+
+                # 创建 15Min Tab
+                _tab_stk15 = ttk.Frame(notebook); notebook.add(_tab_stk15, text="💼自持股-15Min")
+                _st15 = tk.Label(_tab_stk15, text="⏳ 准备加载 15min...", fg="#666", anchor="w")
+                _ts15 = tk.Label(_tab_stk15, text="", fg="#888", font=("", 9))
+                _pb15 = ttk.Progressbar(_tab_stk15, mode="determinate", length=400)
+                _rb15 = ttk.Button(_tab_stk15, text="🔄 刷新", width=6)
+                _help15 = ttk.Button(_tab_stk15, text="❓", width=2, command=_show_help_popup)
+                _top15 = ttk.Frame(_tab_stk15); _top15.pack(fill=tk.X, padx=6, pady=(6, 2))
+                _st15.pack(side=tk.LEFT, fill=tk.X, expand=True, in_=_top15)
+                _btns15 = ttk.Frame(_top15); _btns15.pack(side=tk.RIGHT)
+                _ts15.pack(side=tk.LEFT, padx=(0, 6), in_=_btns15)
+                _help15.pack(side=tk.LEFT, padx=(0, 4), in_=_btns15)
+                _rb15.pack(side=tk.LEFT, in_=_btns15)
+                _pb15.pack(fill=tk.X, padx=6, pady=(0, 4))
+                _cv15 = tk.Canvas(_tab_stk15, bg="#FAFAFA", highlightthickness=0)
+                _vsb15 = ttk.Scrollbar(_tab_stk15, orient=tk.VERTICAL, command=_cv15.yview)
+                _cv15.configure(yscrollcommand=_vsb15.set)
+                _vsb15.pack(side=tk.RIGHT, fill=tk.Y)
+                _cv15.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=6, pady=(0, 4))
+                _inner15 = ttk.Frame(_cv15)
+                _cv_win15 = _cv15.create_window((0, 0), window=_inner15, anchor="nw")
+                def _on_cfg15(e): _cv15.itemconfigure(_cv_win15, width=e.width); _cv15.configure(scrollregion=_cv15.bbox("all"))
+                _cv15.bind("<Configure>", _on_cfg15)
+                _inner15.bind("<Configure>", lambda e: _cv15.configure(scrollregion=_cv15.bbox("all")))
+                def _wheel15(e): _cv15.yview_scroll(int(-1*(e.delta/120)), "units")
+                _cv15.bind_all("<MouseWheel>", _wheel15)
+
+                _rb15.configure(command=lambda i=_inner15, s=_st15, t=_ts15, p=_pb15,
+                                       a=_cli_15: _run_stock_climate_period(i, s, t, p, a, "15min"))
+                # 🚀 自动启动已统一到上面的串行调度
+            except Exception as _e_cli:
+                import traceback; traceback.print_exc()
+                print(f"[气候Tab] 创建失败: {_e_cli}", flush=True)
+
+            # 🚀 串行自动启动 (所有 4 个 Tab 变量此时都已存在!)
+            # 顺序: ETF60 → 自持股60 → 自持股15 → 等 10s → ETF15 (绝对最后)
+            try:
+                self.root.after(200,    lambda a=_cli_60,  i=_inner60,  s=_st60,  t=_ts60,  p=_pb60:  _run_climate(a, i, s, t, p))
+                self.root.after(3000,   lambda i=_inner_stk, s=_st_stk, t=_ts_stk, p=_pb_stk: _run_stock_climate(i, s, t, p))
+                self.root.after(8000,   lambda i=_inner15, s=_st15, t=_ts15, p=_pb15,
+                                           a=_cli_15: _run_stock_climate_period(i, s, t, p, a, "15min"))
+                self.root.after(22000,  lambda a=_cli_15,  i=_inner15,  s=_st15,  t=_ts15,  p=_pb15:  _run_climate(a, i, s, t, p))
+                print("[气候Tab] ✅ 串行调度已注册", flush=True)
+            except Exception as _e_sched:
+                import traceback; traceback.print_exc()
+                print(f"[气候Tab] ❌ 串行调度失败: {_e_sched}", flush=True)
+
             # ---- Tab 1: 🎯 情绪复盘 (先显示, 只渲染月复盘三栏, 不渲染完整日历) ----
             try:
                 rev_tab = ttk.Frame(notebook)
@@ -19243,20 +19947,86 @@ AI 将基于实时市场数据生成深度分析报告
                     tags += ("crawl",)
                 tv.insert("", "end", values=(blk_disp, name, _disp_code, f"{pct:+.2f}%", freq_disp, logic_disp), tags=tags)
 
-        # 双击 → 打开 K 线图
-        def _tree_double(_evt=None):
-            sel = tv.selection()
-            if not sel: return
-            vals = tv.item(sel[0], "values")
-            c = vals[2] if len(vals) > 2 else ""
-            n = vals[1] if len(vals) > 1 else ""
+        # ── 单击 / 双击 / 右键 全链路 ──
+        def _extract_sel(vals):
+            """从 Treeview values tuple 提取 (code, name)"""
+            if not vals or len(vals) < 3: return "", ""
+            return str(vals[2]).strip(), str(vals[1]).strip()
+
+        def _tree_single_click(vals):
+            c, n = _extract_sel(vals)
             if c and n:
+                print(f"[Treeview单击] {n}({c})", flush=True)
+
+        def _tree_double(vals):
+            c, n = _extract_sel(vals)
+            if c and n:
+                print(f"[Treeview双击-K线] {n}({c})", flush=True)
                 try:
                     from ui.high_low_swing import _quick_open_daily_kline
                     _quick_open_daily_kline(self.root, c, n)
                 except Exception as _e:
-                    print(f"[邮票格子] 双击K线失败: {_e}", flush=True)
-        tv.bind("<Double-1>", _tree_double)
+                    print(f"[Treeview双击❌] {_e}", flush=True)
+
+        def _tree_open_web(vals):
+            c, n = _extract_sel(vals)
+            if c and n:
+                try: self.open_stock_web(c, n); print(f"[🌐批量] {n}({c})", flush=True)
+                except Exception as _e: print(f"[🌐批量❌] {_e}", flush=True)
+
+        # macOS Tk Treeview 双击经常不触发 — 用单击+定时器判断双击
+        tv._click_job = None; tv._click_last = {"t": 0, "iid": ""}
+        def _tree_button1(_evt=None):
+            tv._click_job = None
+            sel = tv.selection()
+            if not sel: return
+            vals = tv.item(sel[0], "values")
+            import time as _t
+            now = int(_t.time() * 1000)
+            iid = sel[0]
+            if tv._click_last["iid"] == iid and 0 < (now - tv._click_last["t"]) < 400:
+                # 双击
+                tv._click_last["t"] = 0; tv._click_last["iid"] = ""
+                _tree_double(vals); return "break"
+            tv._click_last["t"] = now; tv._click_last["iid"] = iid
+            tv._click_job = tv.after(260, lambda: _tree_single_click(vals))
+        tv.bind("<Button-1>", _tree_button1)
+        tv.bind("<Double-Button-1>", lambda e: "break")  # 让上面的手动判断处理
+
+        # 右键菜单: 打开多网站 / K线
+        import tkinter as _tk
+        _menu = _tk.Menu(tv, tearoff=0)
+        _menu.add_command(label="📈 打开日K线 (双击)",
+                          command=lambda: _tree_double(tv.item(tv.selection()[0], "values")) if tv.selection() else None)
+        _menu.add_command(label="🌐 批量打开所有已选网站",
+                          command=lambda: _tree_open_web(tv.item(tv.selection()[0], "values")) if tv.selection() else None)
+        _menu.add_separator()
+        try:
+            import ui.stock_web_open as _wmod
+            for _s in _wmod.SITES:
+                def _open_one(_s2=_s):
+                    if not tv.selection(): return
+                    _vv = tv.item(tv.selection()[0], "values")
+                    import urllib.parse as _up, webbrowser
+                    c2 = str(_vv[2]).strip(); n2 = str(_vv[1]).strip()
+                    _pf, _cd = _wmod._code_to_prefix(c2)
+                    if _s2["fmt_code"]: url = _s2["fmt_code"].format(prefix=_pf, code=_cd)
+                    elif _s2["fmt_name"] and n2: url = _s2["fmt_name"].format(name=_up.quote(n2))
+                    else: return
+                    try: webbrowser.open(url, new=2)
+                    except Exception as _ex: print(f"[{_s2['name']}❌] {_ex}", flush=True)
+                _menu.add_command(label=f"  {_s['icon']} {_s['name']}", command=_open_one)
+        except Exception as _e: print(f"[右键菜单⚠️] {_e}", flush=True)
+        tv.bind("<Button-3>", lambda e: (
+            _menu.tk_popup(e.x_root, e.y_root),
+            _menu.grab_release()) if tv.selection() else None)
+        # macOS 右键是 Button-2
+        tv.bind("<Button-2>", lambda e: (
+            _menu.tk_popup(e.x_root, e.y_root),
+            _menu.grab_release()) if tv.selection() else None)
+
+        # 空格/回车也能开K线 (键盘党友好)
+        tv.bind("<Return>", lambda e: _tree_double(tv.item(tv.selection()[0], "values")) if tv.selection() else None)
 
         print(f"[邮票格子] {source} Treeview渲染: {len(rows)}只, {len(sorted_blocks)}板块", flush=True)
         try: setattr(self, f"_{source}_stamp_running", False)
@@ -49732,6 +50502,18 @@ AI 将基于实时市场数据生成深度分析报告
                                padx=4, pady=2,
                                cursor="hand2")
                 label.pack(fill=tk.X, expand=False)
+                # 🆕 MACD 60min 气候 mini 彩条 + 状态 (先占位, 后台异步填)
+                _mini_cv = tk.Canvas(stock_frame, width=120, height=14,
+                                     bg="#FAFAFA", highlightthickness=1, highlightbackground="#E0E0E0")
+                _mini_cv.pack(fill=tk.X, pady=(1, 0))
+                _mini_st = tk.Label(stock_frame, text="⏳ 气候加载中...",
+                                    font=("", 8), fg="#9E9E9E", anchor="w", bg="#FAFAFA")
+                _mini_st.pack(fill=tk.X)
+                # 存到 label 上方便后台更新
+                label._climate_cv = _mini_cv
+                label._climate_st = _mini_st
+                label._climate_idx = i
+                label._climate_gidx = group_index
                 # === macOS 兼容的单击/双击判定: 只用 <Button-1>, 用 event.time 时间戳 ===
                 _click_state = {'last_time': 0, 'after_id': None}
                 def _open_daily_kline(idx, gidx):
@@ -49795,6 +50577,73 @@ AI 将基于实时市场数据生成深度分析报告
         #     # 持仓1:检测所有20个
         #     if any(holding_stocks):
         #         self._check_holdings(group_index)
+        # 🆕 MACD 气候加载 — **默认不自动跑** (避免 14 组 × 20 只 × 60min 拉取 OOM)
+        # tab_cangwei.py 的版本会打印 log, 这里不再自动调度
+        pass
+
+    def _load_holding_macd_climate(self, labels, group_index):
+        """后台拉持仓股 60min MACD → 更新 mini Canvas 彩条 + 状态 Label"""
+        def _work():
+            try:
+                import sys, os, traceback
+                sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
+                from dialog_market_climate import _analyze_60min
+                hstocks, _, _, _ = self._get_holding_group_data(group_index)
+                print(f"[持仓气候] gidx={group_index} 开始拉 {len(labels)} 只...", flush=True)
+                _ok = 0; _skip = 0
+                for lb in labels:
+                    try:
+                        idx = getattr(lb, '_climate_idx', -1)
+                        if idx < 0 or idx >= len(hstocks): continue
+                        stock = hstocks[idx]
+                        if not stock or not isinstance(stock, (tuple, list)) or len(stock) < 2: continue
+                        sname, scode = stock[0], str(stock[1]).zfill(6)
+                        if not scode or len(scode) != 6: continue
+                        prefix = "sh" if scode.startswith(("6", "9")) else "sz"
+                        r = _analyze_60min(scode, prefix, sname)
+                        if not r.get("ok"): _skip += 1; continue
+                        _ok += 1
+                        streak = r.get("consecutive_bar", 1)
+                        bar_trend = r.get("bar_trend", "=")
+                        def _update(lb2=lb, rr=r, sk=streak, bt=bar_trend):
+                            try:
+                                cv = getattr(lb2, '_climate_cv', None)
+                                st = getattr(lb2, '_climate_st', None)
+                                if not cv or not st or not cv.winfo_exists(): return
+                                cv.delete("all")
+                                w = cv.winfo_width() or 120
+                                h = cv.winfo_height() or 14
+                                mid_y = h // 2
+                                cv.create_line(0, mid_y, w, mid_y, fill="#BDBDBD", width=1)
+                                bar_h = max(1, min(int(abs(rr["bar"]) * 80), h // 2 - 1))
+                                color = "#E53935" if rr["bar"] > 0 else "#43A047"
+                                bx1, bx2 = w // 2 - 8, w // 2 + 8
+                                if rr["bar"] > 0:
+                                    cv.create_rectangle(bx1, mid_y - bar_h, bx2, mid_y, fill=color, outline="")
+                                else:
+                                    cv.create_rectangle(bx1, mid_y, bx2, mid_y + bar_h, fill=color, outline="")
+                                dif_h = max(1, min(int(abs(rr["dif"]) * 30), h // 2 - 1))
+                                dc = "#E53935" if rr["dif_pos"] else "#43A047"
+                                dx1, dx2 = 2, w // 2 - 10
+                                if rr["dif_pos"]:
+                                    cv.create_rectangle(dx1, mid_y - dif_h, dx2, mid_y, fill=dc, outline="")
+                                else:
+                                    cv.create_rectangle(dx1, mid_y, dx2, mid_y + dif_h, fill=dc, outline="")
+                                emo = "🔴" if rr["dif_pos"] else "🟢"
+                                trend_txt = "↑增" if bt == "+" else "↓减" if bt == "-" else "平"
+                                txt = f"{emo}第{sk}根 MACD{trend_txt}"
+                                st.configure(text=txt, fg="#E53935" if rr["dif_pos"] else "#43A047")
+                            except Exception:
+                                pass
+                        self.root.after(0, _update)
+                    except Exception as _e2:
+                        _skip += 1
+                        traceback.print_exc()
+                print(f"[持仓气候] ✅ gidx={group_index} 完成 ok={_ok} skip={_skip}", flush=True)
+            except Exception as _e_global:
+                import traceback; traceback.print_exc()
+                print(f"[持仓气候] ❌ 全局异常: {_e_global}", flush=True)
+        threading.Thread(target=_work, daemon=True).start()
     def _import_holdings(self, group_index=1, max_count=20, popup_window=None):
         """导入持仓股(从历史持仓股或自选股数据表或直接输入)
         Args:
@@ -70207,6 +71056,353 @@ AI 将基于实时市场数据生成深度分析报告
                            r["streak"], round(r["score"],3),
                            r["pct_5d"], r["pct_20d"], r["price"]])
         self._regime_scan_status.set(f"✅ 已导出 {path}")
+
+    # ==================== ✍️ AI 写手 v2 · 按钮选择 + 临时文件缓存 + AI 分析 ====================
+    _AI_WRITER_CACHE_DIR = "/tmp/article_btn_cache"
+
+    def _show_ai_writer_dialog(self):
+        """✍️ AI 写手 v2: 主程序真实按钮清单 → 勾选 → 后台收集数据 → 临时文件 → AI 写文章"""
+        import tkinter as tk, os, glob, time
+        from tkinter import ttk
+
+        os.makedirs(self._AI_WRITER_CACHE_DIR, exist_ok=True)
+
+        win = tk.Toplevel(self.root)
+        win.title("✍️ AI 写手 v2 · 按钮驱动数据收集")
+        win.geometry("1180x820")
+        win.configure(bg="#263238")
+
+        banner = tk.Frame(win, bg="#4527A0"); banner.pack(fill=tk.X)
+        tk.Label(banner, text="✍️ AI 写手", bg="#4527A0", fg="white",
+                 font=("", 16, "bold")).pack(side=tk.LEFT, padx=14, pady=6)
+        tk.Label(banner, text="勾选主程序按钮 → 后台收集相关数据 → AI 写文章",
+                 bg="#4527A0", fg="#CE93D8", font=("", 10)).pack(side=tk.LEFT, padx=4)
+
+        # ── 主框架: 左历史 + 右 Notebook ──
+        main = tk.Frame(win, bg="#263238"); main.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+        left = tk.Frame(main, bg="#37474F", width=280); left.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 6))
+        left.pack_propagate(False)
+        right = tk.Frame(main, bg="#263238"); right.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+
+        # ── 左侧: 历史临时文件 ──
+        tk.Label(left, text="📂 历史临时文件", bg="#37474F", fg="#ECEFF1",
+                 font=("", 11, "bold")).pack(anchor="w", padx=8, pady=(6, 2))
+        hist_tree = ttk.Treeview(left, columns=("time", "size"), show="headings", height=20)
+        hist_tree.heading("time", text="时间")
+        hist_tree.heading("size", text="KB")
+        hist_tree.column("time", width=140)
+        hist_tree.column("size", width=60, anchor="e")
+        hist_tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+
+        def _refresh_history():
+            for iid in hist_tree.get_children():
+                hist_tree.delete(iid)
+            files = sorted(glob.glob(os.path.join(self._AI_WRITER_CACHE_DIR, "*.json")), reverse=True)
+            for fp in files:
+                try:
+                    st = os.stat(fp)
+                    t = time.strftime("%H:%M:%S", time.localtime(st.st_mtime))
+                    kb = st.st_size // 1024
+                    hist_tree.insert("", tk.END, iid=fp, values=(t, kb))
+                except Exception: pass
+        _refresh_history()
+
+        def _load_selected_file():
+            sel = hist_tree.selection()
+            if not sel: return
+            fp = sel[0]
+            try:
+                import json
+                with open(fp) as f: d = json.load(f)
+                narrative = d.get("narrative", d.get("raw", ""))
+                txt_result.delete("1.0", tk.END)
+                txt_result.insert("1.0", f"📂 加载历史: {os.path.basename(fp)}\n⏳ 调 AI 写文章...\n")
+                nb.select(tab_out)
+                # 拼 prompt + AI
+                buttons_used = d.get("buttons", [])
+                topic = topic_var.get()
+                if buttons_used:
+                    topic = f"[{', '.join(buttons_used)}] {topic}"
+                prompt = self._build_article_prompt(narrative, style_var.get(), topic)
+                def _ai():
+                    art = self._call_ai_safe(prompt, "你是资深A股分析师")
+                    self.root.after(0, lambda: self._show_result_v2(txt_result, art, narrative))
+                    self.root.after(0, lambda: status_lbl.configure(text="✅ 文章生成完成!", fg="#4CAF50"))
+                threading.Thread(target=_ai, daemon=True).start()
+                status_lbl.configure(text=f"📂 加载 {os.path.basename(fp)} → 调 AI...", fg="#FFD54F")
+            except Exception as e:
+                status_lbl.configure(text=f"❌ 读取失败: {str(e)[:40]}", fg="#F44336")
+
+        hist_btn_row = tk.Frame(left, bg="#37474F"); hist_btn_row.pack(fill=tk.X, padx=6, pady=4)
+        ttk.Button(hist_btn_row, text="📂 加载选中", command=_load_selected_file).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        ttk.Button(hist_btn_row, text="🔄 刷新", command=_refresh_history).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+        ttk.Button(hist_btn_row, text="🗑️ 清空", command=lambda: [os.remove(f) for f in glob.glob(os.path.join(self._AI_WRITER_CACHE_DIR, "*.json"))] or _refresh_history() or status_lbl.configure(text="🗑️ 缓存已清空")).pack(side=tk.LEFT, expand=True, fill=tk.X, padx=2)
+
+        # ── 右侧 Notebook ──
+        nb = ttk.Notebook(right); nb.pack(fill=tk.BOTH, expand=True)
+        tab_sel = ttk.Frame(nb); nb.add(tab_sel, text="🎯 按钮选择")
+        tab_cfg = ttk.Frame(nb); nb.add(tab_cfg, text="⚙️ AI 配置")
+        tab_out = ttk.Frame(nb); nb.add(tab_out, text="📝 生成结果")
+
+        # ─── Tab1: 真实按钮清单 ───
+        sel_top = ttk.Frame(tab_sel); sel_top.pack(fill=tk.X, padx=8, pady=6)
+        ttk.Label(sel_top, text="📋 勾选主程序按钮 (系统会自动收集相关大盘/个股数据)",
+                  font=("", 10)).pack(side=tk.LEFT)
+
+        # 按钮分组 (从主程序 _BUTTON_DEFAULTS 复制)
+        BTN_GROUPS = [
+            ("🏃 一键操作", [
+                ("一键操作", "one_click_pipeline"),
+                ("一键思考", "show_one_click_thinking"),
+                ("一键分析", "one_click_analyze_tabs"),
+                ("一键资讯", "one_click_save_news"),
+            ]),
+            ("🚦 大盘感知", [
+                ("🚦大盘风险", "market_risk"),
+                ("🏦华尔街红绿灯", "wall_street"),
+                ("🇨🇳A股红绿灯", "a_share_risk"),
+                ("📊持股仪表盘", "portfolio_dash"),
+                ("⚠️盘中警告", "intraday_alert"),
+            ]),
+            ("🔍 选股/诊断", [
+                ("📊盘面诊断", "panpan_diagnosis"),
+                ("💼是否持有", "should_hold"),
+                ("💰是否加仓", "add_position"),
+                ("🔥主线雷达", "mainline_radar"),
+                ("🩸血腥筹码", "blood_chips"),
+                ("坐电梯", "elevator"),
+            ]),
+            ("🤖 AI 分析", [
+                ("背离做T", "divergence_t"),
+                ("📈资金方向", "capital_direction"),
+                ("🎯明日涨跌", "tomorrow_predict"),
+            ]),
+        ]
+
+        # 按钮对应的自动数据收集策略
+        # key=按钮内部名, value=article_pipeline 的 FEATURES keys 列表
+        BTN_TO_FEATURES = {
+            "market_risk": ["emotion_cycle", "breadth", "etf_climate_60", "etf_climate_15"],
+            "wall_street": ["northbound", "breadth"],
+            "a_share_risk": ["breadth", "etf_climate_60", "limit_stats"],
+            "portfolio_dash": ["stock_pool_climate_60", "stock_pool_climate_15", "breadth"],
+            "intraday_alert": ["breadth", "limit_stats"],
+            "panpan_diagnosis": ["etf_climate_60", "etf_climate_15", "stock_pool_climate_60"],
+            "should_hold": ["stock_pool_climate_60", "stock_pool_climate_15"],
+            "add_position": ["stock_pool_climate_60", "northbound"],
+            "mainline_radar": ["sector_rise", "limit_stats", "etf_climate_60"],
+            "blood_chips": ["stock_pool_climate_60"],
+            "elevator": ["etf_climate_15", "stock_pool_climate_15"],
+            "divergence_t": ["etf_climate_60", "etf_climate_15"],
+            "capital_direction": ["northbound", "breadth", "sector_rise"],
+            "tomorrow_predict": ["emotion_cycle", "breadth", "etf_climate_60", "limit_stats"],
+            # 一键操作类: 全量
+            "one_click_pipeline": None,  # None = 全选
+            "show_one_click_thinking": None,
+            "one_click_analyze_tabs": None,
+            "one_click_save_news": None,
+        }
+
+        sel_body = tk.Frame(tab_sel, bg="#FAFAFA")
+        sel_body.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+
+        canvas = tk.Canvas(sel_body, bg="#FAFAFA", highlightthickness=0)
+        sb = ttk.Scrollbar(sel_body, orient="vertical", command=canvas.yview)
+        canvas.configure(yscrollcommand=sb.set)
+        canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        inner = tk.Frame(canvas, bg="#FAFAFA")
+        canvas.create_window((0, 0), window=inner, anchor="nw")
+        inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+
+        btn_checks = {}  # key=按钮内部名, value=BooleanVar
+
+        def _sel_all():
+            for v in btn_checks.values(): v.set(True)
+        def _inv_all():
+            for v in btn_checks.values(): v.set(not v.get())
+
+        for gname, items in BTN_GROUPS:
+            tk.Label(inner, text=f"  {gname} ({len(items)})", bg="#EDE7F6", fg="#4527A0",
+                     font=("", 10, "bold"), anchor="w").pack(fill=tk.X, padx=4, pady=(6, 2))
+            row_frame = tk.Frame(inner, bg="#FAFAFA"); row_frame.pack(fill=tk.X, padx=8, pady=2)
+            for i, (label, key) in enumerate(items):
+                var = tk.BooleanVar(value=False)
+                btn_checks[key] = var
+                cb = ttk.Checkbutton(row_frame, text=label, variable=var)
+                cb.grid(row=i // 3, column=i % 3, sticky="w", padx=4, pady=2)
+
+        sel_btns = ttk.Frame(tab_sel); sel_btns.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Button(sel_btns, text="全选", command=_sel_all).pack(side=tk.LEFT)
+        ttk.Button(sel_btns, text="反选", command=_inv_all).pack(side=tk.LEFT, padx=4)
+
+        # ─── Tab2: AI 配置 ───
+        cfg_body = ttk.Frame(tab_cfg); cfg_body.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        ttk.Label(cfg_body, text="📝 文章主题", font=("", 10)).grid(row=0, column=0, sticky="w")
+        topic_var = tk.StringVar(value="今日市场综述 + 明日操作建议")
+        ttk.Entry(cfg_body, textvariable=topic_var, width=50).grid(row=0, column=1, sticky="we", pady=4)
+        ttk.Label(cfg_body, text="🎭 写作风格", font=("", 10)).grid(row=1, column=0, sticky="w", pady=4)
+        style_var = tk.StringVar(value="客观犀利")
+        ttk.Combobox(cfg_body, textvariable=style_var, width=20,
+                     values=["客观犀利", "温和理性", "激进看多", "谨慎保守", "学术严谨", "通俗白话"]
+                     ).grid(row=1, column=1, sticky="w", pady=4)
+        cfg_body.columnconfigure(1, weight=1)
+
+        # ─── Tab3: 生成结果 ───
+        out_tool = ttk.Frame(tab_out); out_tool.pack(fill=tk.X, padx=8, pady=4)
+        ttk.Button(out_tool, text="💾 保存到文件",
+                   command=lambda: self._save_article_text(txt_result.get("1.0", tk.END))
+                   ).pack(side=tk.RIGHT, padx=4)
+        ttk.Button(out_tool, text="📋 复制到剪贴板",
+                   command=lambda: (self.root.clipboard_clear(), self.root.clipboard_append(txt_result.get("1.0", tk.END)))
+                   ).pack(side=tk.RIGHT, padx=4)
+        txt_result = tk.Text(tab_out, wrap=tk.WORD, font=("Menlo", 11),
+                             bg="#FAFAFA", fg="#212121", padx=10, pady=6)
+        txt_result.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+        txt_result.insert("1.0", "👈 先在 '🎯 按钮选择' 勾选主程序按钮 → 点 '🚀 开始收集并生成'")
+
+        # ── 底部操作区 ──
+        bottom = tk.Frame(win, bg="#263238"); bottom.pack(fill=tk.X, padx=8, pady=6)
+        status_lbl = tk.Label(bottom, text="⏳ 等待开始...", bg="#263238", fg="#CFD8DC", anchor="w")
+        status_lbl.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        pb = ttk.Progressbar(bottom, mode="determinate", length=220)
+        pb.pack(side=tk.RIGHT, padx=4)
+
+        def _start():
+            selected_btns = [k for k, v in btn_checks.items() if v.get()]
+            if not selected_btns:
+                status_lbl.configure(text="❌ 请至少勾选 1 个按钮", fg="#F44336")
+                return
+            # 根据勾选按钮决定要收集哪些 FEATURES
+            features_set = set()
+            for bk in selected_btns:
+                flist = BTN_TO_FEATURES.get(bk)
+                if flist is None:
+                    # None = 全选
+                    from ui.article_pipeline import FEATURES as _F
+                    features_set.update(_F.keys())
+                else:
+                    features_set.update(flist)
+            features_list = list(features_set)
+            # 反查按钮显示名
+            btn_labels = []
+            for gname, items in BTN_GROUPS:
+                for lbl, key in items:
+                    if key in selected_btns: btn_labels.append(lbl)
+
+            status_lbl.configure(text=f"🚀 勾选 {len(selected_btns)} 按钮 → 收集 {len(features_list)} 项数据...", fg="#FFD54F")
+            pb.configure(value=0, maximum=len(features_list) + 2)
+            nb.select(tab_out)
+            txt_result.delete("1.0", tk.END)
+            txt_result.insert("1.0", f"⏳ 勾选按钮: {', '.join(btn_labels)}\n⏳ 收集 {len(features_list)} 项数据...\n")
+            txt_result.see("1.0")
+            collected_n = [0]
+
+            def _run():
+                try:
+                    from ui.article_pipeline import ArticlePipeline, FEATURES as _F
+                    ap = ArticlePipeline(selected_keys=features_list)
+                    def _ui_log(msg):
+                        print(f"[AI写手v2] {msg}", flush=True)
+                        collected_n[0] += 1
+                        cur = min(collected_n[0], len(features_list) + 1)
+                        self.root.after(0, lambda m=msg, c=cur: (
+                            self._append_log(txt_result, m, pb, c),
+                            status_lbl.configure(text=m[:90], fg="#CFD8DC"),
+                        ))
+                    ap.progress_cb = _ui_log
+                    self.root.after(0, lambda: status_lbl.configure(text="⏳ 后台收集数据...", fg="#FFD54F"))
+                    data = ap.collect()
+                    narrative = ap.build_narrative()
+                    # 头部注明按钮
+                    header = f"# 🖱️ 触发按钮: {', '.join(btn_labels)}\n# 时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n\n"
+                    narrative = header + narrative
+                    print(f"[AI写手v2] ✅ 收集完成, narrative={len(narrative)}", flush=True)
+                    # 存临时文件
+                    try:
+                        cache_fp = os.path.join(self._AI_WRITER_CACHE_DIR,
+                                                 time.strftime("btn_run_%Y%m%d_%H%M%S.json"))
+                        import json as _j
+                        with open(cache_fp, "w") as f:
+                            _j.dump({
+                                "timestamp": datetime.now().isoformat(),
+                                "buttons": btn_labels,
+                                "features": features_list,
+                                "narrative": narrative,
+                                "results": data,
+                            }, f, ensure_ascii=False, indent=2, default=str)
+                        print(f"[AI写手v2] 💾 缓存已存: {cache_fp}", flush=True)
+                        self.root.after(0, lambda: _refresh_history())
+                    except Exception as e:
+                        print(f"[AI写手v2] ⚠️ 缓存失败: {e}", flush=True)
+
+                    self.root.after(0, lambda: pb.configure(value=len(features_list) + 1))
+                    self.root.after(0, lambda: status_lbl.configure(text="🤖 调 AI 写文章... (5-15s)", fg="#FFD54F"))
+                    prompt = self._build_article_prompt(narrative, style_var.get(), topic_var.get())
+                    article = self._call_ai_safe(prompt, "你是资深A股分析师,请用数据驱动写文章,结构清晰,观点明确,矛盾点要指出。")
+                    self.root.after(0, lambda: pb.configure(value=len(features_list) + 2))
+                    self.root.after(0, lambda a=article, n=narrative: self._show_result_v2(txt_result, a, n))
+                    self.root.after(0, lambda: status_lbl.configure(text="✅ 文章生成完成!", fg="#4CAF50"))
+                except Exception as e:
+                    import traceback; traceback.print_exc()
+                    _tb = traceback.format_exc()
+                    self.root.after(0, lambda: status_lbl.configure(text=f"❌ 失败: {str(e)[:60]}", fg="#F44336"))
+                    self.root.after(0, lambda tb=_tb: txt_result.insert(tk.END, f"\n❌ 错误:\n{tb[-800:]}"))
+            threading.Thread(target=_run, daemon=True).start()
+
+        ttk.Button(bottom, text="🚀 开始收集并生成", command=_start
+                   ).pack(side=tk.RIGHT, padx=4)
+
+    def _build_article_prompt(self, narrative, style, topic):
+        return f"""你是资深 A 股分析师 (陈兆文级别)。请基于以下数据, 写一篇"{topic}"。
+
+要求:
+1. 结构清晰: 先大盘 → 再板块 → 最后个股 (自持股池)
+2. 观点明确: 看多/看空/震荡, 用数据支撑, 指出矛盾点
+3. 风格: {style}
+4. 给出明日操作建议 (仓位比例 + 观察点)
+
+═══════════════════════════════════
+{narrative}
+═══════════════════════════════════
+
+请开始写作:"""
+
+    @staticmethod
+    def _show_result_v2(txt, article, narrative):
+        txt.delete("1.0", tk.END)
+        if not article or len(article.strip()) < 10:
+            article = "⚠️ AI 未返回有效内容, 以下是收集到的数据报告:\n\n"
+        txt.insert("1.0", article)
+        txt.insert(tk.END, "\n\n═══════════════════════════════════\n📎 数据来源 (供参考):\n")
+        txt.insert(tk.END, narrative[:2500])
+        txt.see("1.0")
+
+    def _save_article_text(self, text):
+        import tkinter.filedialog as fd
+        path = fd.asksaveasfilename(defaultextension=".md",
+                                    filetypes=[("Markdown", "*.md"), ("Text", "*.txt")],
+                                    initialfile=f"AI写手_{datetime.now().strftime('%Y%m%d_%H%M%S')}.md")
+        if path:
+            open(path, "w", encoding="utf-8").write(text)
+
+    @staticmethod
+    def _append_log(txt, msg, pb, progress_value=None):
+        txt.insert(tk.END, msg + "\n")
+        txt.see(tk.END)
+        if pb is not None and progress_value is not None and progress_value > 0:
+            try: pb.configure(value=progress_value)
+            except Exception: pass
+
+    @staticmethod
+    def _show_result(txt, article, narrative):
+        txt.delete("1.0", tk.END)
+        if not article or len(article.strip()) < 10:
+            article = "⚠️ AI 未返回有效内容, 以下是收集到的数据报告:\n\n"
+        txt.insert("1.0", article)
+        txt.insert(tk.END, "\n\n═══════════════════════════════════\n📎 数据来源 (供参考):\n")
+        txt.insert(tk.END, narrative[:2000])
+        txt.see("1.0")
 
 
 __all__ = ["DapanMixin"]

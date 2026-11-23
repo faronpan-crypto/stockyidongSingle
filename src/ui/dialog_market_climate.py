@@ -38,14 +38,75 @@ INDEX_LIST = [
 ]
 
 ETF_LIST = [
+    # ═══ 1️⃣ 宽基指数ETF (7只) ═══
+    ("etf", "510050", "sh", "上证50ETF"),
     ("etf", "510300", "sh", "沪深300ETF"),
+    ("etf", "159249", "sz", "中证A500ETF"),
     ("etf", "510500", "sh", "中证500ETF"),
+    ("etf", "512100", "sh", "中证1000ETF"),
     ("etf", "588000", "sh", "科创50ETF"),
-    ("etf", "512480", "sh", "半导体ETF"),
-    ("etf", "515070", "sh", "人工智能ETF"),
+    ("etf", "159681", "sz", "创业板50ETF"),
+    # ═══ 2️⃣ 科技/AI赛道ETF (9只) ═══
+    ("etf", "512760", "sh", "芯片ETF"),
+    ("etf", "588200", "sh", "科创芯片50ETF"),
+    ("etf", "159516", "sz", "半导体设备ETF"),
+    ("etf", "159819", "sz", "人工智能ETF"),
+    ("etf", "515880", "sh", "通信ETF"),
+    ("etf", "562500", "sh", "机器人ETF"),
+    ("etf", "159667", "sz", "工业母机ETF"),
+    ("etf", "159890", "sz", "云计算ETF"),
+    ("etf", "515230", "sh", "软件ETF"),
+    # ═══ 3️⃣ 新能源/周期赛道ETF (8只) ═══
+    ("etf", "517120", "sh", "新能源车ETF"),
+    ("etf", "561910", "sh", "电池ETF"),
+    ("etf", "159857", "sz", "光伏ETF"),
+    ("etf", "512400", "sh", "有色ETF"),
+    ("etf", "560860", "sh", "工业有色ETF"),
+    ("etf", "516780", "sh", "稀土ETF"),
+    ("etf", "516020", "sh", "化工ETF"),
+    ("etf", "515220", "sh", "煤炭ETF"),
+    # ═══ 4️⃣ 消费/医药赛道ETF (9只) ═══
+    ("etf", "159928", "sz", "消费ETF"),
+    ("etf", "515170", "sh", "食品饮料ETF"),
+    ("etf", "512690", "sh", "酒ETF"),
+    ("etf", "561120", "sh", "家电ETF"),
+    ("etf", "512010", "sh", "医药ETF"),
+    ("etf", "159992", "sz", "创新药ETF"),
+    ("etf", "513060", "sh", "恒生医疗ETF"),
+    ("etf", "560080", "sh", "中药ETF"),
+    ("etf", "159837", "sz", "生物科技ETF"),
+    # ═══ 5️⃣ 金融/红利赛道ETF (6只) ═══
     ("etf", "512880", "sh", "证券ETF"),
-    ("etf", "512170", "sh", "医疗ETF"),
+    ("etf", "512800", "sh", "银行ETF"),
+    ("etf", "510230", "sh", "金融ETF"),
     ("etf", "510880", "sh", "红利ETF"),
+    ("etf", "159201", "sz", "自由现金流ETF"),
+    ("etf", "518880", "sh", "黄金ETF"),
+    # ═══ 6️⃣ 跨境/全球配置ETF (6只) ═══
+    ("etf", "159920", "sz", "恒生ETF"),
+    ("etf", "513330", "sh", "恒生互联网ETF"),
+    ("etf", "513050", "sh", "中概互联网ETF"),
+    ("etf", "513100", "sh", "纳指100ETF"),
+    ("etf", "513500", "sh", "标普500ETF"),
+    ("etf", "513000", "sh", "日经225ETF"),
+    # ═══ 7️⃣ 传媒/主题赛道ETF (6只) ═══
+    ("etf", "159869", "sz", "游戏ETF"),
+    ("etf", "512980", "sh", "传媒ETF"),
+    ("etf", "562510", "sh", "旅游ETF"),
+    ("etf", "512660", "sh", "军工ETF"),
+    ("etf", "512200", "sh", "房地产ETF"),
+    ("etf", "516760", "sh", "养殖ETF"),
+]
+
+# 分类元组 (name → slice into ETF_LIST)
+ETF_CATEGORIES = [
+    ("📊 宽基指数", 0, 7),
+    ("⚡ 科技/AI", 7, 16),
+    ("🔋 新能源/周期", 16, 24),
+    ("💊 消费/医药", 24, 33),
+    ("💰 金融/红利", 33, 39),
+    ("🌐 跨境/全球", 39, 45),
+    ("🎮 传媒/主题", 45, 51),
 ]
 
 # 防御/红利板块 — 周 K MACD 走好时提示
@@ -79,11 +140,23 @@ def _calc_macd(close_series, fast=12, slow=26, signal=9):
 
 
 def _fetch_sina(code, prefix, scale=60, datalen=300):
-    """新浪 K 线拉取"""
+    """新浪 K 线拉取 — timeout 5s + 1次重试 + 失败快速跳过"""
+    import time as _t
     url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={prefix}{code}&scale={scale}&ma=no&datalen={datalen}"
-    r = requests.get(url, timeout=10)
-    df = pd.read_json(StringIO(r.text))
-    return df
+    last_err = None
+    for attempt in range(2):  # 试 2 次
+        try:
+            r = requests.get(url, timeout=5)
+            if r.status_code != 200 or not r.text.strip():
+                raise ValueError(f"新浪返回空/非200 (code={prefix}{code} scale={scale})")
+            df = pd.read_json(StringIO(r.text))
+            if df is None or len(df) < 30:
+                raise ValueError(f"K线太少 ({0 if df is None else len(df)}根)")
+            return df  # ✅ 成功
+        except Exception as _e:
+            last_err = _e
+            if attempt == 0: _t.sleep(0.5)  # 第 1 次失败, 等 0.5s 重试
+    raise last_err  # 2 次都失败, 跳过
 
 
 def _analyze_60min(code, prefix, name):
@@ -94,10 +167,74 @@ def _analyze_60min(code, prefix, name):
         dif, dea, bar = _calc_macd(close)
         last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
         red20 = (bar.tail(20) > 0).mean() * 100
+        # 🆕 连续同向 BAR 计数 (红柱=连续红, 绿柱=连续绿)
+        bar_arr = bar.values
+        last_b_pos = bar_arr[-1] > 0
+        consec = 1
+        for i in range(len(bar_arr)-2, -1, -1):
+            if (bar_arr[i] > 0) == last_b_pos: consec += 1
+            else: break
+        # 🆕 MACD 增/减趋势 (近 3 根 BAR 变化)
+        bar3 = bar_arr[-3:] if len(bar_arr) >= 3 else bar_arr[-len(bar_arr):]
+        if len(bar3) >= 2:
+            if bar3[-1] > bar3[-2]: bar_trend = "↑增"
+            elif bar3[-1] < bar3[-2]: bar_trend = "↓减"
+            else: bar_trend = "↔平"
+        else: bar_trend = "-"
+        # 🆕 DIF 趋势
+        dif_arr = dif.values
+        dif_trend = "→"
+        if len(dif_arr) >= 3:
+            if dif_arr[-1] > dif_arr[-2] > dif_arr[-3]: dif_trend = "↑↑加速"
+            elif dif_arr[-1] > dif_arr[-2]: dif_trend = "↑增"
+            elif dif_arr[-1] < dif_arr[-2] < dif_arr[-3]: dif_trend = "↓↓减速"
+            elif dif_arr[-1] < dif_arr[-2]: dif_trend = "↓减"
         return {
             'code': code, 'name': name, 'period': '60min',
             'dif': last_d, 'dea': last_e, 'bar': last_b,
             'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
+            'consecutive_bar': consec, 'bar_trend': bar_trend, 'dif_trend': dif_trend,
+            'ok': True,
+        }
+    except Exception as e:
+        return {'ok': False, 'error': str(e)[:40], 'name': name}
+
+
+def _analyze_15min(code, prefix, name):
+    """15min MACD 诊断"""
+    try:
+        df = _fetch_sina(code, prefix, scale=15, datalen=300)
+        close = df['close'].astype(float)
+        dif, dea, bar = _calc_macd(close)
+        last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
+        red20 = (bar.tail(20) > 0).mean() * 100
+        # 🆕 连续同向 BAR 计数
+        bar_arr = bar.values
+        last_b_pos = bar_arr[-1] > 0
+        consec = 1
+        for i in range(len(bar_arr)-2, -1, -1):
+            if (bar_arr[i] > 0) == last_b_pos: consec += 1
+            else: break
+        # 🆕 MACD 增/减趋势
+        bar3 = bar_arr[-3:] if len(bar_arr) >= 3 else bar_arr[-len(bar_arr):]
+        if len(bar3) >= 2:
+            if bar3[-1] > bar3[-2]: bar_trend = "↑增"
+            elif bar3[-1] < bar3[-2]: bar_trend = "↓减"
+            else: bar_trend = "↔平"
+        else: bar_trend = "-"
+        # 🆕 DIF 趋势
+        dif_arr = dif.values
+        dif_trend = "→"
+        if len(dif_arr) >= 3:
+            if dif_arr[-1] > dif_arr[-2] > dif_arr[-3]: dif_trend = "↑↑加速"
+            elif dif_arr[-1] > dif_arr[-2]: dif_trend = "↑增"
+            elif dif_arr[-1] < dif_arr[-2] < dif_arr[-3]: dif_trend = "↓↓减速"
+            elif dif_arr[-1] < dif_arr[-2]: dif_trend = "↓减"
+        return {
+            'code': code, 'name': name, 'period': '15min',
+            'dif': last_d, 'dea': last_e, 'bar': last_b,
+            'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
+            'consecutive_bar': consec, 'bar_trend': bar_trend, 'dif_trend': dif_trend,
             'ok': True,
         }
     except Exception as e:

@@ -383,6 +383,7 @@ from ui.dialog_t_strategy import show_t_strategy_backtest_dialog
 from ui.dialog_macd_panel import show_macd_panel_dialog
 from ui.dialog_market_climate import show_market_climate_dialog
 from ui.dialog_n_pattern import show_n_pattern_dialog
+from ui.dialog_team_national import show_team_national_dialog
 from ui.tab_cangwei import CangweiMixin
 from ui.tab_wencai import WencaiMixin
 from ui.tab_hot import HotMixin
@@ -4917,7 +4918,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         toolbar_toggle_row = ttk.Frame(toolbar_frame)
         toolbar_toggle_row.pack(fill=tk.X, pady=(0, 1))
         self._toolbar_toggle_btn = tk.Button(
-            toolbar_toggle_row, text="▼ 工具栏 ▼  (5行展开)",
+            toolbar_toggle_row, text="▼ 工具栏 ▼  (5行·大盘→选股→个股→资讯→配置)",
             command=lambda: self._toggle_toolbar_rows(),
             bg="#FFFFFF", fg="black", activebackground="#F5F5F5",
             highlightbackground="#1565C0", highlightthickness=1,
@@ -4940,16 +4941,17 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # ═══════════════════════════════════════════════════════════
         # 🗂️ 按钮分类排序 (按使用频率 + 功能分区)
         # ═══════════════════════════════════════════════════════════
-        # Row1: 🌍 全球·大盘·AI (最高频 — 开盘先看)
+        # Row1: 🌍 大盘 / AI / 一键咨询 (最高频)
         _ROW1 = [
             ("全", 5, self.show_market_situation),
             ("📺实时", 8, self._show_combined_realtime_dialog),
             ("👁️见盘", 8, self._show_combined_jianpan_dialog),
-            ("🎯布鲁斯分析", 9, self._show_quant_forecast_dialog),
+            ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
             ("🌍全球资产", 9, self._show_global_assets_dialog),
             ("📖见文", 8, self._show_market_read),
             ("🤖AI设置", 9, self._show_ai_settings),
             ("🌪️金融危机", 9, self._show_crisis_dialog),
+            ("🧠一键咨询", 9, self.show_one_click_thinking),
         ]
         for _idx, (txt, w, cmd) in enumerate(_ROW1):
             _pad = {"side": tk.LEFT, "padx": (0 if _idx == 0 else tp, 0)}
@@ -4969,21 +4971,17 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         except Exception as _ea1:
             print(f"[📝Row1❌] 创建失败: {_ea1}", flush=True)
 
-        # Row2: 🎯 选股·交易体系 (战术执行, 👁️游资看盘已合并到 👁️见盘)
+        # Row2: 🎯 选股·操盘 (战术执行) — 控制 ≤9 个, 整齐
         try:
             _ROW2 = [
                 ("🦅游资心法", 8, self._open_hotmoney_single_dialog),
-                ("💰提醒", 7, self._show_price_alert_dialog),
-                ("🎯588170提醒", 8, self._open_588170_alert_config),
-                ("🤝WorkBuddy", 9, self._show_workbuddy_dialog_v2),
                 ("🎯Martin操盘", 9, self._show_martin_dialog),
                 ("🎯高抛低吸", 8, self._show_high_low_swing),
                 ("📈指数形态", 9, self._show_index_pattern),
+                ("📊操盘阶段", 9, self._show_tech_stage_dialog),
                 ("🎯超跌", 7, self._show_oversold_dialog),
                 ("🎯机会K", 8, self._show_jianlou),
                 ("🪙筹码K", 8, self._show_chouma),
-                ("🎯交易体系", 9, self._show_top_gurus_dialog),
-                ("📊操盘阶段", 9, self._show_tech_stage_dialog),
                 ("💼咨询框架", 9, self._show_consulting_analysis),
             ]
         except Exception as _e:
@@ -5014,13 +5012,13 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         except Exception as _ea2:
             print(f"[📝Row2❌] 创建失败: {_ea2}", flush=True)
 
-        # Row3: 📈 个股·技术·深度分析 (💡主力趋势已合并到 📺实时)
+        # Row3: 📈 个股·技术·深度分析 (≤8 个)
         _ROW3 = [
             ("📊K线", 7, self.show_kline_dialog),
             ("📈1minK", 8, self._show_1min_kline_dialog),
+            ("📈一目均衡", 8, self._show_ichimoku_kline_dialog),
             ("📊深度技术", 9, self._show_stock_analysis_dialog),
             ("📐β-α", 7, self._show_beta_alpha),
-            ("📈一目均衡", 8, self._show_ichimoku_kline_dialog),
             ("💼基本面", 9, self.show_fundamental_analysis),
             ("📈投资系统", 9, self.show_investment_system),
         ]
@@ -5042,21 +5040,18 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         except Exception as _ea3:
             print(f"[📝Row3❌] 创建失败: {_ea3}", flush=True)
 
-        # Row4: 📰 资讯·情绪 (信息层)
+        # Row4: 📰 资讯·情绪·监控 (≤10 个)
         try:
             _ROW4 = [
                 ("📰突发新闻", 9, self.show_breaking_news_dialog),
-                ("🕷️爬虫阅读", 9, self.show_spider_reader),
                 ("🔥热门榜单", 9, self.show_hotlists_overview),
                 ("💡市场情绪", 9, self.show_market_sentiment_dialog),
                 ("📊融资盘", 8, self._show_margin_dialog),
                 ("🎯做T", 8, lambda: show_t_zero_helper(self.root, app=self)),
                 ("📈均线买入", 8, self.show_ma_buy_monitor_dialog),
                 ("🧊冰点修复", 8, self.show_freeze_repair_monitor_dialog),
-                ("🔬做T回测", 8, lambda: show_t_strategy_backtest_dialog(self)),
                 ("🌤️气候面板", 8, lambda: show_market_climate_dialog(self.root)),
-                ("📈做N战法", 8, lambda: show_n_pattern_dialog(self.root)),
-                ("📈MACD监控", 8, lambda: show_macd_panel_dialog(self.root)),
+                ("🏛️国家队追踪", 8, lambda: show_team_national_dialog(self.root)),
             ]
         except Exception as _e4:
             print(f"[📰Row4❌] 按钮定义炸了: {_e4}", flush=True)
@@ -5072,7 +5067,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                     import traceback; traceback.print_exc()
             ttk.Button(self._toolbar_row4, text=txt, width=w, command=_wrap4).pack(**_pad)
 
-        # Row5: 📊 ETF·配置·数据 (策略层 + 管理)
+        # Row5: 📊 ETF·配置·数据 (≤9 个)
         try:
             _ROW5 = [
                 ("🌀ETF周期", 9, self._show_etf_cycle_dialog),
@@ -5083,6 +5078,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("📖问财", 7, self.show_iwencai_skillhub_dialog),
                 ("🎲选股器", 7, self.show_stock_analysis_engine_dialog),
                 ("🎯策略", 6, self.show_quant_strategy_dialog),
+                ("🌐多站设置", 9, self._open_web_settings),
             ]
         except Exception as _e5:
             print(f"[⚙️Row5❌] 按钮定义炸了: {_e5}", flush=True)
@@ -5199,14 +5195,12 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                    command=self._show_fed_analysis_dialog).pack(**_tools_pad)
         ttk.Button(tools_row_e, text="🌏 纳指套利",
                    command=self._show_etf_holiday_dialog).pack(**_tools_pad)
-        # 从 Row4 迁移: 回测/数据库/一键思考 (低频功能)
+        # 从 Row4 迁移: 回测/数据库 (低频功能, 一键咨询已移到 Row1)
         tools_row_g = ttk.Frame(tools_frame); tools_row_g.pack(fill=tk.X, pady=2)
         ttk.Button(tools_row_g, text="📊 回测",
                    command=self.show_backtest_dialog).pack(**_tools_pad)
         ttk.Button(tools_row_g, text="🗄️ 数据库",
                    command=self.show_unified_db_display).pack(**_tools_pad)
-        ttk.Button(tools_row_g, text="🧠 一键思考",
-                   command=self.show_one_click_thinking).pack(**_tools_pad)
         # 五星跟随 (低频, 主工具栏没放)
         tools_row_h = ttk.Frame(tools_frame); tools_row_h.pack(fill=tk.X, pady=2)
         ttk.Button(tools_row_h, text="⭐ 五星跟随",
@@ -5433,6 +5427,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🦅游资心法", self._show_hotmoney_check, False, "quick"),
             ("🏅贵金属", self._show_precious_metals_dialog, False, "quick"),
             ("🗓️暴涨暴跌", self._open_crash_rally_calendar, False, "quick"),
+            ("🔔588170提醒", self._open_588170_alert_config, False, "quick"),
             # ---- 💰 资金/持仓 (quick) ----
             ("📈资金方向", self._show_capital_direction_dialog, False, "quick"),
             ("💰是否加仓", self._show_add_position_dialog, False, "quick"),

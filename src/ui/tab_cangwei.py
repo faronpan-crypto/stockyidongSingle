@@ -899,7 +899,17 @@ class CangweiMixin:
                                padx=4, pady=2,
                                cursor="hand2")
                 label.pack(fill=tk.X, expand=False)
-                # === 单击/双击判定: 只用 <Button-1>, 用 event.time 时间戳 ===
+                # 🆕 MACD 60min 气候 mini 彩条 + 状态 (先占位, 后台异步填)
+                _mini_cv = tk.Canvas(stock_frame, width=120, height=14,
+                                     bg="#FAFAFA", highlightthickness=1, highlightbackground="#E0E0E0")
+                _mini_cv.pack(fill=tk.X, pady=(1, 0))
+                _mini_st = tk.Label(stock_frame, text="⏳ 加载中...",
+                                    font=("", 8), fg="#9E9E9E", anchor="w", bg="#FAFAFA")
+                _mini_st.pack(fill=tk.X)
+                label._climate_cv = _mini_cv
+                label._climate_st = _mini_st
+                label._climate_idx = i
+                label._climate_gidx = group_index
                 _click_state = {'last_time': 0, 'after_id': None}
                 def _open_daily_kline(idx, gidx):
                     """打开日K线放大图"""
@@ -950,6 +960,10 @@ class CangweiMixin:
         # 持仓1-8(group_index 7-14)暂时不自动加载,等待用户点击"板块情绪监测-查看"按钮时再加载
         if group_index < 7:
             self._load_holdings_from_config(group_index, display_only=True)
+        # 🆕 MACD 气候加载 — **默认不自动跑** (避免 OOM 爆内存)
+        # 用户需要时手动刷新, 或由 AI 写手触发批量收集
+        # self._load_holding_macd_climate 保留, 但不自动调度
+        print(f"[持仓气候] gidx={group_index} 共 {len(holding_labels)} 只 Label → 自动加载已跳过 (防 OOM)", flush=True)
 
     def _import_holdings(self, group_index=1, max_count=20, popup_window=None):
         """委托给 MRO 中下一个实现 (DapanMixin 新版经典面板)"""

@@ -10270,285 +10270,13 @@ except Exception as e:
         go_btn.config(command=lambda: _run_crawl_analyze(read_db_only=False))
         db_btn.config(command=lambda: _run_crawl_analyze(read_db_only=True))
 
-    def _show_ai_writer_dialog(self):
-        """✍️ AI 写手：多维度（作家风格/文章类型/情感风格）智能创作"""
-        import threading
-        import tkinter as tk
-        from tkinter import scrolledtext
-        win = self._safe_toplevel(self.root)
-        win.title("✍️ AI 写手 · 多维风格创作")
-        win.geometry("1000x820")
-        win.minsize(900, 700)
-        # ===== Banner =====
-        banner = tk.Frame(win, bg="#6A1B9A", height=52)
-        banner.pack(fill=tk.X)
-        tk.Label(banner, text="✍️ AI 写手", bg="#6A1B9A", fg="white",
-                 font=("", 16, "bold")).pack(side=tk.LEFT, padx=16, pady=10)
-        tk.Label(banner, text="输入主题 → 选作家风格 + 文章类型 + 情感风格 → AI 一键创作",
-                 bg="#6A1B9A", fg="#E1BEE7", font=("", 11)).pack(side=tk.LEFT, pady=14)
-        # ===== 主题输入 =====
-        input_frame = tk.LabelFrame(win, text="📝 创作主题 / 关键词",
-                                    font=("", 11, "bold"), fg="#4A148C")
-        input_frame.pack(fill=tk.X, padx=10, pady=(10, 6))
-        topic_txt = scrolledtext.ScrolledText(input_frame, height=3, font=("", 11), wrap=tk.WORD)
-        topic_txt.pack(fill=tk.X, padx=6, pady=6)
-        topic_txt.insert("1.0", "春天的校园")  # 默认示例
-        # ===== 三维度选项 =====
-        options_frame = tk.Frame(win)
-        options_frame.pack(fill=tk.X, padx=10, pady=6)
-        # --- 维度 1: 作家风格 ---
-        writers_frame = tk.LabelFrame(options_frame, text="🎭 作家风格 (可多选)",
-                                      font=("", 10, "bold"), fg="#4A148C")
-        writers_frame.pack(fill=tk.X, pady=2)
-        # 经典作家列表
-        WRITERS = [
-            "鲁迅", "金庸", "古龙", "村上春树", "张爱玲", "余华", "莫言",
-            "韩寒", "王朔", "史铁生", "沈从文", "钱钟书", "王小波",
-            "老舍", "巴金", "冰心", "朱自清", "徐志摩", "戴望舒",
-            "李白", "杜甫", "苏轼", "李清照", "辛弃疾", "曹雪芹",
-            "加西亚·马尔克斯", "卡夫卡", "海明威", "泰戈尔",
-        ]
-        writer_vars = {}
-        writer_inner = tk.Frame(writers_frame)
-        writer_inner.pack(fill=tk.X, padx=8, pady=4)
-        for i, name in enumerate(WRITERS):
-            v = tk.BooleanVar(value=False)
-            writer_vars[name] = v
-            cb = tk.Checkbutton(writer_inner, text=name, variable=v,
-                                font=("", 10), anchor="w", selectcolor="#E1BEE7")
-            cb.grid(row=i // 8, column=i % 8, sticky="w", padx=4, pady=1)
-        # --- 维度 2: 文章类型 ---
-        types_frame = tk.LabelFrame(options_frame, text="📄 文章类型 (单选)",
-                                    font=("", 10, "bold"), fg="#4A148C")
-        types_frame.pack(fill=tk.X, pady=2)
-        ESSAY_TYPES = [
-            "议论文", "叙事文", "散文", "小说", "诗歌", "散文诗",
-            "唐诗", "宋词", "诗经", "元曲", "文言文", "现代诗",
-            "剧本", "寓言", "童话", "杂文", "随笔", "书信",
-        ]
-        selected_type = tk.StringVar(value="散文")
-        type_inner = tk.Frame(types_frame)
-        type_inner.pack(fill=tk.X, padx=8, pady=4)
-        for i, name in enumerate(ESSAY_TYPES):
-            rb = tk.Radiobutton(type_inner, text=name, variable=selected_type,
-                                value=name, font=("", 10), anchor="w",
-                                selectcolor="#E1BEE7")
-            rb.grid(row=i // 9, column=i % 9, sticky="w", padx=4, pady=1)
-        # --- 维度 3: 情感风格 ---
-        tones_frame = tk.LabelFrame(options_frame, text="🎨 情感风格 (单选)",
-                                    font=("", 10, "bold"), fg="#4A148C")
-        tones_frame.pack(fill=tk.X, pady=2)
-        EMOTION_TONES = [
-            "恐怖", "喜剧", "爱情", "温馨", "讽刺", "严肃",
-            "幽默", "浪漫", "热血", "忧伤", "空灵", "治愈",
-            "冷峻", "荒诞", "诗意", "豪放", "婉约", "悲情",
-        ]
-        selected_tone = tk.StringVar(value="温馨")
-        tone_inner = tk.Frame(tones_frame)
-        tone_inner.pack(fill=tk.X, padx=8, pady=4)
-        for i, name in enumerate(EMOTION_TONES):
-            rb = tk.Radiobutton(tone_inner, text=name, variable=selected_tone,
-                                value=name, font=("", 10), anchor="w",
-                                selectcolor="#E1BEE7")
-            rb.grid(row=i // 9, column=i % 9, sticky="w", padx=4, pady=1)
-        # ===== 按钮区 =====
-        btn_frame = tk.Frame(win)
-        btn_frame.pack(fill=tk.X, padx=10, pady=8)
-        _ai_busy = [False]
-        def _start_write():
-            nonlocal _ai_busy
-            if _ai_busy[0]:
-                status_var.set("⚠️ AI 正在创作中...")
-                return
-            topic = topic_txt.get("1.0", tk.END).strip()
-            if not topic:
-                tk.messagebox.showwarning("提示", "请输入创作主题！")
-                return
-            # 收集选中的作家
-            selected_writers = [n for n, v in writer_vars.items() if v.get()]
-            if not selected_writers:
-                tk.messagebox.showwarning("提示", "请至少选一个作家风格！")
-                return
-            _ai_busy[0] = True
-            write_btn.config(state=tk.DISABLED)
-            status_var.set("⏳ AI 正在创作中（约10-30秒）...")
-            result_txt.delete("1.0", tk.END)
-            result_txt.insert("1.0", "⏳ 正在构思创作内容，请稍候...")
-            # 构建 prompt
-            writers_str = "、".join(selected_writers)
-            essay_type = selected_type.get()
-            tone = selected_tone.get()
-            prompt = f"""请以「{writers_str}」的作家风格，写一篇「{essay_type}」，情感基调「{tone}」。
-创作主题：{topic}
-要求：
-1. 深入揣摩上述作家的语言特色、叙事节奏、典型意象和思想内核
-2. 严格按照所选「{essay_type}」的文体格式和规范写作
-3. 融入「{tone}」的情感底色，让文字有温度、有力量
-4. 开头直接切入，不要前言、不要解释、不要"好的，我来..."之类的废话
-5. 字数：800-2000 字（诗歌/宋词等精短体裁除外）
-6. 如有标题，放在最前面"""
-            system = f"""你是一位精通「{essay_type}」的文学大师，擅长模仿作家风格。
-- 输出纯文学作品，不要任何说明、注释、前言、后记
-- 如果是诗词/宋词/唐诗，严格遵守格律、押韵、字数规范
-- 如果是小说/散文/议论文，要结构完整、有起承转合"""
-            def _work():
-                try:
-                    result = self.call_ai_model(prompt, system_prompt=system, max_tokens=3000)
-                    win.after(0, lambda: _show_result(result))
-                except Exception as e:
-                    import traceback
-                    err = f"❌ 创作失败：{e}\n\n{traceback.format_exc()}"
-                    try:
-                        win.after(0, lambda: _show_result(err))
-                    except Exception:
-                        pass
-                finally:
-                    _ai_busy[0] = False
-                    try:
-                        win.after(0, lambda: write_btn.config(state=tk.NORMAL))
-                    except Exception:
-                        pass
-            threading.Thread(target=_work, daemon=True).start()
-        def _show_result(text):
-            result_txt.delete("1.0", tk.END)
-            result_txt.insert("1.0", text or "（AI 没有返回内容）")
-            # 自动滚动到开头
-            result_txt.see("1.0")
-            _ai_busy[0] = False
-            write_btn.config(state=tk.NORMAL)
-            status_var.set("✅ 创作完成！")
-        def _copy_result():
-            text = result_txt.get("1.0", tk.END).strip()
-            if not text:
-                tk.messagebox.showinfo("提示", "没有可复制的内容")
-                return
-            win.clipboard_clear()
-            win.clipboard_append(text)
-            status_var.set("✅ 已复制到剪贴板")
-        def _clear_all():
-            topic_txt.delete("1.0", tk.END)
-            result_txt.delete("1.0", tk.END)
-            for v in writer_vars.values():
-                v.set(False)
-            selected_type.set("散文")
-            selected_tone.set("温馨")
-            status_var.set("🧹 已清空")
-        write_btn = tk.Button(btn_frame, text="✍️ 开始创作", font=("", 12, "bold"),
-                              bg="#6A1B9A", fg="white", padx=20, pady=4,
-                              command=_start_write, cursor="hand2")
-        write_btn.pack(side=tk.LEFT, padx=(0, 10))
-        tk.Button(btn_frame, text="📋 复制结果", font=("", 11), padx=12,
-                  command=_copy_result, cursor="hand2").pack(side=tk.LEFT, padx=5)
-        tk.Button(btn_frame, text="🗑️ 清空全部", font=("", 11), padx=12,
-                  command=_clear_all, cursor="hand2").pack(side=tk.LEFT, padx=5)
-        # ===== 背景色 + 保存长图（主界面直接可见，不用双击）=====
-        BG_PRESETS = [
-            ("纯白", "#FFFFFF"), ("暖米", "#FFF8E1"), ("浅灰", "#F5F5F5"),
-            ("护眼绿", "#E8F5E9"), ("淡紫", "#F3E5F5"), ("天空蓝", "#E3F2FD"),
-            ("日落橙", "#FFF3E0"), ("深夜黑", "#1A1A2E"), ("樱花粉", "#FCE4EC"),
-        ]
-        current_bg = ["#FFFFFF"]
-        current_text_fg = ["#212121"]
-        def _apply_bg(bg_hex, label=""):
-            current_bg[0] = bg_hex
-            # 深色背景自动切白字
-            if bg_hex in ("#1A1A2E",):
-                current_text_fg[0] = "#FFFFFF"
-            else:
-                current_text_fg[0] = "#212121"
-            # 实时更新主界面 Text 区的背景色（即时预览效果）
-            try:
-                result_txt.configure(bg=bg_hex, fg=current_text_fg[0],
-                                     insertbackground=current_text_fg[0])
-                result_frame.configure(bg=bg_hex)
-            except Exception:
-                pass
-            status_var.set(f"🎨 背景: {label or bg_hex}")
-        bg_row = tk.Frame(win)
-        bg_row.pack(fill=tk.X, padx=10, pady=(0, 4))
-        tk.Label(bg_row, text="🎨 背景色:", font=("", 10, "bold"),
-                 fg="#4A148C").pack(side=tk.LEFT)
-        for name, hex_c in BG_PRESETS:
-            def _pick(bg=hex_c, n=name):
-                _apply_bg(bg, n)
-            tk.Button(bg_row, text=name, bg=hex_c, width=6, height=1,
-                      font=("", 9), command=_pick,
-                      relief="solid", bd=1, cursor="hand2").pack(side=tk.LEFT, padx=2)
-        def _pick_custom():
-            from tkinter import colorchooser
-            color = colorchooser.askcolor(title="选一个背景色")
-            if color and color[1]:
-                _apply_bg(color[1], "自定义")
-        def _preview_long_image():
-            body = result_txt.get("1.0", tk.END).strip()
-            if not body or "⏳" in body[:20]:
-                tk.messagebox.showinfo("提示", "请先创作一篇文章")
-                return
-            self._open_image_popup_with_save(
-                body, title="✍️ AI 写手创作结果",
-                default_bg=current_bg[0], default_text=current_text_fg[0])
-        def _save_long_image_direct():
-            """主界面直接保存长图（用当前选的背景色）。"""
-            body = result_txt.get("1.0", tk.END).strip()
-            if not body or "⏳" in body[:20]:
-                tk.messagebox.showinfo("提示", "请先创作一篇文章")
-                return
-            import shutil
-            import threading
-            title = "✍️ AI 写手创作结果"
-            status_var.set("⏳ 正在生成长图...")
-            def _work():
-                try:
-                    p = self._render_text_to_long_image(
-                        body, title=title,
-                        bg_color=current_bg[0], text_color=current_text_fg[0])
-                    # 直接弹保存对话框
-                    from tkinter import filedialog
-                    save_path = filedialog.asksaveasfilename(
-                        title="保存长图",
-                        defaultextension=".png",
-                        filetypes=[("PNG 图片", "*.png"), ("所有文件", "*.*")],
-                        initialfile="AI写手_创作结果.png")
-                    if save_path:
-                        shutil.copy(p, save_path)
-                        win.after(0, lambda: status_var.set(f"✅ 长图已保存: {save_path}"))
-                        win.after(0, lambda: tk.messagebox.showinfo("✅", f"已保存到:\n{save_path}"))
-                    else:
-                        win.after(0, lambda: status_var.set("取消保存"))
-                except Exception as e:
-                    import traceback
-                    err = f"❌ 长图失败: {e}\n{traceback.format_exc()}"
-                    win.after(0, lambda: status_var.set(err[:60]))
-                    win.after(0, lambda: tk.messagebox.showerror("❌", err))
-            threading.Thread(target=_work, daemon=True).start()
-        # 预览/保存 长图按钮（放在行1右侧）
-        tk.Button(btn_frame, text="🖼️ 预览长图", font=("", 11), padx=10,
-                  bg="#EDE7F6", fg="#4A148C", cursor="hand2",
-                  command=_preview_long_image).pack(side=tk.LEFT, padx=5)
-        tk.Button(btn_frame, text="📥 保存长图", font=("", 11, "bold"), padx=10,
-                  bg="#2E7D32", fg="white", cursor="hand2",
-                  command=_save_long_image_direct).pack(side=tk.LEFT, padx=5)
-        tk.Button(bg_row, text="🎨 自定义", font=("", 10), padx=6,
-                  command=_pick_custom, cursor="hand2").pack(side=tk.LEFT, padx=8)
-        # ===== 结果区 =====
-        result_frame = tk.LabelFrame(win, text="📖 创作结果",
-                                      font=("", 11, "bold"), fg="#4A148C")
-        result_frame.pack(fill=tk.BOTH, expand=True, padx=10, pady=(6, 4))
-        result_txt = scrolledtext.ScrolledText(result_frame, font=("", 12),
-                                               wrap=tk.WORD, padx=14, pady=12,
-                                               bg="#FAFAFA", fg="#212121")
-        result_txt.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
-        self._enable_text_copy_menu(result_txt, readonly=False)
-        # 双击 → 弹出长图预览（保留，但主界面已经有按钮了）
-        result_txt.bind("<Double-Button-1>", lambda _e: _preview_long_image())
-        tk.Label(result_frame, text="💡 双击或点「🖼️预览长图」都可放大，选背景色实时预览",
-                 font=("", 9), fg="#9E9E9E", bg="#FAFAFA").pack(anchor="e", padx=8)
-        # ===== 状态栏 =====
-        status_var = tk.StringVar(value="💡 选好风格后点「✍️ 开始创作」")
-        status_bar = tk.Label(win, textvariable=status_var, anchor="w",
-                              font=("", 10), bg="#EDE7F6", fg="#4A148C", padx=10, pady=3)
-        status_bar.pack(fill=tk.X, side=tk.BOTTOM)
+        db_btn.config(command=lambda: _run_crawl_analyze(read_db_only=True))
 
+    def _show_ai_writer_dialog(self):
+        """✍️ AI 写手 — 委托给 DapanMixin 新版 (功能选择 Tab + 数据收集 + AI 分析)"""
+        # BuildersMixin 在 MRO 里排在 DapanMixin 前面, 这里手动跳过, 让 super() 找 DapanMixin 的版本
+        from ui.tab_dapan import DapanMixin
+        DapanMixin._show_ai_writer_dialog(self)
     def _show_capital_direction_dialog(self):
         """📈 资金选择方向：五维框架 AI 月度报告"""
         import queue as _queue_cap
@@ -15523,6 +15251,8 @@ except Exception as e:
             # 启动进度条 + 状态
             pb.start(10)
             status_var.set(f"● 运行中: {skill_name} ...")
+            try: win.lift(); win.focus_force(); win.attributes('-topmost', True)
+            except Exception: pass
 
             def _bg():
                 try:
@@ -15544,6 +15274,14 @@ except Exception as e:
             status_var.set("● 完成 ✅" if res.get("ok") else "● 完成 ❌")
             _current_stocks.clear()
             _last_result[0] = res  # 存给画图示用
+
+            # 强制把 Dialog 带到前台 + 切 Tab4
+            nb.select(tab4)
+            try:
+                win.lift(); win.focus_force(); win.attributes('-topmost', True)
+                win.after(300, lambda: win.attributes('-topmost', False))
+            except Exception:
+                pass
 
             # 文本行
             for line in res.get("text_lines", []):

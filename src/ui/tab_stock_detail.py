@@ -3689,11 +3689,278 @@ class StockDetailMixin:
                                      command=lambda: redraw())
                 cb.pack(side=tk.LEFT, padx=6)
 
-            # 图表容器
-            chart_inner = ttk.Frame(win)
+            # ─── 🆕 Notebook: 3 Tab (K线/分析引擎/基本面) ───
+            notebook = ttk.Notebook(win)
+            notebook.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+            # Tab 1: 📈 K线 + 一目均衡 (原来的 canvas 内容)
+            tab_chart = ttk.Frame(notebook)
+            notebook.add(tab_chart, text="📈 K线+一目均衡")
+
+            # Tab 2: 🧠 分析引擎
+            tab_engine = ttk.Frame(notebook)
+            notebook.add(tab_engine, text="🧠 分析引擎")
+
+            # Tab 3: 💼 基本面
+            tab_fund = ttk.Frame(notebook)
+            notebook.add(tab_fund, text="💼 基本面")
+
+            # ─── Tab 2: 分析引擎 UI ───
+            eng_top = ttk.Frame(tab_engine, padding=6)
+            eng_top.pack(fill=tk.X)
+            eng_status_var = tk.StringVar(value="就绪 — 选择标的后点「🧠 运行分析引擎」")
+            eng_btn = ttk.Button(eng_top, text="🧠 运行分析引擎", width=18,
+                                 command=lambda: _run_engine_tab())
+            eng_btn.pack(side=tk.LEFT, padx=(0, 8))
+            ttk.Label(eng_top, textvariable=eng_status_var,
+                      font=("Microsoft YaHei", 10), foreground="#1565C0").pack(side=tk.LEFT)
+
+            eng_text = scrolledtext.ScrolledText(tab_engine, wrap=tk.WORD,
+                                                 font=("Microsoft YaHei", 10))
+            eng_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+            try:
+                self._configure_ai_staff_text_tags(eng_text)
+            except Exception:
+                eng_text.tag_configure("title", font=("Microsoft YaHei", 11, "bold"), foreground="#1565C0")
+                eng_text.tag_configure("section", font=("Microsoft YaHei", 10, "bold"), foreground="#2E7D32")
+
+            def _run_engine_tab():
+                """在 Tab 2 运行分析引擎 (后台线程)"""
+                import threading as _th
+                sym_name_now = symbol_var.get().strip()
+                if sym_name_now not in sym_map:
+                    messagebox.showwarning("提示", f"无效标的: {sym_name_now}", parent=win)
+                    return
+                sym_code_now, is_idx_now = sym_map[sym_name_now]
+                # 对指数用 000001 上证指数代替, 或提示不支持指数
+                if is_idx_now or sym_code_now.startswith('sh000') or sym_code_now.startswith('sz399'):
+                    eng_text.delete("1.0", tk.END)
+                    eng_text.insert(tk.END, "⚠️ 分析引擎暂不支持指数, 请切换到个股/ETF\n")
+                    eng_status_var.set("跳过 (指数不支持)")
+                    return
+                # 提取 6 位代码
+                import re as _re
+                m = _re.search(r'(\d{6})', sym_code_now)
+                if not m:
+                    eng_text.delete("1.0", tk.END)
+                    eng_text.insert(tk.END, f"⚠️ 无法识别股票代码: {sym_code_now}\n")
+                    return
+                code6 = m.group(1)
+                eng_status_var.set(f"⏳ 正在运行分析引擎 ({sym_name_now})...")
+                eng_text.delete("1.0", tk.END)
+                eng_text.insert(tk.END, f"⏳ 正在分析 {sym_name_now}({code6}) , 请稍候...\n")
+
+                def _work():
+                    try:
+                        result = self._run_stock_analysis_engine(code6, sym_name_now)
+
+                        def _done():
+                            eng_text.delete("1.0", tk.END)
+                            eng_text.insert("1.0", result.get("report", "无报告"))
+                            try:
+                                self._apply_ai_staff_keyword_highlights(eng_text)
+                            except Exception:
+                                pass
+                            eng_status_var.set(
+                                f"✅ 完成 | 买入{result.get('buy_count', 0)}/卖出{result.get('sell_count', 0)} | "
+                                f"仓位{result.get('position_pct', 0)}% | {result.get('market_sentiment', '')}")
+                        win.after(0, _done)
+                    except Exception as e:
+                        def _err(e=e):
+                            eng_text.delete("1.0", tk.END)
+                            eng_text.insert("1.0", f"❌ 分析失败: {e}")
+                            eng_status_var.set("❌ 失败")
+                        win.after(0, _err)
+                _th.Thread(target=_work, daemon=True).start()
+
+            # ─── Tab 3: 基本面 UI ───
+            fund_top = ttk.Frame(tab_fund, padding=6)
+            fund_top.pack(fill=tk.X)
+            fund_status_var = tk.StringVar(value="就绪 — 选择标的后点「💼 拉取基本面」")
+            fund_btn = ttk.Button(fund_top, text="💼 拉取基本面", width=16,
+                                  command=lambda: _run_fundamental_tab())
+            fund_btn.pack(side=tk.LEFT, padx=(0, 8))
+            ttk.Label(fund_top, textvariable=fund_status_var,
+                      font=("Microsoft YaHei", 10), foreground="#2E7D32").pack(side=tk.LEFT)
+
+            fund_text = scrolledtext.ScrolledText(tab_fund, wrap=tk.WORD,
+                                                  font=("Microsoft YaHei", 10))
+            fund_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+            fund_text.tag_configure("title", font=("Microsoft YaHei", 11, "bold"), foreground="#1565C0")
+            fund_text.tag_configure("metric", font=("Microsoft YaHei", 10, "bold"), foreground="#2E7D32")
+            fund_text.tag_configure("warn", font=("Microsoft YaHei", 10, "bold"), foreground="#C62828")
+
+            def _run_fundamental_tab():
+                """在 Tab 3 拉取基本面数据 (后台线程, AKShare)"""
+                import threading as _th
+                import re as _re
+                sym_name_now = symbol_var.get().strip()
+                if sym_name_now not in sym_map:
+                    messagebox.showwarning("提示", f"无效标的: {sym_name_now}", parent=win)
+                    return
+                sym_code_now, is_idx_now = sym_map[sym_name_now]
+                if is_idx_now or sym_code_now.startswith('sh000') or sym_code_now.startswith('sz399'):
+                    fund_text.delete("1.0", tk.END)
+                    fund_text.insert(tk.END, "⚠️ 基本面暂不支持指数, 请切换到个股/ETF\n")
+                    fund_status_var.set("跳过 (指数不支持)")
+                    return
+                m = _re.search(r'(\d{6})', sym_code_now)
+                if not m:
+                    fund_text.delete("1.0", tk.END)
+                    fund_text.insert(tk.END, f"⚠️ 无法识别股票代码: {sym_code_now}\n")
+                    return
+                code6 = m.group(1)
+                fund_status_var.set(f"⏳ 拉取 {sym_name_now}({code6}) 基本面数据...")
+                fund_text.delete("1.0", tk.END)
+                fund_text.insert(tk.END, f"⏳ 正在拉取 {sym_name_now}({code6}) 的基本面数据, 请稍候...\n")
+
+                def _work():
+                    lines = []
+                    lines.append(f"═══ {sym_name_now}({code6}) 基本面数据 ═══\n")
+                    lines.append(f"⏱ 更新时间: {datetime.now().strftime('%Y-%m-%d %H:%M:%S')}\n")
+                    try:
+                        import akshare as ak
+                        import pandas as pd
+
+                        # 1) 个股信息
+                        lines.append("─── ① 个股基本信息 ───")
+                        try:
+                            info = ak.stock_individual_info_em(symbol=code6)
+                            if info is not None and not info.empty:
+                                for _, row in info.iterrows():
+                                    k = str(row.iloc[0]).strip() if len(row) > 0 else ""
+                                    v = str(row.iloc[1]).strip() if len(row) > 1 else ""
+                                    if k and v:
+                                        lines.append(f"  {k}: {v}")
+                            else:
+                                lines.append("  (个股信息获取为空)")
+                        except Exception as e:
+                            lines.append(f"  (个股信息获取失败: {e})")
+
+                        # 2) 实时估值指标 (PE/PB/PS 等)
+                        lines.append("\n─── ② 实时估值指标 ───")
+                        try:
+                            indicator = ak.stock_a_indicator_lg(symbol=code6)
+                            if indicator is not None and not indicator.empty:
+                                latest = indicator.iloc[-1]
+                                col_map = {
+                                    'trade_date': '交易日', 'pe': 'PE(TTM)', 'pe_lyr': 'PE(静态)',
+                                    'pb': 'PB', 'ps': 'PS(TTM)', 'ps_lyr': 'PS(静态)',
+                                    'dv_ratio': '股息率(%)', 'dv_ttm': '股息率TTM(%)',
+                                    'total_mv': '总市值(亿)', 'circ_mv': '流通市值(亿)',
+                                }
+                                for col, cn in col_map.items():
+                                    if col in latest.index and pd.notna(latest[col]):
+                                        val = latest[col]
+                                        if col in ('total_mv', 'circ_mv'):
+                                            val = round(float(val) / 1e8, 2) if float(val) > 1e6 else val
+                                        lines.append(f"  {cn}: {val}")
+                                # 估值历史分位 (近1年/3年/5年)
+                                for period, label in [('pe_percentile', 'PE分位(%)'),
+                                                     ('pb_percentile', 'PB分位(%)')]:
+                                    if period in latest.index and pd.notna(latest[period]):
+                                        lines.append(f"  {label}: {latest[period]}")
+                            else:
+                                lines.append("  (估值指标获取为空)")
+                        except Exception as e:
+                            lines.append(f"  (估值指标获取失败: {e})")
+
+                        # 3) 财务分析指标 (杜邦/ROE/营收/净利)
+                        lines.append("\n─── ③ 财务分析指标 ───")
+                        try:
+                            finance = ak.stock_financial_analysis_indicator(symbol=code6)
+                            if finance is not None and not finance.empty:
+                                # 取最新 4 个报告期
+                                recent = finance.head(4)
+                                key_cols_map = {
+                                    '日期': '日期',
+                                    '净资产收益率(%)': 'ROE(%)',
+                                    '销售净利率(%)': '净利率(%)',
+                                    '销售毛利率(%)': '毛利率(%)',
+                                    '资产负债率(%)': '资产负债率(%)',
+                                    '流动比率': '流动比率',
+                                    '速动比率': '速动比率',
+                                    '存货周转率': '存货周转率',
+                                    '应收账款周转率': '应收账款周转率',
+                                    '总资产周转率': '总资产周转率',
+                                }
+                                # 打印表头
+                                lines.append("  关键财务指标 (近4期):")
+                                lines.append("  " + "-" * 60)
+                                for _, row in recent.iterrows():
+                                    row_str_parts = []
+                                    for col, cn in key_cols_map.items():
+                                        if col in row.index and pd.notna(row[col]):
+                                            row_str_parts.append(f"{cn}={row[col]}")
+                                    date_val = row.get('日期', '')
+                                    row_str = f"  [{date_val}] " + " | ".join(row_str_parts[:5])
+                                    lines.append(row_str)
+                                # 计算同比增长 (如果有)
+                                if len(finance) >= 2:
+                                    # 简单看 ROE 变化
+                                    roe_now = finance.iloc[0].get('净资产收益率(%)')
+                                    roe_prev = finance.iloc[1].get('净资产收益率(%)')
+                                    if pd.notna(roe_now) and pd.notna(roe_prev) and roe_prev != 0:
+                                        roe_chg = (roe_now - roe_prev) / abs(roe_prev) * 100
+                                        tag = "🔼" if roe_chg > 10 else ("🔽" if roe_chg < -10 else "➖")
+                                        lines.append(f"\n  📊 ROE 变化: {roe_prev:.2f}% → {roe_now:.2f}% ({roe_chg:+.1f}%) {tag}")
+                            else:
+                                lines.append("  (财务分析指标获取为空)")
+                        except Exception as e:
+                            lines.append(f"  (财务分析指标获取失败: {e})")
+
+                        # 4) 业绩预告/快报 (简单提示)
+                        lines.append("\n─── ④ 综合速评 ───")
+                        try:
+                            pe_val = None
+                            pe_pct = None
+                            if 'indicator' in dir() and indicator is not None and not indicator.empty:
+                                pe_val = indicator.iloc[-1].get('pe')
+                                pe_pct = indicator.iloc[-1].get('pe_percentile')
+                            # 简单估值判断
+                            verdict_parts = []
+                            if pe_val is not None and pd.notna(pe_val) and pe_val > 0:
+                                if pe_val < 15:
+                                    verdict_parts.append(f"PE={pe_val:.1f} 偏低(低估)")
+                                elif pe_val < 25:
+                                    verdict_parts.append(f"PE={pe_val:.1f} 合理")
+                                elif pe_val < 40:
+                                    verdict_parts.append(f"PE={pe_val:.1f} 偏高)")
+                                else:
+                                    verdict_parts.append(f"PE={pe_val:.1f} 高估)")
+                            if pe_pct is not None and pd.notna(pe_pct):
+                                if float(pe_pct) < 20:
+                                    verdict_parts.append(f"PE分位{pe_pct:.1f}%(低位)")
+                                elif float(pe_pct) > 80:
+                                    verdict_parts.append(f"PE分位{pe_pct:.1f}%(高位)")
+                            if verdict_parts:
+                                lines.append("  " + " | ".join(verdict_parts))
+                            else:
+                                lines.append("  (估值数据不足, 无法速评)")
+                        except Exception:
+                            lines.append("  (速评跳过)")
+
+                    except ImportError:
+                        lines.append("\n❌ 未安装 akshare, 请先 pip install akshare")
+                    except Exception as e:
+                        lines.append(f"\n❌ 基本面数据拉取异常: {e}")
+
+                    lines.append("\n─── 免责声明 ───")
+                    lines.append("  数据来源: AKShare (东方财富/公开信息), 仅供参考, 不构成投资建议。")
+
+                    def _done():
+                        fund_text.delete("1.0", tk.END)
+                        full_text = "\n".join(lines)
+                        fund_text.insert("1.0", full_text)
+                        fund_status_var.set("✅ 基本面拉取完成")
+                    win.after(0, _done)
+                _th.Thread(target=_work, daemon=True).start()
+
+            # 图表容器 (Tab 1 内部)
+            chart_inner = ttk.Frame(tab_chart)
             chart_inner.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
             status_var = tk.StringVar(value="⏳ 等待加载...")
-            ttk.Label(win, textvariable=status_var, anchor=tk.W).pack(fill=tk.X, padx=4)
+            ttk.Label(tab_chart, textvariable=status_var, anchor=tk.W).pack(fill=tk.X, padx=4)
 
             # 当前数据缓存
             current_df = None
