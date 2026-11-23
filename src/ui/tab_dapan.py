@@ -71144,64 +71144,110 @@ AI 将基于实时市场数据生成深度分析报告
         tab_cfg = ttk.Frame(nb); nb.add(tab_cfg, text="⚙️ AI 配置")
         tab_out = ttk.Frame(nb); nb.add(tab_out, text="📝 生成结果")
 
-        # ─── Tab1: 真实按钮清单 ───
+        # ─── Tab1: 真实按钮清单 (动态从主程序 _BUTTON_DEFAULTS 读取) ───
         sel_top = ttk.Frame(tab_sel); sel_top.pack(fill=tk.X, padx=8, pady=6)
-        ttk.Label(sel_top, text="📋 勾选主程序按钮 (系统会自动收集相关大盘/个股数据)",
-                  font=("", 10)).pack(side=tk.LEFT)
+        ttk.Label(sel_top, text="📋 勾选主程序按钮 (系统自动收集相关大盘/个股数据) — 69 个按钮全量可选",
+                  font=("", 10, "bold")).pack(side=tk.LEFT)
 
-        # 按钮分组 (从主程序 _BUTTON_DEFAULTS 复制)
-        BTN_GROUPS = [
-            ("🏃 一键操作", [
-                ("一键操作", "one_click_pipeline"),
-                ("一键思考", "show_one_click_thinking"),
-                ("一键分析", "one_click_analyze_tabs"),
-                ("一键资讯", "one_click_save_news"),
-            ]),
-            ("🚦 大盘感知", [
-                ("🚦大盘风险", "market_risk"),
-                ("🏦华尔街红绿灯", "wall_street"),
-                ("🇨🇳A股红绿灯", "a_share_risk"),
-                ("📊持股仪表盘", "portfolio_dash"),
-                ("⚠️盘中警告", "intraday_alert"),
-            ]),
-            ("🔍 选股/诊断", [
-                ("📊盘面诊断", "panpan_diagnosis"),
-                ("💼是否持有", "should_hold"),
-                ("💰是否加仓", "add_position"),
-                ("🔥主线雷达", "mainline_radar"),
-                ("🩸血腥筹码", "blood_chips"),
-                ("坐电梯", "elevator"),
-            ]),
-            ("🤖 AI 分析", [
-                ("背离做T", "divergence_t"),
-                ("📈资金方向", "capital_direction"),
-                ("🎯明日涨跌", "tomorrow_predict"),
-            ]),
+        # 🔴 动态读取 self._BUTTON_DEFAULTS → 按注释行分组
+        BTN_GROUPS = []  # [(组名, [(label, cmd_id), ...]), ...]
+        _current_group = None
+        if hasattr(self, "_BUTTON_DEFAULTS"):
+            import inspect, re
+            try:
+                src = inspect.getsource(type(self))
+                # 找定义 _BUTTON_DEFAULTS 的类 (可能在父类)
+                for parent in type(self).__mro__:
+                    if "_BUTTON_DEFAULTS" in parent.__dict__:
+                        src = inspect.getsource(parent)
+                        break
+                for line in src.splitlines():
+                    m = re.match(r'\s*#+---*\s*([^\(]+?)\s*\(', line)
+                    if m:
+                        gname = m.group(1).strip()
+                        if "---" not in gname[:3]:
+                            _current_group = gname
+                            BTN_GROUPS.append((_current_group, []))
+            except Exception: pass
+
+            for _entry in self._BUTTON_DEFAULTS:
+                try:
+                    if len(_entry) >= 2:
+                        _lbl, _cmd = _entry[0], _entry[1]
+                        _key = f"btn_{id(_cmd)}"
+                        # 按 quick/tools 分类到已有组 (默认放"其他")
+                        _tag = _entry[3] if len(_entry) > 3 else "quick"
+                        if _tag == "quick" and len(BTN_GROUPS) > 0:
+                            BTN_GROUPS[0][1].append((_lbl, _key, _cmd))
+                        elif _tag == "tools" and len(BTN_GROUPS) > 1:
+                            BTN_GROUPS[1][1].append((_lbl, _key, _cmd))
+                        else:
+                            if not BTN_GROUPS or BTN_GROUPS[-1][0] != "其他":
+                                BTN_GROUPS.append(("其他", []))
+                            BTN_GROUPS[-1][1].append((_lbl, _key, _cmd))
+                except Exception: pass
+
+        # 展平到 4 个 UI 分组 (一键/大盘/选股/AI 分析 / 资讯 / Skill / 新闻 / 研判 / 技术 / 持仓 / API)
+        _UI_ORDER = [
+            ("🏃 一键操作/爬取", lambda lbl: "一键" in lbl or "蜘蛛" in lbl or "爬虫" in lbl or "爬取" in lbl),
+            ("🚦 大盘感知/红绿灯", lambda lbl: any(k in lbl for k in ["大盘", "红绿灯", "盘中", "持股仪表盘", "游资", "贵金属", "暴涨暴跌", "588170"])),
+            ("🔍 选股/诊断", lambda lbl: any(k in lbl for k in ["盘面诊断", "筹码", "是否持有", "加仓", "主线", "淘韭", "电梯", "量价", "ETF六军", "板块个股"])),
+            ("📈 资金/行情", lambda lbl: any(k in lbl for k in ["资金方向", "行情统计", "实时新闻", "突发新闻", "系统研判", "凯利", "情绪", "量化"])),
+            ("💼 持仓/预测/周期", lambda lbl: any(k in lbl for k in ["自持股", "生命周期", "情绪周期", "明日预测", "预测", "机构增持", "操盘阶段"])),
+            ("🤖 AI/资讯分析", lambda lbl: any(k in lbl for k in ["背离", "AI写手", "短剧", "大V", "家教", "舆情", "资讯AI", "近期资讯", "AI员工", "分析引擎"])),
+            ("🔧 技术/工具/Skill", lambda lbl: any(k in lbl for k in ["Skill", "关键词", "操作系统", "OCR", "tushare", "照片风格", "比价", "知乎", "Choice"])),
         ]
+        _ui_groups = [(n, []) for n, _ in _UI_ORDER]
+        for _gname, _items in BTN_GROUPS:
+            for _lbl, _key, _cmd in _items:
+                _placed = False
+                for _i, (_uname, _pred) in enumerate(_UI_ORDER):
+                    if _pred(_lbl):
+                        _ui_groups[_i][1].append((_lbl, _key, _cmd))
+                        _placed = True; break
+                if not _placed:
+                    _ui_groups[-1][1].append((_lbl, _key, _cmd))
+        BTN_GROUPS = [(n, its) for n, its in _ui_groups if its]
 
-        # 按钮对应的自动数据收集策略
-        # key=按钮内部名, value=article_pipeline 的 FEATURES keys 列表
-        BTN_TO_FEATURES = {
-            "market_risk": ["emotion_cycle", "breadth", "etf_climate_60", "etf_climate_15"],
-            "wall_street": ["northbound", "breadth"],
-            "a_share_risk": ["breadth", "etf_climate_60", "limit_stats"],
-            "portfolio_dash": ["stock_pool_climate_60", "stock_pool_climate_15", "breadth"],
-            "intraday_alert": ["breadth", "limit_stats"],
-            "panpan_diagnosis": ["etf_climate_60", "etf_climate_15", "stock_pool_climate_60"],
-            "should_hold": ["stock_pool_climate_60", "stock_pool_climate_15"],
-            "add_position": ["stock_pool_climate_60", "northbound"],
-            "mainline_radar": ["sector_rise", "limit_stats", "etf_climate_60"],
-            "blood_chips": ["stock_pool_climate_60"],
-            "elevator": ["etf_climate_15", "stock_pool_climate_15"],
-            "divergence_t": ["etf_climate_60", "etf_climate_15"],
-            "capital_direction": ["northbound", "breadth", "sector_rise"],
-            "tomorrow_predict": ["emotion_cycle", "breadth", "etf_climate_60", "limit_stats"],
-            # 一键操作类: 全量
-            "one_click_pipeline": None,  # None = 全选
-            "show_one_click_thinking": None,
-            "one_click_analyze_tabs": None,
-            "one_click_save_news": None,
+        # 按钮 → FEATURES 自动收集映射 (按按钮显示名关键字匹配)
+        BTN_TO_FEATURES_BY_LABEL = {
+            "一键": None,  # None=全选
+            "大盘风险": ["emotion_cycle", "breadth", "etf_climate_60", "etf_climate_15"],
+            "红绿灯": ["breadth", "etf_climate_60", "northbound"],
+            "持股仪表盘": ["stock_pool_climate_60", "stock_pool_climate_15", "breadth"],
+            "盘中警告": ["breadth", "limit_stats"],
+            "盘面诊断": ["etf_climate_60", "etf_climate_15", "stock_pool_climate_60"],
+            "筹码": ["stock_pool_climate_60"],
+            "是否持有": ["stock_pool_climate_60", "stock_pool_climate_15"],
+            "加仓": ["stock_pool_climate_60", "northbound"],
+            "主线": ["sector_rise", "limit_stats", "etf_climate_60"],
+            "淘韭": ["stock_pool_climate_60", "sector_rise"],
+            "电梯": ["etf_climate_15", "stock_pool_climate_15"],
+            "资金方向": ["northbound", "breadth", "sector_rise"],
+            "背离": ["etf_climate_60", "etf_climate_15"],
+            "情绪周期": ["emotion_cycle", "etf_climate_60", "etf_climate_15"],
+            "明日预测": ["emotion_cycle", "breadth", "etf_climate_60", "limit_stats"],
+            "预测": ["emotion_cycle", "breadth", "etf_climate_60", "limit_stats"],
+            "行情统计": ["breadth", "limit_stats"],
+            "量化": ["breadth", "etf_climate_60"],
+            "情绪": ["emotion_cycle", "breadth"],
+            "机构增持": ["sector_rise", "northbound"],
+            "操盘阶段": ["stock_pool_climate_60", "etf_climate_60"],
+            "ETF六军": ["etf_climate_60", "etf_climate_15"],
+            "量价": ["stock_pool_climate_60", "breadth"],
+            "板块个股": ["sector_rise", "stock_pool_climate_60"],
+            "自持股": ["stock_pool_climate_60", "stock_pool_climate_15"],
+            "生命周期": ["stock_pool_climate_60", "etf_climate_60"],
+            "比价": ["stock_pool_climate_60", "etf_climate_60"],
+            "凯利": ["stock_pool_climate_60"],
         }
+
+        def _guess_features(label):
+            for kw, flist in BTN_TO_FEATURES_BY_LABEL.items():
+                if kw in label: return flist
+            # 默认: 大盘感知 + 自持股
+            return ["breadth", "etf_climate_60", "etf_climate_15",
+                    "stock_pool_climate_60", "stock_pool_climate_15"]
 
         sel_body = tk.Frame(tab_sel, bg="#FAFAFA")
         sel_body.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
@@ -71215,20 +71261,23 @@ AI 将基于实时市场数据生成深度分析报告
         canvas.create_window((0, 0), window=inner, anchor="nw")
         inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
 
-        btn_checks = {}  # key=按钮内部名, value=BooleanVar
+        btn_checks = {}  # key=按钮内部名, value=(BooleanVar, label)
+        btn_labels_by_key = {}
 
         def _sel_all():
-            for v in btn_checks.values(): v.set(True)
+            for v in btn_checks.values(): v[0].set(True)
         def _inv_all():
-            for v in btn_checks.values(): v.set(not v.get())
+            for v in btn_checks.values(): v[0].set(not v[0].get())
 
         for gname, items in BTN_GROUPS:
             tk.Label(inner, text=f"  {gname} ({len(items)})", bg="#EDE7F6", fg="#4527A0",
                      font=("", 10, "bold"), anchor="w").pack(fill=tk.X, padx=4, pady=(6, 2))
             row_frame = tk.Frame(inner, bg="#FAFAFA"); row_frame.pack(fill=tk.X, padx=8, pady=2)
-            for i, (label, key) in enumerate(items):
+            for i, item in enumerate(items):
+                label, key = item[0], item[1]
                 var = tk.BooleanVar(value=False)
-                btn_checks[key] = var
+                btn_checks[key] = (var, label)
+                btn_labels_by_key[key] = label
                 cb = ttk.Checkbutton(row_frame, text=label, variable=var)
                 cb.grid(row=i // 3, column=i % 3, sticky="w", padx=4, pady=2)
 
@@ -71269,28 +71318,27 @@ AI 将基于实时市场数据生成深度分析报告
         pb.pack(side=tk.RIGHT, padx=4)
 
         def _start():
-            selected_btns = [k for k, v in btn_checks.items() if v.get()]
-            if not selected_btns:
+            selected_items = [(k, btn_checks[k][1]) for k in btn_checks if btn_checks[k][0].get()]
+            if not selected_items:
                 status_lbl.configure(text="❌ 请至少勾选 1 个按钮", fg="#F44336")
                 return
             # 根据勾选按钮决定要收集哪些 FEATURES
             features_set = set()
-            for bk in selected_btns:
-                flist = BTN_TO_FEATURES.get(bk)
+            btn_labels = []
+            _need_all = False
+            for bk, lbl in selected_items:
+                btn_labels.append(lbl)
+                flist = _guess_features(lbl)
                 if flist is None:
-                    # None = 全选
-                    from ui.article_pipeline import FEATURES as _F
-                    features_set.update(_F.keys())
+                    _need_all = True  # 一键操作类 → 全选
                 else:
                     features_set.update(flist)
+            if _need_all:
+                from ui.article_pipeline import FEATURES as _F
+                features_set = set(_F.keys())
             features_list = list(features_set)
-            # 反查按钮显示名
-            btn_labels = []
-            for gname, items in BTN_GROUPS:
-                for lbl, key in items:
-                    if key in selected_btns: btn_labels.append(lbl)
 
-            status_lbl.configure(text=f"🚀 勾选 {len(selected_btns)} 按钮 → 收集 {len(features_list)} 项数据...", fg="#FFD54F")
+            status_lbl.configure(text=f"🚀 勾选 {len(selected_items)} 按钮 → 收集 {len(features_list)} 项数据...", fg="#FFD54F")
             pb.configure(value=0, maximum=len(features_list) + 2)
             nb.select(tab_out)
             txt_result.delete("1.0", tk.END)
