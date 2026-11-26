@@ -824,6 +824,22 @@ class TechStageMixin:
 
         q = _queue.Queue()
 
+        def _tushare_to_akshare_df(tdf):
+            """tushare daily → akshare stock_zh_a_hist 列名格式"""
+            import pandas as pd
+            rename_map = {
+                "trade_date": "日期", "open": "开盘", "high": "最高",
+                "low": "最低", "close": "收盘", "vol": "成交量",
+                "amount": "成交额", "pct_chg": "涨跌幅"
+            }
+            out = tdf.rename(columns=rename_map)
+            # 计算必要字段
+            if "涨跌幅" not in out.columns:
+                out["涨跌幅"] = out["收盘"].pct_change() * 100
+            # 确保日期是字符串格式
+            out["日期"] = out["日期"].astype(str).str[:4] + "-" + out["日期"].astype(str).str[4:6] + "-" + out["日期"].astype(str).str[6:8]
+            return out
+
         def _worker():
             """后台 worker — 线程安全, 只往 Queue 塞消息"""
             step_counter = [0]
@@ -843,18 +859,41 @@ class TechStageMixin:
                     continue
                 code6 = code6.group(1)
 
-                # ── Step 1: 拉 K 线 ──
+                # ── Step 1: 拉 K 线 (akshare 优先, 失败回退 tushare) ──
                 if self._ts_stop_event.is_set(): break
                 q.put(("progress", step_counter[0],
                        f"K线 {i+1}/{N} — {name}"))
                 df = None
-                try:
-                    df = ak.stock_zh_a_hist(symbol=code6, period="daily",
-                                            start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
-                                            end_date=datetime.now().strftime("%Y%m%d"),
-                                            adjust="qfq")
-                except Exception as e:
-                    q.put(("log", f"⚠️ {code6} K线拉取异常: {str(e)[:80]}"))
+                # ① akshare (新浪) 带重试
+                for _attempt in range(2):
+                    try:
+                        df = ak.stock_zh_a_hist(symbol=code6, period="daily",
+                                                start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
+                                                end_date=datetime.now().strftime("%Y%m%d"),
+                                                adjust="qfq")
+                        if df is not None and len(df) >= 30: break  # 够了
+                    except Exception as e:
+                        if _attempt == 0: q.put(("log", f"⚠️ {code6} akshare 失败, 重试..."))
+                        import time as _tt; _tt.sleep(0.3)
+                # ② tushare 备用
+                if df is None or len(df) < 30:
+                    try:
+                        import tushare as _ts
+                        from utils.config import TS_DEFAULT_TOKEN
+                        if not getattr(self, "_ts_pro_init_stage", False):
+                            _ts.set_token(TS_DEFAULT_TOKEN)
+                            self._ts_pro_stage = _ts.pro_api(); self._ts_pro_init_stage = True
+                        suffix = ".SH" if code6.startswith(("6","9","5")) else ".SZ" if code6.startswith(("0","3","2")) else ".BJ"
+                        tdf = self._ts_pro_stage.daily(
+                            ts_code=code6+suffix,
+                            start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
+                            end_date=datetime.now().strftime("%Y%m%d"))
+                        if tdf is not None and len(tdf) >= 30:
+                            tdf = tdf.sort_values("trade_date").reset_index(drop=True)
+                            df = _tushare_to_akshare_df(tdf)  # 列名转 akshare 格式
+                            q.put(("log", f"✅ {code6} tushare 备用成功 ({len(df)}行)"))
+                    except Exception as _e_ts:
+                        q.put(("log", f"⚠️ {code6} tushare 备用也失败: {str(_e_ts)[:60]}"))
                 step_counter[0] += 1
 
                 if df is None or len(df) < 60:
@@ -1317,17 +1356,33 @@ class TechStageMixin:
                     continue
                 code6 = code6.group(1)
 
-                # ── Step 1: 拉 K 线 ──
+                # ── Step 1: 拉 K 线 (akshare → tushare 备用) ──
                 dlg_ref.after(0, lambda n=name, idx=i:
                     _ui_update(f"拉K线 {idx+1}/{N} — {n}", step_counter[0]))
                 df = None
-                try:
-                    df = ak.stock_zh_a_hist(symbol=code6, period="daily",
-                                            start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
-                                            end_date=datetime.now().strftime("%Y%m%d"),
-                                            adjust="qfq")
-                except Exception:
-                    pass
+                for _attempt in range(2):
+                    try:
+                        df = ak.stock_zh_a_hist(symbol=code6, period="daily",
+                                                start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
+                                                end_date=datetime.now().strftime("%Y%m%d"),
+                                                adjust="qfq")
+                        if df is not None and len(df) >= 30: break
+                    except Exception:
+                        import time as _tt; _tt.sleep(0.3)
+                if df is None or len(df) < 30:
+                    try:
+                        import tushare as _ts; from utils.config import TS_DEFAULT_TOKEN
+                        if not getattr(self, "_ts_pro_init_stage", False):
+                            _ts.set_token(TS_DEFAULT_TOKEN)
+                            self._ts_pro_stage = _ts.pro_api(); self._ts_pro_init_stage = True
+                        suffix = ".SH" if code6.startswith(("6","9","5")) else ".SZ" if code6.startswith(("0","3","2")) else ".BJ"
+                        tdf = self._ts_pro_stage.daily(ts_code=code6+suffix,
+                                start_date=(datetime.now() - timedelta(days=400)).strftime("%Y%m%d"),
+                                end_date=datetime.now().strftime("%Y%m%d"))
+                        if tdf is not None and len(tdf) >= 30:
+                            tdf = tdf.sort_values("trade_date").reset_index(drop=True)
+                            df = _tushare_to_akshare_df(tdf)
+                    except Exception: pass
                 step_counter[0] += 1
 
                 if df is None or len(df) < 60:

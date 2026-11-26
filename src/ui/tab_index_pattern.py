@@ -1836,11 +1836,15 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
         ("close",         "收盘价",       None,      70),
         ("gap_pct",       "gap_pct ❓",   "gap",     80),
         ("body_pct",      "body_pct ❓",  "body",    80),
+        ("high_slot",     "🔴高点时段",   None,     130),
+        ("low_slot",      "🟢低点时段",   None,     130),
         ("pattern",       "形态 ❓",      "pattern", 110),
         ("index_pattern", "大盘形态",     None,      90),
         ("rel_pct",       "相对大盘 ❓",  "rel",     90),
         ("vs_index",      "vs大盘 ❓",    "vs",     120),
         ("next_pct",      "次日涨跌 ❓",  "next",    90),
+        ("net_mf",        "💰主力净流入", None,     110),
+        ("big_net",       "💵大单净额",   None,     110),
     ]
     cols2 = tuple(c[0] for c in col_defs)
     tv2 = ttk.Treeview(tab2, columns=cols2, show="headings", height=20)
@@ -1942,11 +1946,23 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 rp = r.get("rel_pct", None)
                 rp_str = f"{rp:+.2f}%" if rp is not None and rp == rp else "—"
                 vi = str(r.get("vs_index", "—"))
+                # 🆕 分钟高低点时段 (合并显示)
+                hs = str(r.get("high_slot", "—"))
+                ht = str(r.get("high_time", ""))
+                hs_str = f"{hs}({ht})" if hs != "—" and ht else hs
+                ls = str(r.get("low_slot", "—"))
+                lt = str(r.get("low_time", ""))
+                ls_str = f"{ls}({lt})" if ls != "—" and lt else ls
                 
                 vals = (str(r["date"])[:10],
                         f"{r['open']:.2f}", f"{r['close']:.2f}",
                         f"{r['gap_pct']:+.2f}%", f"{r['body_pct']:+.2f}%",
-                        r["pattern"], idx_pt, rp_str, vi, nxt_str)
+                        hs_str, ls_str,
+                        r["pattern"], idx_pt, rp_str, vi, nxt_str,
+                        # 🆕 资金流两列
+                        f"{r.get('net_mf', 0):,.0f}千元" if r.get("net_mf", 0) != 0 else "—",
+                        f"{r.get('big_net', 0):,.0f}千元" if r.get("big_net", 0) != 0 else "—"
+                )
                 row_id = tv2.insert("", tk.END, values=vals)
                 
                 # 行背景: 标的形态 + vs大盘
@@ -1972,7 +1988,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     _w.destroy()
 
                 fig = Figure(figsize=(14, 13), dpi=100, facecolor="#F8FAFC")
-                gs = fig.add_gridspec(3, 3, hspace=0.55, wspace=0.35)
+                gs = fig.add_gridspec(4, 3, hspace=0.65, wspace=0.35, height_ratios=[3, 3, 3.5, 3.5])
 
                 # ── 图1: 形态分布柱状图 ──
                 ax1 = fig.add_subplot(gs[0, 0])
@@ -2087,8 +2103,8 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     ax5.text(0.5, 0.5, "无 next_pct 数据", ha="center", va="center",
                              fontsize=10, transform=ax5.transAxes)
 
-                # ── 图6: 每日涨跌幅柱状图 (跨3列) ──
-                ax6 = fig.add_subplot(gs[2, :])
+                # ── 图6: 每日涨跌幅柱状图 (跨前2列) ──
+                ax6 = fig.add_subplot(gs[2, 0:2])
                 if "body_pct" in df.columns:
                     dates_pct = df["date"].values[-60:]  # 近 60 天
                     pcts = df["body_pct"].values.astype(float)[-60:]
@@ -2120,6 +2136,73 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 else:
                     ax6.text(0.5, 0.5, "无 body_pct 数据", ha="center", va="center",
                              fontsize=10, transform=ax6.transAxes)
+
+                # ── 图7: 💰 主力净流入柱状图 (近60日, gs[2, 2]) ──
+                ax7 = fig.add_subplot(gs[2, 2])
+                if "net_mf" in df.columns and df["net_mf"].sum() != 0:
+                    _mf60 = df["net_mf"].values.astype(float)[-60:]
+                    _mf_x = np.arange(len(_mf60))
+                    _mf_colors = ["#D32F2F" if v >= 0 else "#388E3C" for v in _mf60]
+                    ax7.bar(_mf_x, _mf60, color=_mf_colors, width=0.8, edgecolor="white", linewidth=0.3)
+                    ax7.axhline(0, color="gray", linestyle="-", linewidth=0.8, alpha=0.6)
+                    # MA5 叠加
+                    if len(_mf60) >= 5:
+                        _mf_ma5 = np.convolve(_mf60, np.ones(5)/5, mode="valid")
+                        ax7.plot(np.arange(2, len(_mf60)-2), _mf_ma5, color="#FFC107",
+                                 linewidth=1.2, label="MA5", alpha=0.85)
+                    ax7.set_title("💰 主力净流入(千元)", fontsize=11, fontweight="bold")
+                    ax7.set_ylabel("千元")
+                    ax7.legend(fontsize=7, loc="upper left")
+                    ax7.grid(True, alpha=0.3, axis="y")
+                else:
+                    ax7.text(0.5, 0.5, "资金流仅个股可用", ha="center", va="center",
+                             fontsize=10, transform=ax7.transAxes, color="#9E9E9E")
+                    ax7.set_title("💰 主力净流入", fontsize=11, fontweight="bold")
+
+                # ── 图8: 📈 资金趋势 + 价格背离 (跨3列, gs[3, :]) ──
+                ax8 = fig.add_subplot(gs[3, :])
+                if "net_mf" in df.columns and df["net_mf"].sum() != 0 and "mf_cumsum" in df.columns:
+                    _dates_mf = df["date"].values[-120:]
+                    _closes_mf = df["close"].values.astype(float)[-120:]
+                    _mf_cum = df["mf_cumsum"].values.astype(float)[-120:]
+                    _x8 = np.arange(len(_closes_mf))
+                    # 左 Y 轴: 价格
+                    ax8.plot(_x8, _closes_mf, color="#1565C0", linewidth=1.5, label="收盘价", zorder=3)
+                    ax8.set_ylabel("价格", color="#1565C0", fontsize=10)
+                    ax8.tick_params(axis="y", labelcolor="#1565C0")
+                    # 右 Y 轴: 资金趋势累积 (归一化)
+                    ax8r = ax8.twinx()
+                    _c_min, _c_max = _closes_mf.min(), _closes_mf.max()
+                    _mf_min, _mf_max = _mf_cum.min(), _mf_cum.max()
+                    if _mf_max > _mf_min and _c_max > _c_min:
+                        _mf_norm = (_mf_cum - _mf_min) / (_mf_max - _mf_min)
+                        _mf_scaled = _c_min + _mf_norm * (_c_max - _c_min)
+                        ax8r.plot(_x8, _mf_scaled, color="#E91E63", linewidth=1.3,
+                                  label="📈资金趋势(归一)", linestyle="--", zorder=2, alpha=0.85)
+                        ax8r.fill_between(_x8, _closes_mf, _mf_scaled,
+                                          where=(_mf_scaled >= _closes_mf),
+                                          color="#E91E63", alpha=0.10, label="资金强于价格")
+                        ax8r.fill_between(_x8, _closes_mf, _mf_scaled,
+                                          where=(_mf_scaled < _closes_mf),
+                                          color="#00BCD4", alpha=0.10, label="资金弱于价格")
+                    ax8r.set_ylabel("资金累积(归一)", color="#E91E63", fontsize=10)
+                    ax8r.tick_params(axis="y", labelcolor="#E91E63")
+                    # 合并图例
+                    _h1, _l1 = ax8.get_legend_handles_labels()
+                    _h2, _l2 = ax8r.get_legend_handles_labels()
+                    ax8.legend(_h1 + _h2, _l1 + _l2, fontsize=8, loc="upper left")
+                    ax8.set_title("📈 资金趋势 vs 价格背离 (近120日)", fontsize=11, fontweight="bold")
+                    ax8.grid(True, alpha=0.3)
+                    # x 轴日期标签
+                    _tick_pos8 = list(range(0, len(_dates_mf), max(1, len(_dates_mf)//12)))
+                    _tick_labels8 = [str(_dates_mf[i])[:10][5:] for i in _tick_pos8]
+                    ax8.set_xticks(_tick_pos8)
+                    ax8.set_xticklabels(_tick_labels8, rotation=30, fontsize=8)
+                else:
+                    ax8.text(0.5, 0.5, "资金流仅个股可用 (tushare moneyflow)",
+                             ha="center", va="center", fontsize=11, transform=ax8.transAxes,
+                             color="#9E9E9E")
+                    ax8.set_title("📈 资金趋势 vs 价格背离", fontsize=11, fontweight="bold")
 
                 # 总标题
                 fig.suptitle(f"🕸️ {label_text} — 多维形态可视化",
@@ -2627,6 +2710,57 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
             status_var.set("❌ 无法识别标的")
             analyze_btn.config(state="normal"); return
 
+        # ═══════════════════════════════════════════════════════════════
+        # 🔵 辅助: 拉 sh000001 5min K线 → 每天 high_slot / low_slot
+        # ═══════════════════════════════════════════════════════════════
+        def _fetch_intraday_highlow_slots(days=120):
+            """拉上证 5min K线, 计算近 N 天每天的高点/低点集中时段"""
+            import time as _time
+            import requests as _req, json as _j
+            from datetime import datetime as _dt
+            from collections import defaultdict
+            url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol=sh000001&scale=5&ma=no&datalen={days*48}"
+            # 带重试 (3次)
+            raw = None
+            for attempt in range(3):
+                try:
+                    resp = _req.get(url, timeout=10)
+                    resp.raise_for_status()
+                    raw = _j.loads(resp.text)
+                    break
+                except Exception as _e_retry:
+                    print(f"[📊index_pattern] 5min K线 第{attempt+1}次失败: {_e_retry}", flush=True)
+                    if attempt < 2: _time.sleep(0.5)
+            if not raw: return {}
+            daily_bars = defaultdict(list)
+            for bar in raw:
+                day = bar["day"][:10]
+                bar["_ts"] = _dt.strptime(bar["day"], "%Y-%m-%d %H:%M:%S")
+                daily_bars[day].append(bar)
+            slots_map = {}
+            for day, bars in daily_bars.items():
+                if len(bars) < 30: continue
+                highs = [float(b["high"]) for b in bars]
+                lows = [float(b["low"]) for b in bars]
+                max_h_idx = highs.index(max(highs))
+                min_l_idx = lows.index(min(lows))
+                h_ts = bars[max_h_idx]["_ts"]; l_ts = bars[min_l_idx]["_ts"]
+                def _slot(ts):
+                    h, m = ts.hour, ts.minute
+                    if h == 9: return "9:30-10:00"
+                    elif h == 10 and m <= 30: return "10:00-10:30"
+                    elif h == 10: return "10:30-11:00"
+                    elif h == 11: return "11:00-11:30"
+                    elif h == 13 and m <= 30: return "13:00-13:30"
+                    elif h == 13: return "13:30-14:00"
+                    elif h == 14 and m <= 30: return "14:00-14:30"
+                    else: return "14:30-15:00"
+                slots_map[day] = {
+                    "high_slot": _slot(h_ts), "low_slot": _slot(l_ts),
+                    "high_time": h_ts.strftime("%H:%M"), "low_time": l_ts.strftime("%H:%M"),
+                }
+            return slots_map
+
         def _worker():
             nonlocal name, code, kind
             try:
@@ -2645,6 +2779,22 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 if full_df is None or len(full_df) < 30:
                     _q.put(("error", f"{name}({code}) 数据不足")); return
 
+                # 🆕 额外拉分钟级高低点时段
+                _q.put(("progress", "📥 拉分钟高低点时段 (sh000001 基准)..."))
+                slots_map = {}
+                try:
+                    slots_map = _fetch_intraday_highlow_slots(days=120)
+                    print(f"[📊index_pattern] ✅ 分钟高低点: {len(slots_map)} 天可用", flush=True)
+                except Exception as _e_slot:
+                    print(f"[📊index_pattern] ⚠️ 分钟高低点失败(不影响): {_e_slot}", flush=True)
+                if slots_map:
+                    full_df["_day_str"] = full_df["date"].astype(str).str[:10]
+                    full_df["high_slot"] = full_df["_day_str"].map(lambda d: slots_map.get(d, {}).get("high_slot", "—"))
+                    full_df["low_slot"] = full_df["_day_str"].map(lambda d: slots_map.get(d, {}).get("low_slot", "—"))
+                    full_df["high_time"] = full_df["_day_str"].map(lambda d: slots_map.get(d, {}).get("high_time", ""))
+                    full_df["low_time"] = full_df["_day_str"].map(lambda d: slots_map.get(d, {}).get("low_time", ""))
+                    full_df.drop(columns=["_day_str"], inplace=True)
+
                 # 🆕 拉上证指数大盘基准 + 合并对比
                 _q.put(("progress", "📥 拉大盘基准(上证 sh000001)..."))
                 try:
@@ -2656,6 +2806,65 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                         print(f"[📊index_pattern] ⚠️ 大盘基准数据不足, 跳过对比", flush=True)
                 except Exception as _e_idx:
                     print(f"[📊index_pattern] ⚠️ 大盘对比失败(不影响主流程): {_e_idx}", flush=True)
+
+                # ── 🆕 拉资金流 (tushare moneyflow, 仅个股) ──
+                _q.put(("progress", "💰 拉资金流指标..."))
+                if kind == "stock":
+                    try:
+                        import tushare as _ts_mf
+                        from utils.config import TS_DEFAULT_TOKEN as _TOK
+                        _pro_mf = None
+                        if app is not None and getattr(app, "_ts_mf_init", False):
+                            _pro_mf = app._ts_mf_pro
+                        elif app is not None and getattr(app, "_ts_pro_init", False):
+                            # 复用主程序的 pro_api
+                            _pro_mf = app._ts_pro
+                        else:
+                            _ts_mf.set_token(_TOK)
+                            _pro_mf = _ts_mf.pro_api()
+                        _ts_code_mf = code + (".SH" if code.startswith(("6","9","5")) else ".SZ" if code.startswith(("0","3","2")) else ".BJ")
+                        _mf_df = _pro_mf.moneyflow(
+                            ts_code=_ts_code_mf,
+                            start_date=(pd.Timestamp.now()-pd.Timedelta(days=500)).strftime("%Y%m%d"),
+                            end_date=pd.Timestamp.now().strftime("%Y%m%d"))
+                        if _mf_df is not None and len(_mf_df) > 0 and "net_mf_amount" in _mf_df.columns:
+                            _mf_df = _mf_df.sort_values("trade_date").reset_index(drop=True)
+                            # full_df date列 → 对齐到 trade_date (YYYYMMDD)
+                            full_df["_td"] = pd.to_datetime(full_df["date"]).dt.strftime("%Y%m%d")
+                            _mf_map = dict(zip(_mf_df["trade_date"], _mf_df["net_mf_amount"].astype(float)))
+                            full_df["net_mf"] = full_df["_td"].map(_mf_map).fillna(0.0)
+                            # 超大单+大单净额
+                            if all(c in _mf_df.columns for c in ("buy_elg_amount","sell_elg_amount","buy_lg_amount","sell_lg_amount")):
+                                _mf_df["_big_net"] = (
+                                    (_mf_df["buy_elg_amount"].astype(float) - _mf_df["sell_elg_amount"].astype(float)) +
+                                    (_mf_df["buy_lg_amount"].astype(float)  - _mf_df["sell_lg_amount"].astype(float))
+                                )
+                                _big_map = dict(zip(_mf_df["trade_date"], _mf_df["_big_net"]))
+                                full_df["big_net"] = full_df["_td"].map(_big_map).fillna(0.0)
+                            else:
+                                full_df["big_net"] = 0.0
+                            # 资金趋势 (累积和)
+                            full_df["mf_cumsum"] = full_df["net_mf"].cumsum()
+                            full_df.drop(columns=["_td"], inplace=True)
+                            print(f"[📊index_pattern] ✅ 资金流已合并: net_mf非零={int((full_df['net_mf']!=0).sum())}天, 最新={full_df['net_mf'].iloc[-1]:,.0f}千元", flush=True)
+                        else:
+                            full_df["net_mf"] = 0.0
+                            full_df["big_net"] = 0.0
+                            full_df["mf_cumsum"] = 0.0
+                            print(f"[📊index_pattern] ⚠️ moneyflow 无数据 → 全0", flush=True)
+                    except Exception as _e_mf:
+                        full_df["net_mf"] = 0.0
+                        full_df["big_net"] = 0.0
+                        full_df["mf_cumsum"] = 0.0
+                        print(f"[📊index_pattern] ⚠️ 资金流失败(不影响): {_e_mf}", flush=True)
+                else:
+                    # 指数/ETF → 北向资金/主力资金 近似
+                    try:
+                        full_df["net_mf"] = 0.0
+                        full_df["big_net"] = 0.0
+                        full_df["mf_cumsum"] = 0.0
+                    except Exception:
+                        pass
 
                 work_df = full_df.tail(window_days + 60).copy()
                 work_df["next_pct"] = work_df["close"].shift(-1) / work_df["close"] - 1
