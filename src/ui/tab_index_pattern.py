@@ -1488,6 +1488,10 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     tab5 = tk.Frame(nb, bg="#F8FAFC")
     nb.add(tab5, text="🕐 盘中规律")
 
+    # 🆕 Tab 6: 🦅 大奇迹日预警 (早盘特征扫描 + 历史奇迹日图谱)
+    tab6 = tk.Frame(nb, bg="#FFF3E0")
+    nb.add(tab6, text="🦅 奇迹日预警")
+
     # ── Tab5 配置控件 ──
     t5_ctrl = tk.Frame(tab5, bg="#E0F2F1")
     t5_ctrl.pack(fill=tk.X, padx=6, pady=(6, 4))
@@ -1884,7 +1888,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
     _q = _queue.Queue()
     _stop = threading.Event()
 
-    def _render_complete(df, stats, label_text):
+    def _render_complete(df, stats, label_text, miracle_data=None):
         """主线程渲染结果"""
         try:
             if not win.winfo_exists():
@@ -2516,6 +2520,118 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 import traceback; traceback.print_exc()
                 print(f"[📊index_pattern] ❌ Tab4 渲染失败: {_e4}", flush=True)
 
+            # ── 🆕 Tab6: 🦅 大奇迹日预警 ──
+            try:
+                for _w in tab6.winfo_children(): _w.destroy()
+                md = miracle_data or {}
+
+                # 顶部标题 + 今日预警卡片
+                t6_top = tk.Frame(tab6, bg="#FFF3E0")
+                t6_top.pack(fill=tk.X, padx=8, pady=(8, 4))
+                tk.Label(t6_top, text="🦅 大奇迹日早盘预警系统", bg="#FFF3E0", fg="#E65100",
+                         font=("", 13, "bold")).pack(side=tk.LEFT)
+                tk.Label(t6_top, text="  (基于5minK线早盘特征 vs 历史奇迹日阈值对比)",
+                         bg="#FFF3E0", fg="#BF360C", font=("", 9)).pack(side=tk.LEFT)
+
+                # 今日预警分卡片 (水平排列)
+                today_scores = md.get("today_scores", [])
+                if today_scores:
+                    score_fr = tk.Frame(tab6, bg="#FFF3E0")
+                    score_fr.pack(fill=tk.X, padx=8, pady=4)
+                    tk.Label(score_fr, text="📊 今日早盘特征 vs 历史奇迹日阈值:",
+                             bg="#FFF3E0", fg="#E65100", font=("", 10, "bold")).pack(anchor="w", pady=(0,4))
+                    row_sc = tk.Frame(score_fr, bg="#FFF3E0")
+                    row_sc.pack(fill=tk.X)
+                    for _ts in today_scores:
+                        _nm = _ts.get("index", "?")
+                        _f = _ts.get("features", {})
+                        _sc = _f.get("miracle_score", 0)
+                        if _sc >= 70: _sc_col = "#2E7D32"; _sc_txt = "🦅奇迹"
+                        elif _sc >= 50: _sc_col = "#1565C0"; _sc_txt = "⚡强势"
+                        elif _sc >= 30: _sc_col = "#F57F17"; _sc_txt = "🔄一般"
+                        else: _sc_col = "#9E9E9E"; _sc_txt = "🐢弱"
+                        _card = tk.Frame(row_sc, bg="white", relief="solid", bd=1)
+                        _card.pack(side=tk.LEFT, padx=4, pady=2, expand=True, fill=tk.X)
+                        tk.Label(_card, text=_nm, bg="white", font=("", 9, "bold")).pack(anchor="center", pady=(3,0))
+                        tk.Label(_card, text=f"{_sc}/100 [{_sc_txt}]", bg="white", fg=_sc_col,
+                                 font=("", 11, "bold")).pack(anchor="center")
+                        # 前15分
+                        _f3 = _f.get("f3_chg", 0); _f3b = _f.get("f3_bull", 0)
+                        tk.Label(_card, text=f"前15分: {_f3:+.2f}% 阳{_f3b}/3", bg="white",
+                                 font=("", 8)).pack(anchor="center")
+                        tk.Label(_card, text=f"前30分: {_f.get('fh_chg',0):+.2f}%", bg="white",
+                                 font=("", 8)).pack(anchor="center")
+                else:
+                    tk.Label(tab6, text="⚠️ 今日分时数据不足 (需盘中刷新)",
+                             bg="#FFF3E0", fg="#BF360C", font=("", 10)).pack(pady=10)
+
+                # 历史大奇迹日图谱 (matplotlib)
+                try:
+                    from matplotlib.figure import Figure
+                    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+                    import matplotlib.pyplot as plt
+                    fig6 = Figure(figsize=(14, 7), dpi=100, facecolor="#FFF3E0")
+                    n_idx = len(md.get("miracle_days", []))
+                    if n_idx > 0:
+                        cols = min(3, n_idx); rows = (n_idx + cols - 1) // cols
+                        gs6 = fig6.add_gridspec(rows, cols, hspace=0.5, wspace=0.35)
+                        for _i, _md_idx in enumerate(md.get("miracle_days", [])):
+                            _nm2 = _md_idx.get("index", "?")
+                            _days = _md_idx.get("days", [])
+                            ax6 = fig6.add_subplot(gs6[_i // cols, _i % cols])
+                            if _days:
+                                # 柱状图: 历史奇迹日全天涨幅
+                                _labels = [str(d["date"])[5:] for d in _days[:10]]
+                                _vals = [d["day_chg"] for d in _days[:10]]
+                                _colors = ["#C62828" if v >= 10 else "#E65100" if v >= 5 else "#F57F17" for v in _vals]
+                                ax6.bar(_labels, _vals, color=_colors, edgecolor="white", linewidth=0.5)
+                                ax6.axhline(3, color="gray", ls="--", lw=0.5, label="阈值3%")
+                                ax6.set_title(f"{_nm2} ({len(_days)}次奇迹)", fontsize=9, fontweight="bold")
+                                ax6.set_ylabel("全天涨幅%", fontsize=8)
+                                ax6.tick_params(axis="x", rotation=45, labelsize=7)
+                                ax6.legend(fontsize=7)
+                                ax6.grid(True, alpha=0.3, axis="y")
+                                # 标注最高分
+                                for _b, _v in zip(ax6.patches, _vals):
+                                    ax6.text(_b.get_x()+_b.get_width()/2, _v, f"{_v:.1f}%",
+                                            ha="center", va="bottom", fontsize=7)
+                            else:
+                                ax6.text(0.5, 0.5, "暂无奇迹日\n(全天≥3%)",
+                                         ha="center", va="center", fontsize=9, transform=ax6.transAxes)
+                                ax6.set_title(_nm2, fontsize=9, fontweight="bold")
+                        fig6.suptitle("🦅 历史大奇迹日图谱 (全天涨幅≥3%)", fontsize=12, fontweight="bold", color="#E65100")
+                    else:
+                        fig6.text(0.5, 0.5, "暂无足够5分钟K线数据",
+                                  ha="center", va="center", fontsize=12, color="#9E9E9E",
+                                  transform=fig6.transAxes)
+
+                    canvas6 = FigureCanvasTkAgg(fig6, master=tab6)
+                    canvas6.draw()
+                    canvas6.get_tk_widget().pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+                except Exception as _e6f:
+                    print(f"[📊index_pattern] Tab6 图表渲染失败: {_e6f}", flush=True)
+
+                # 阈值参考 + 使用说明
+                tip_fr = tk.Frame(tab6, bg="#FFF3E0")
+                tip_fr.pack(fill=tk.X, padx=8, pady=(0, 6))
+                tips = [
+                    "💡 大奇迹日特征归纳 (科创系/芯片ETF特别显著):",
+                    "   • 前15分涨幅 ≥ +0.6%, 阳线数 ≥ 2/3 根",
+                    "   • 前30分涨幅 ≥ +1.0%, 前60分继续走强",
+                    "   • 前15分钟成交量占全天比 ≥ 17% (量能先行)",
+                    "   • 主板指数可能低开洗盘诱空, 科创系直接高开承接",
+                    "⚠️ 注意: 阈值根据近2个月历史奇迹日计算, 仅供参考!",
+                ]
+                for _t in tips:
+                    _fg = "#BF360C" if _t.startswith("⚠️") else "#5D4037"
+                    tk.Label(tip_fr, text=_t, bg="#FFF3E0", fg=_fg,
+                             font=("", 9), anchor="w").pack(fill=tk.X)
+
+                print(f"[📊index_pattern] ✅ Tab6 奇迹日预警渲染完成", flush=True)
+            except Exception as _e6:
+                import traceback; traceback.print_exc()
+                print(f"[📊index_pattern] ❌ Tab6 渲染失败: {_e6}", flush=True)
+
         except Exception as _e:
             import traceback; traceback.print_exc()
             print(f"[📊index_pattern] ❌ 渲染总流程失败: {_e}", flush=True)
@@ -2529,6 +2645,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     status_var.set(msg[1])
                 elif msg[0] == "done":
                     df, stats, label = msg[1], msg[2], msg[3]
+                    miracle_data = msg[4] if len(msg) > 4 else {}
                     print(f"[📊index_pattern] ✅ done: df={len(df)}行, label={label}", flush=True)
                     _predict_store["df"] = df.copy()  # 🆕 存推断用 df
                     try:
@@ -2537,7 +2654,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                             _predict_store["code"] = label.rsplit("(", 1)[1][:-1]
                     except Exception:
                         pass
-                    _render_complete(df, stats, label)
+                    _render_complete(df, stats, label, miracle_data)
                     analyze_btn.config(state="normal")
                     return
                 elif msg[0] == "error":
@@ -2866,6 +2983,146 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     except Exception:
                         pass
 
+                # ── 🆕🦅 大奇迹日早盘特征分析 ──
+                _q.put(("progress", "🦅 大奇迹日预警扫描..."))
+                miracle_data = {"index_5min": {}, "miracle_days": [], "today_score": None, "thresholds": {}}
+                try:
+                    import requests as _req2, json as _j2, time as _time2
+                    from collections import defaultdict as _dd2
+
+                    def _sina_5min(sym, datalen=2400):
+                        url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={sym}&scale=5&ma=no&datalen={datalen}"
+                        for _a in range(3):
+                            try:
+                                _h = {"User-Agent":"Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"}
+                                _rr = _req2.get(url, headers=_h, timeout=15)
+                                _jd = _j2.loads(_rr.text)
+                                _df = pd.DataFrame(_jd)
+                                _df["datetime"] = pd.to_datetime(_df["day"])
+                                for _c in ["open","high","low","close","volume"]:
+                                    _df[_c] = _df[_c].astype(float)
+                                _df["date"] = _df["datetime"].dt.date
+                                return _df.sort_values("datetime").reset_index(drop=True)
+                            except Exception as _e5:
+                                if _a == 2: return None
+                                _time2.sleep(0.5)
+                        return None
+
+                    def _day_features(g):
+                        """从一天的5minK线提取早盘特征 dict"""
+                        if len(g) < 8: return None
+                        g = g.sort_values("datetime").reset_index(drop=True)
+                        op = g.iloc[0]["open"]; cl = g.iloc[-1]["close"]
+                        day_chg = (cl - op) / op * 100
+                        hi = g["high"].max(); lo = g["low"].min()
+                        amp = (hi - lo) / lo * 100
+                        # 前15分 (3根)
+                        f3 = g.head(3)
+                        f3_o = f3.iloc[0]["open"]; f3_c = f3.iloc[-1]["close"]
+                        f3_chg = (f3_c - f3_o) / f3_o * 100
+                        f3_bull = int((f3["close"] > f3["open"]).sum())
+                        # 前30分 (6根)
+                        fh = g.head(6)
+                        fh_o = fh.iloc[0]["open"]; fh_c = fh.iloc[-1]["close"]
+                        fh_chg = (fh_c - fh_o) / fh_o * 100
+                        # 9:30-10:30 (12根)
+                        hh = g.head(12)
+                        hh_o = hh.iloc[0]["open"]; hh_c = hh.iloc[-1]["close"]
+                        hh_chg = (hh_c - hh_o) / hh_o * 100
+                        # 量占比
+                        f3_vol = f3["volume"].sum(); tot_vol = g["volume"].sum()
+                        f3_vol_r = f3_vol / tot_vol if tot_vol > 0 else 0
+                        # 连阳/连阴
+                        cs = (g["close"] > g["open"]).astype(int).tolist()
+                        mx_bull = 0; _c = 0
+                        for _v in cs: _c = _c + 1 if _v else 0; mx_bull = max(mx_bull, _c)
+                        mx_bear = 0; _c = 0
+                        for _v in (g["close"] < g["open"]).astype(int).tolist():
+                            _c = _c + 1 if _v else 0; mx_bear = max(mx_bear, _c)
+                        # 上影比 (最后12根里的上影)
+                        last_half = g.tail(12)
+                        return {
+                            "day_chg": day_chg, "amp": amp,
+                            "f3_chg": f3_chg, "f3_bull": f3_bull,
+                            "fh_chg": fh_chg, "hh_chg": hh_chg,
+                            "f3_vol_r": f3_vol_r,
+                            "max_consec_bull": mx_bull, "max_consec_bear": mx_bear,
+                            "tot_vol": tot_vol,
+                        }
+
+                    # 拉核心指数5分钟K线
+                    miracle_indices = [
+                        ("sh000001","上证指数"), ("sh000688","科创50"),
+                        ("sh000698","科创综指"), ("sh000300","沪深300"),
+                        ("sh588170","科创芯片ETF"), ("sz399001","深证成指"),
+                    ]
+                    for _sym, _nm in miracle_indices:
+                        _df5 = _sina_5min(_sym)
+                        if _df5 is None: continue
+                        miracle_data["index_5min"][_sym] = {"name":_nm, "df":_df5}
+
+                        # 分析每个交易日
+                        _days_data = []
+                        for _d, _g in _df5.groupby("date"):
+                            _feat = _day_features(_g)
+                            if _feat:
+                                _feat["date"] = _d
+                                _days_data.append(_feat)
+
+                        # 识别大奇迹日 (全天涨幅 ≥ 3%)
+                        _miracle = [d for d in _days_data if d["day_chg"] >= 3.0]
+                        _miracle.sort(key=lambda x: x["day_chg"], reverse=True)
+                        miracle_data["miracle_days"].append({"index":_nm, "symbol":_sym, "days":_miracle})
+
+                        # 计算阈值 (历史奇迹日的最小值 - 即满足奇迹日的最低门槛)
+                        if len(_miracle) >= 1:
+                            _th = {
+                                "f3_chg_min": min(d["f3_chg"] for d in _miracle),
+                                "f3_bull_min": min(d["f3_bull"] for d in _miracle),
+                                "fh_chg_min": min(d["fh_chg"] for d in _miracle),
+                                "hh_chg_min": min(d["hh_chg"] for d in _miracle),
+                                "f3_vol_r_min": min(d["f3_vol_r"] for d in _miracle),
+                            }
+                            miracle_data.setdefault("thresholds", {})[_nm] = _th
+
+                        # 今天的早盘特征
+                        _today = _df5["date"].max()
+                        _today_g = _df5[_df5["date"] == _today]
+                        if len(_today_g) > 0:
+                            _today_f = _day_features(_today_g)
+                            if _today_f:
+                                # 和阈值对比打分
+                                _score = 0; _max_s = 100; _details = []
+                                _th = miracle_data.get("thresholds", {}).get(_nm, {})
+                                if _th:
+                                    if _today_f["f3_chg"] >= _th.get("f3_chg_min", 999):
+                                        _score += 25; _details.append(f"✅前15分涨幅{_today_f['f3_chg']:+.2f}%≥阈值{_th['f3_chg_min']:+.2f}%")
+                                    else:
+                                        _details.append(f"❌前15分涨幅{_today_f['f3_chg']:+.2f}%<阈值{_th['f3_chg_min']:+.2f}%")
+                                    if _today_f["f3_bull"] >= _th.get("f3_bull_min", 99):
+                                        _score += 20; _details.append(f"✅前15分阳线{_today_f['f3_bull']}/3≥阈值{_th['f3_bull_min']}/3")
+                                    else:
+                                        _details.append(f"❌前15分阳线{_today_f['f3_bull']}/3<阈值{_th['f3_bull_min']}/3")
+                                    if _today_f["fh_chg"] >= _th.get("fh_chg_min", 999):
+                                        _score += 25; _details.append(f"✅前30分涨幅{_today_f['fh_chg']:+.2f}%≥阈值{_th['fh_chg_min']:+.2f}%")
+                                    else:
+                                        _details.append(f"❌前30分涨幅{_today_f['fh_chg']:+.2f}%<阈值{_th['fh_chg_min']:+.2f}%")
+                                    if _today_f["hh_chg"] >= _th.get("hh_chg_min", 999):
+                                        _score += 15; _details.append(f"✅60分涨幅{_today_f['hh_chg']:+.2f}%≥阈值")
+                                    if _today_f["f3_vol_r"] >= _th.get("f3_vol_r_min", 0):
+                                        _score += 15; _details.append(f"✅前15分量比{_today_f['f3_vol_r']:.1%}≥阈值")
+                                else:
+                                    _score = 50; _details.append("⚠️ 历史奇迹日不足, 参考分")
+                                _today_f["miracle_score"] = _score
+                                _today_f["miracle_details"] = _details
+                                _today_f["date_str"] = str(_today)
+                                miracle_data.setdefault("today_scores", []).append({"index":_nm, "symbol":_sym, "features":_today_f})
+
+                        print(f"[📊index_pattern] 🦅 {_nm}: {len(_miracle)}天奇迹日, 今日分={miracle_data.get('today_scores',[{}])[-1].get('features',{}).get('miracle_score','N/A')}", flush=True)
+                except Exception as _e_miracle:
+                    print(f"[📊index_pattern] 🦅 大奇迹日分析失败(不影响主流程): {_e_miracle}", flush=True)
+                    miracle_data = {"index_5min": {}, "miracle_days": [], "today_score": None, "thresholds": {}}
+
                 work_df = full_df.tail(window_days + 60).copy()
                 work_df["next_pct"] = work_df["close"].shift(-1) / work_df["close"] - 1
 
@@ -2875,7 +3132,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     _q.put(("error", "分析失败")); return
 
                 full_df["next_pct"] = full_df["close"].shift(-1) / full_df["close"] - 1
-                _q.put(("done", full_df, stats, f"{name}({code})"))
+                _q.put(("done", full_df, stats, f"{name}({code})", miracle_data))
             except Exception as e:
                 import traceback; traceback.print_exc()
                 _q.put(("error", str(e)))

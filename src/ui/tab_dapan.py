@@ -72847,11 +72847,34 @@ AI 将基于实时市场数据生成深度分析报告
         )
         def _work():
             try:
+                # ── 🆕 inline 定义 (因为 dialog_market_climate 并没有导出这些!) ──
+                import re as _rx
+                def _guess_prefix(code6):
+                    if code6.startswith(("6", "9")): return "sh"
+                    if code6.startswith(("0", "3")): return "sz"
+                    return "sh"
+                def _extract_code(raw):
+                    """从 sh601318 / 601318 / dict 提取 (prefix, code6, name)"""
+                    if isinstance(raw, dict):
+                        nm = str(raw.get("name", raw.get("标题", "")))
+                        code_raw = str(raw.get("code", ""))
+                    elif isinstance(raw, (list, tuple)) and len(raw) >= 2:
+                        code_raw = str(raw[0]); nm = str(raw[1])
+                    else:
+                        code_raw = str(raw); nm = code_raw
+                    code_raw = code_raw.strip()
+                    prefix = ""
+                    m2 = _rx.match(r"^(sh|sz|bj)(\d{6})$", code_raw)
+                    if m2: prefix = m2.group(1); code6 = m2.group(2)
+                    else:
+                        m = _rx.search(r"(\d{6})", code_raw)
+                        code6 = m.group(1) if m else code_raw
+                    if not prefix: prefix = _guess_prefix(code6)
+                    return prefix, code6, nm
+
                 # 收集所有标的: ETF + 淘股吧 + 韭研 + 自持股
                 tasks = []
                 try:
-                    import re as _rx
-                    from ui.dialog_market_climate import _extract_code as _ex2
                     import json as _j2, os as _os2
                     _here = _os2.path.dirname(_os2.path.abspath(__file__))
                     _cfg_path = _os2.path.normpath(_os2.path.join(_here, "..", "config", "ai_config.json"))
@@ -72873,6 +72896,53 @@ AI 将基于实时市场数据生成深度分析报告
                         tasks.append((prefix, code, nm, "自持股"))
                 except Exception as e:
                     print(f"[📅周K] 自持股读取失败: {e}", flush=True)
+
+                # ── 🆕 淘股吧 + 韭研热股 (self 属性 → 缓存文件) ──
+                def _wk_try_cache_fixed(source_key):
+                    import json as _j3, os as _os3, glob as _glob3
+                    from datetime import datetime as _dt3
+                    _today3 = _dt3.now().strftime("%Y%m%d")
+                    _here3 = _os3.path.dirname(_os3.path.abspath(__file__))
+                    _cands3 = [
+                        _os3.path.normpath(_os3.path.join(_here3, "..", "..", "data")),
+                        _os3.path.normpath(_os3.path.join(_here3, "..", "data")),
+                        "data",
+                    ]
+                    for base in _cands3:
+                        p = _os3.path.join(base, f"stamp_cache_{source_key}_{_today3}.json")
+                        if _os3.path.exists(p):
+                            try:
+                                with open(p, "r", encoding="utf-8") as f: d = _j3.load(f)
+                                if isinstance(d, list) and d: return d
+                            except Exception: pass
+                    for base in _cands3:
+                        files = sorted(_glob3.glob(_os3.path.join(base, f"stamp_cache_{source_key}_*.json")), reverse=True)
+                        if files:
+                            try:
+                                with open(files[0], "r", encoding="utf-8") as f: d = _j3.load(f)
+                                if isinstance(d, list) and d: return d
+                            except Exception: pass
+                    return []
+
+                for _src_key, _gname, _self_attr in [
+                    ("taoguba", "淘股吧", "_taoguba_stamp_data"),
+                    ("jiuyan",  "韭研",   "_jiuyan_stamp_data"),
+                ]:
+                    try:
+                        _tg_data = getattr(self, _self_attr, None) or []
+                        if not _tg_data:
+                            _tg_data = _wk_try_cache_fixed(_src_key)
+                        _cnt = 0
+                        for _raw in (_tg_data or []):
+                            try:
+                                _p2, _c2, _nm2 = _extract_code(_raw)
+                                if _c2 and len(_c2) == 6:
+                                    tasks.append((_p2, _c2, _nm2, _gname)); _cnt += 1
+                            except Exception: pass
+                        print(f"[📅周K] {_gname}热股: {_cnt} 只加入扫描", flush=True)
+                    except Exception as _e_tg:
+                        print(f"[📅周K] {_gname}热股读取失败: {_e_tg}", flush=True)
+
                 # ETF 列表
                 for _cat, _c, _p, _nm in _EL:
                     tasks.append((_p, _c, _nm, "ETF"))
