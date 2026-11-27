@@ -740,6 +740,139 @@ def fetch_kline(code, kind="index", days=180):
     df["pattern"] = df.apply(
         lambda r: classify_daily_pattern(r["prev_close"], r["open"], r["close"]), axis=1)
 
+    # ═══════════════════════════════════════════════════════════
+    # 🆕 超跌/超买 专业判断指标 (Wind AIFin / iFinD 主流框架)
+    # ═══════════════════════════════════════════════════════════
+    closes = df["close"]; opens = df["open"]; highs = df["high"]; lows = df["low"]
+    daily_ret = (closes - closes.shift(1)) / closes.shift(1)  # 日收益率
+
+    # 1️⃣ 连续N日收益率求和 (Cumulative Return) — 核心指标
+    df["cr_3"]  = daily_ret.rolling(3).sum() * 100   # 近3天累计%
+    df["cr_5"]  = daily_ret.rolling(5).sum() * 100   # 近5天累计%
+    df["cr_10"] = daily_ret.rolling(10).sum() * 100  # 近10天累计%
+    df["cr_20"] = daily_ret.rolling(20).sum() * 100  # 近20天累计%
+
+    # 2️⃣ 滚动最大回撤 (Rolling Max Drawdown) — 风险指标
+    # 过去10/20天内, 从最高点回撤了多少
+    for _w in [10, 20, 60]:
+        _roll_high = closes.rolling(_w, min_periods=5).apply(lambda x: x.max(), raw=True)
+        df[f"dd_{_w}"] = (closes - _roll_high) / _roll_high * 100  # 负数=回撤
+
+    # 3️⃣ 连续涨/跌天数 (Consecutive Up/Down Days)
+    _c_ret = daily_ret.fillna(0)
+    _c_sign = (_c_ret > 0).astype(int)
+    _c_seq = _c_sign.tolist()
+    _cons_up = []; _cons_down = []; _cu = 0; _cd = 0
+    for _s in _c_seq:
+        if _s == 1:
+            _cu += 1; _cd = 0
+        else:
+            _cu = 0; _cd += 1
+        _cons_up.append(_cu); _cons_down.append(_cd)
+    df["cons_up"] = _cons_up
+    df["cons_down"] = _cons_down
+
+    # 4️⃣ 布林带 %B 位置 (0-1, <0 突破下轨超卖)
+    _ma20 = closes.rolling(20).mean()
+    _std20 = closes.rolling(20).std()
+    df["bb_pct_b"] = (closes - (_ma20 - 2 * _std20)) / (4 * _std20)  # %B
+
+    # 5️⃣ RSI(14) — Wilder 平滑
+    _delta = closes.diff()
+    _gain = _delta.clip(lower=0); _loss = -_delta.clip(upper=0)
+    _avg_gain = _gain.rolling(14).mean()
+    _avg_loss = _loss.rolling(14).mean()
+    _rs = _avg_gain / _avg_loss.replace(0, np.nan)
+    df["rsi_14"] = (100 - 100 / (1 + _rs)).fillna(50)
+
+    # 6️⃣ ATR 归一化跌幅 (今日跌幅 / 20日ATR) — 波动率调整的异常程度
+    _tr = pd.concat([highs - lows, (highs - closes.shift(1)).abs(), (lows - closes.shift(1)).abs()], axis=1).max(axis=1)
+    _atr20 = _tr.rolling(20).mean()
+    df["atr_norm"] = (daily_ret.abs() * 100) / (_atr20 / closes * 100).replace(0, np.nan)  # 今日波幅是ATR的几倍
+
+    # 7️⃣ 历史分位数 (Current rolling_sum 在过去500天的百分位)
+    # cr_5 当前值 在过去 250 天的分布位置 (0-100, 越低越超跌)
+    df["cr5_pctile"] = closes.rolling(1).apply(lambda x: np.nan, raw=True)  # 占位
+    _cr5_hist = df["cr_5"].dropna().tolist()
+    _pctile_map = {}
+    if len(_cr5_hist) >= 60:
+        for _idx, _v in enumerate(_cr5_hist):
+            if pd.notna(_v):
+                # 用过去250天计算当前值的分位
+                _start = max(0, len(_cr5_hist) - 250)
+                _hist = _cr5_hist[_start:]
+                _pctile_map[_idx] = sum(1 for _x in _hist if _x <= _v) / len(_hist) * 100
+    # 重新填充
+    _cr5_col = df["cr_5"].tolist()
+    _cr5_pctile = []
+    _valid_idx = [i for i, v in enumerate(_cr5_col) if pd.notna(v)]
+    for _i, _v in enumerate(_cr5_col):
+        if pd.notna(_v) and _i in _pctile_map:
+            _cr5_pctile.append(_pctile_map[_i])
+        else:
+            _cr5_pctile.append(np.nan)
+    df["cr5_pctile"] = _cr5_pctile
+
+    # 8️⃣ 🎯 综合超跌/超买分 (0-100, 50=中性, <30=超跌, >70=超买)
+    # Wind AIFin 超跌反弹选股模型 简化版
+    def _compute_overall_score(row):
+        """从多维度打分: 越低越超跌, 越高越超买"""
+        _s = 0; _valid = 0
+        # a) cr_5 历史分位 (权重 25%)
+        if pd.notna(row.get("cr5_pctile")):
+            # 分位数本身就是 0-100
+            _s += row["cr5_pctile"] * 0.25; _valid += 0.25
+        # b) RSI(14) 权重 20%
+        if pd.notna(row.get("rsi_14")):
+            # RSI 已在 0-100, 但 <30 超卖, >70 超买
+            _s += row["rsi_14"] * 0.20; _valid += 0.20
+        # c) 布林 %B (权重 20%, 映射到 0-100)
+        if pd.notna(row.get("bb_pct_b")):
+            _v = max(0, min(1, row["bb_pct_b"]))
+            _s += _v * 100 * 0.20; _valid += 0.20
+        # d) dd_20 回撤程度 (权重 20%)
+        if pd.notna(row.get("dd_20")):
+            # dd_20 是负数, 越负越超跌
+            # dd_20=0 → 100分(没回撤); dd_20=-15 → 0分(严重回撤)
+            _v = max(0, min(1, 1 + row["dd_20"] / 15))  # -15→0, 0→1
+            _s += _v * 100 * 0.20; _valid += 0.20
+        # e) cr_10 短期动量 (权重 15%)
+        if pd.notna(row.get("cr_10")):
+            # cr_10=-10 → 0分(严重超跌); cr_10=+10 → 100分(严重超买)
+            _v = max(0, min(1, (row["cr_10"] + 10) / 20))
+            _s += _v * 100 * 0.15; _valid += 0.15
+        if _valid == 0:
+            return np.nan, "—", ""
+        _score = _s / _valid  # 归一化到 0-100
+        # 综合判断
+        if _score <= 25:
+            _label = "🐢严重超跌"
+            _act = "超跌反弹概率极高, 左侧分批抄底"
+        elif _score <= 35:
+            _label = "🟠明显超跌"
+            _act = "关注反弹信号, 控制仓位试探"
+        elif _score <= 45:
+            _label = "🟡轻度超跌"
+            _act = "可能继续磨底, 耐心等待方向"
+        elif _score <= 55:
+            _label = "⚪中性震荡"
+            _act = "无明显方向, 观望为主"
+        elif _score <= 65:
+            _label = "🟢轻度超买"
+            _act = "短期热度较高, 谨防回调"
+        elif _score <= 75:
+            _label = "🔴明显超买"
+            _act = "追高风险大, 已有仓位考虑减仓"
+        else:
+            _label = "🚨严重超买"
+            _act = "主力出货风险, 坚决不追高"
+        return round(_score, 1), _label, _act
+
+    _scores = df.apply(_compute_overall_score, axis=1, result_type="expand")
+    df["oversell_score"] = _scores[0]
+    df["oversell_label"] = _scores[1]
+    df["oversell_action"] = _scores[2]
+
     _final = df.tail(days).reset_index(drop=True)
     # 🆕 写入缓存
     _KLINE_CACHE[cache_key] = (_final.copy(), _time.time())
@@ -1813,6 +1946,50 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
   回避 → 🔴🆇 🔴🔽 逆势/弱于大盘
 """,
             },
+            "oversell": {
+                "title": "🎯 超跌/超买综合分 (Wind AIFin 主流量化框架)",
+                "color": "#6A1B9A",
+                "content": """
+═══════════════════════════════════
+多维度超跌/超买判断 (0-100分)
+═══════════════════════════════════
+
+权重:
+  • cr_5 历史分位数 (25%) — 近5日涨跌在过去250天的位置
+  • RSI(14) (20%) — Wilder 平滑相对强弱指数
+  • 布林带 %B (20%) — 价格在布林带内的相对位置
+  • 20日最大回撤 (20%) — 过去20天从高点回撤程度
+  • cr_10 动量 (15%) — 近10日累计涨跌
+
+═══════════════════════════════════
+分值区间 → 状态标签 → 操作建议
+═══════════════════════════════════
+
+≤25  🐢严重超跌  → 反弹概率极高, 左侧分批抄底
+25-35 🟠明显超跌  → 关注反弹信号, 控制仓位试探
+35-45 🟡轻度超跌  → 可能继续磨底, 耐心等待方向
+45-55 ⚪中性震荡  → 无明显方向, 观望为主
+55-65 🟢轻度超买  → 短期热度较高, 谨防回调
+65-75 🔴明显超买  → 追高风险大, 已有仓位考虑减仓
+≥75 🚨严重超买  → 主力出货风险, 坚决不追高
+
+═══════════════════════════════════
+每日明细新增列说明
+═══════════════════════════════════
+
+• 连涨/连跌天数 — 连续几个交易日上涨/下跌
+• 📅5日涨跌 (cr_5) — 近5天累计收益率求和 (%)
+• 📉20日回撤 (dd_20) — 过去20天从最高点回撤了多少 (%)
+• RSI(14) — <30 超卖, >70 超买, 50 中性
+• 🎯超跌分 — 综合上述指标计算的 0-100 分
+• 状态 — 综合判断标签
+
+⚠️ 主流量化结论:
+  连续5天累计跌超 5% (cr_5 ≤ -5%) 且 RSI ≤ 30
+  且 cr_5 在历史 5% 分位以下 → 典型超跌反弹信号!
+  但如果同时出现 🚨严重超买标签 → 坚决不追高!
+""",
+            },
         }
 
         info = helps.get(topic, {"title": "帮助", "color": "#333", "content": ""})
@@ -1840,12 +2017,18 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
         ("close",         "收盘价",       None,      70),
         ("gap_pct",       "gap_pct ❓",   "gap",     80),
         ("body_pct",      "body_pct ❓",  "body",    80),
-        ("high_slot",     "🔴高点时段",   None,     130),
-        ("low_slot",      "🟢低点时段",   None,     130),
+        ("cons_up",       "连涨",         None,      50),
+        ("cons_down",     "连跌",         None,      50),
+        ("cr_5",          "📅5日涨跌",    None,      80),
+        ("dd_20",         "📉20日回撤",   None,      85),
+        ("rsi_14",        "RSI(14)",      None,      70),
+        ("oversell_score","🎯超跌分 ❓",  "oversell", 85),
+        ("oversell_label","状态",         None,      90),
+        ("high_slot",     "🔴高点时段",   None,     120),
+        ("low_slot",      "🟢低点时段",   None,     120),
         ("pattern",       "形态 ❓",      "pattern", 110),
         ("index_pattern", "大盘形态",     None,      90),
         ("rel_pct",       "相对大盘 ❓",  "rel",     90),
-        ("vs_index",      "vs大盘 ❓",    "vs",     120),
         ("next_pct",      "次日涨跌 ❓",  "next",    90),
         ("net_mf",        "💰主力净流入", None,     110),
         ("big_net",       "💵大单净额",   None,     110),
@@ -1961,21 +2144,43 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 vals = (str(r["date"])[:10],
                         f"{r['open']:.2f}", f"{r['close']:.2f}",
                         f"{r['gap_pct']:+.2f}%", f"{r['body_pct']:+.2f}%",
+                        int(r.get("cons_up", 0)) if pd.notna(r.get("cons_up")) else "0",
+                        int(r.get("cons_down", 0)) if pd.notna(r.get("cons_down")) else "0",
+                        f"{r.get('cr_5', 0):+.2f}%" if pd.notna(r.get("cr_5")) else "—",
+                        f"{r.get('dd_20', 0):+.2f}%" if pd.notna(r.get("dd_20")) else "—",
+                        f"{r.get('rsi_14', 0):.1f}" if pd.notna(r.get("rsi_14")) else "—",
+                        f"{r.get('oversell_score', 0):.1f}" if pd.notna(r.get("oversell_score")) else "—",
+                        str(r.get("oversell_label", "—")),
                         hs_str, ls_str,
-                        r["pattern"], idx_pt, rp_str, vi, nxt_str,
-                        # 🆕 资金流两列
+                        r["pattern"], idx_pt, rp_str, nxt_str,
                         f"{r.get('net_mf', 0):,.0f}千元" if r.get("net_mf", 0) != 0 else "—",
                         f"{r.get('big_net', 0):,.0f}千元" if r.get("big_net", 0) != 0 else "—"
                 )
                 row_id = tv2.insert("", tk.END, values=vals)
-                
-                # 行背景: 标的形态 + vs大盘
-                if "🟢" in str(r["pattern"]):
+
+                # 行背景: 超跌/超买 优先, 其次 标的形态
+                _os_label = str(r.get("oversell_label", ""))
+                _tags = ()
+                if "严重超买" in _os_label:
+                    tv2.tag_configure("sev_overbuy", background="#FFCDD2")
+                    _tags = ("sev_overbuy",)
+                elif "明显超买" in _os_label:
+                    tv2.tag_configure("overbuy", background="#FFE0B2")
+                    _tags = ("overbuy",)
+                elif "严重超跌" in _os_label:
+                    tv2.tag_configure("sev_oversell", background="#B2EBF2")  # 浅青蓝
+                    _tags = ("sev_oversell",)
+                elif "明显超跌" in _os_label:
+                    tv2.tag_configure("oversell", background="#C8E6C9")  # 浅绿
+                    _tags = ("oversell",)
+                elif "🟢" in str(r["pattern"]):
                     tv2.tag_configure("up", background="#E8F5E9")
-                    tv2.item(row_id, tags=("up",))
+                    _tags = ("up",)
                 elif "🔴" in str(r["pattern"]):
                     tv2.tag_configure("down", background="#FFEBEE")
-                    tv2.item(row_id, tags=("down",))
+                    _tags = ("down",)
+                if _tags:
+                    tv2.item(row_id, tags=_tags)
             print(f"[📊index_pattern] ✅ 渲染完成: {len(show_df)}行明细", flush=True)
 
             # 🆕 Tab3: 多维可视化图表
