@@ -2005,15 +2005,25 @@ class NewsMixin:
         return uniq, ";".join(note_parts) if note_parts else "无来源说明"
 
     def show_breaking_news_dialog(self):
-        """突发新闻:问财候选股 + 约 3 分钟涨幅扫描;异常拉升标出,可跳转 Skill/问财。"""
+        """突发新闻: Notebook 双Tab — 3分钟异动 + 🔥新闻热点(多API+AI分析)"""
         import threading
         import urllib.parse
         import webbrowser
         win = self._safe_toplevel(self.root)
-        win.title("突发新闻 · 3分钟异动")
-        win.geometry("980x560")
+        win.title("📰突发新闻 · 异动 + 热点 + AI分析")
+        win.geometry("1280x780")  # 加宽加高
         win.transient(self.root)
-        top = ttk.Frame(win, padding=8)
+        # 全局 Notebook (3个Tab)
+        nb = ttk.Notebook(win)
+        nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        # ═══════════════════════════════════════════════════════════════
+        # Tab 1: 原有 3分钟异动 (完整保留)
+        # ═══════════════════════════════════════════════════════════════
+        tab1 = ttk.Frame(nb, padding=4)
+        nb.add(tab1, text="⚡ 3分钟异动")
+
+        top = ttk.Frame(tab1)
         top.pack(fill=tk.X)
         status_var = tk.StringVar(value="就绪:点击「刷新扫描」")
         thresh_var = tk.StringVar(value="1.5")
@@ -2031,7 +2041,7 @@ class NewsMixin:
             )
         ttk.Button(top, text="问财网页", command=_open_wencai_web).pack(side=tk.LEFT, padx=(0, 6))
         ttk.Button(top, text="Skill问财", command=self.show_iwencai_skillhub_dialog).pack(side=tk.LEFT, padx=(0, 6))
-        mid = ttk.Frame(win, padding=(8, 0))
+        mid = ttk.Frame(tab1, padding=(8, 0))
         mid.pack(fill=tk.BOTH, expand=True)
         cols = ("code", "name", "pct3", "news", "src")
         tree = ttk.Treeview(mid, columns=cols, show="headings", height=18)
@@ -2050,7 +2060,7 @@ class NewsMixin:
         tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         scroll.pack(side=tk.RIGHT, fill=tk.Y)
         tree.tag_configure("spike", background="#ffe4b5")
-        bottom = ttk.Frame(win, padding=8)
+        bottom = ttk.Frame(tab1, padding=8)
         bottom.pack(fill=tk.X)
         win._breaking_rows = []
         def _status(msg):
@@ -2142,6 +2152,241 @@ class NewsMixin:
         ttk.Button(bottom, text="刷新扫描", command=_run_scan).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Button(bottom, text="应用筛选", command=_redraw_table).pack(side=tk.LEFT, padx=(0, 8))
         ttk.Label(bottom, textvariable=status_var).pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+        # ═══════════════════════════════════════════════════════════════
+        # 🆕 Tab 2: 🔥新闻热点 (多API + 关键词 + 板块 + AI影响分析)
+        # ═══════════════════════════════════════════════════════════════
+        tab2 = ttk.Frame(nb, padding=4)
+        nb.add(tab2, text="🔥 新闻热点 + AI分析")
+
+        # 顶部工具栏
+        t2_top = ttk.Frame(tab2)
+        t2_top.pack(fill=tk.X)
+        t2_status = tk.StringVar(value="点击「📰抓全部」获取多源新闻 (东方财富+百度+热门板块)")
+        t2_keyword_var = tk.StringVar(value="芯片,半导体,科创,AI,算力,券商,新能源,医药,消费,军工")
+        ttk.Label(t2_top, text="关键词过滤(逗号分隔):").pack(side=tk.LEFT, padx=(0,4))
+        ttk.Entry(t2_top, textvariable=t2_keyword_var, width=40).pack(side=tk.LEFT, padx=(0,8))
+
+        # Notebook 内部 4个子Tab
+        t2_nb = ttk.Notebook(tab2)
+        t2_nb.pack(fill=tk.BOTH, expand=True, pady=(4,4))
+
+        # 子Tab A: 全球财经要闻 (东方财富)
+        sub_a = ttk.Frame(t2_nb)
+        t2_nb.add(sub_a, text="🌐 全球财经要闻")
+        a_cols = ("time", "title", "impact", "kw")
+        a_tv = ttk.Treeview(sub_a, columns=a_cols, show="headings", height=14)
+        a_tv.heading("time", text="时间"); a_tv.heading("title", text="标题"); a_tv.heading("impact", text="盘面影响"); a_tv.heading("kw", text="命中关键词")
+        a_tv.column("time", width=80, anchor="center"); a_tv.column("title", width=500, anchor="w")
+        a_tv.column("impact", width=120, anchor="center"); a_tv.column("kw", width=160, anchor="center")
+        a_tv.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        a_tv.tag_configure("bull", background="#E8F5E9"); a_tv.tag_configure("bear", background="#FFEBEE")
+        a_tv.tag_configure("miracle", background="#FFF3E0")
+
+        # 子Tab B: 热门板块涨幅榜
+        sub_b = ttk.Frame(t2_nb)
+        t2_nb.add(sub_b, text="🔥 热门板块涨幅榜")
+        b_cols = ("rank", "name", "pct", "leader", "impact")
+        b_tv = ttk.Treeview(sub_b, columns=b_cols, show="headings", height=14)
+        b_tv.heading("rank", text="#"); b_tv.heading("name", text="板块名称"); b_tv.heading("pct", text="涨跌幅")
+        b_tv.heading("leader", text="领涨股票"); b_tv.heading("impact", text="盘面影响")
+        for _c, _w, _a in [("rank",40,"center"),("name",180,"w"),("pct",80,"center"),("leader",120,"w"),("impact",150,"center")]:
+            b_tv.column(_c, width=_w, anchor=_a)
+        b_tv.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        b_tv.tag_configure("bull", background="#E8F5E9"); b_tv.tag_configure("bear", background="#FFEBEE")
+
+        # 子Tab C: 百度财经新闻
+        sub_c = ttk.Frame(t2_nb)
+        t2_nb.add(sub_c, text="📰 百度财经新闻")
+        c_cols = ("date", "time", "area", "event", "kw")
+        c_tv = ttk.Treeview(sub_c, columns=c_cols, show="headings", height=14)
+        c_tv.heading("date", text="日期"); c_tv.heading("time", text="时间"); c_tv.heading("area", text="地区")
+        c_tv.heading("event", text="事件"); c_tv.heading("kw", text="关键词")
+        for _c, _w in [("date",80),("time",70),("area",80),("event",500),("kw",160)]:
+            c_tv.column(_c, width=_w, anchor="w")
+        c_tv.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        # 子Tab D: AI综合分析 (盘面影响 + 操作建议)
+        sub_d = ttk.Frame(t2_nb)
+        t2_nb.add(sub_d, text="🦅 AI盘面影响分析")
+        from tkinter import scrolledtext as _st3
+        d_txt = _st3.ScrolledText(sub_d, font=("Menlo", 10), wrap="word", bg="#FFF8E1")
+        d_txt.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+        d_txt.insert("end", "⏳ 点击「📰抓全部」后这里会生成 AI 综合分析...\n")
+        d_txt.config(state="disabled")
+
+        # 关键字词典 (盘面前后影响 + 所属板块)
+        bull_kw = ["暴涨","涨停","大涨","突破","新高","反弹","利好","增持","回购","买入","牛市","放量","拉升","奇迹","爆发","强势","领涨","超跌反弹","牛股","飙升","冲高","封板","加仓","增长","盈利","利润","超预期","利好消息","政策支持","监管松绑"]
+        bear_kw = ["暴跌","跌停","大跌","破位","新低","利空","减持","卖出","熊市","缩量","跳水","崩盘","弱势","领跌","风险","退市","清仓","下跌","回调","杀跌","处罚","立案","亏损","商誉减值","诉讼","爆雷","监管问询","减持计划"]
+        miracle_kw = ["暴涨","大涨","拉升","奇迹","爆发","强势领涨","涨停","封板","飙升","放量突破","集体爆发","全面涨停","暴力拉升"]
+
+        # 板块关键词映射 (新闻 → 受益板块)
+        sector_map = {
+            "芯片": ["科创50","半导体","芯片ETF","588170"], "半导体": ["半导体","科创芯片ETF"],
+            "AI": ["算力","人工智能","AI概念股","东数西算"], "算力": ["算力","服务器","光模块"],
+            "券商": ["券商ETF","证券板块","行情风向标"], "新能源": ["新能源ETF","锂电池","光伏","风电"],
+            "医药": ["医药ETF","生物医药","CXO"], "消费": ["消费ETF","白酒","食品饮料"],
+            "军工": ["军工ETF","国防军工","航天航空"], "科创": ["科创板","科创50","科创综指"],
+            "5G": ["通信设备","5GETF"], "石油": ["石油ETF","三桶油"],
+            "房地产": ["地产ETF","房地产"], "银行": ["银行ETF","金融板块"],
+            "煤炭": ["煤炭ETF"], "有色": ["有色金属ETF","贵金属"],
+            "家电": ["家电ETF"], "汽车": ["新能源车ETF","汽车零部件"],
+            "政策": ["政策受益","全市场"], "降息": ["成长股","科技股","贵金属"],
+            "加息": ["周期股","银行","美元"], "降准": ["全市场","流动性受益"],
+        }
+
+        def _classify_impact(txt):
+            """从新闻文本推断盘面影响 + 所属板块"""
+            b = sum(1 for k in bull_kw if k in txt)
+            r = sum(1 for k in bear_kw if k in txt)
+            m = sum(1 for k in miracle_kw if k in txt)
+            secs = set()
+            for sk, sv in sector_map.items():
+                if sk in txt:
+                    secs.update(sv)
+            impact = "🦅强利好" if m >= 2 else ("📈利好" if b > r else "📉利空" if r > b else "⚪中性")
+            kw_hit = []
+            for k in miracle_kw + bull_kw + bear_kw:
+                if k in txt and k not in kw_hit: kw_hit.append(k)
+            return impact, "|".join(list(secs)) if secs else "—", "|".join(kw_hit[:6]) if kw_hit else ""
+
+        def _grab_all():
+            """多线程抓取全部新闻源"""
+            def work():
+                win.after(0, lambda: t2_status.set("⏳ 抓取中... (东方财富→百度→热门板块)"))
+                import akshare as ak
+                import time as _t
+                kw_filter = [k.strip() for k in t2_keyword_var.get().replace("，",",").split(",") if k.strip()]
+
+                a_rows = []; b_rows = []; c_rows = []
+                # 1) 东方财富全球要闻
+                try:
+                    gnews = ak.stock_info_global_em()
+                    if gnews is not None and len(gnews) > 0:
+                        t_col = None; u_col = None
+                        for col in gnews.columns:
+                            if "标题" in str(col): t_col = col
+                            if "链接" in str(col) or "url" in str(col).lower(): u_col = col
+                        if t_col is None and len(gnews.columns): t_col = gnews.columns[0]
+                        for _, r in gnews.head(60).iterrows():
+                            title = str(r[t_col]) if t_col else str(r.iloc[0])
+                            imp, sec, kw = _classify_impact(title)
+                            # 关键词过滤 (至少命中一个才显示, 除非关键词为空)
+                            if kw_filter and not any(k in title for k in kw_filter): continue
+                            time_s = str(r.get("发布时间",""))[-8:] if "发布时间" in gnews.columns else ""
+                            a_rows.append((time_s, title[:90], imp, kw))
+                except Exception as e:
+                    a_rows = [("","⚠️ 东方财富接口失败: "+str(e)[:40],"","")]
+                _t.sleep(1)
+
+                # 2) 热门板块
+                try:
+                    plates = ak.stock_board_concept_name_em()
+                    if plates is not None and len(plates) > 0:
+                        plates = plates.sort_values("涨跌幅", ascending=False)
+                        for rank, (_, r) in enumerate(plates.head(20).iterrows(), 1):
+                            pn = str(r.get("板块名称","?"))
+                            pp = float(r.get("涨跌幅",0))
+                            pl = str(r.get("领涨股票","?"))
+                            imp, sec, kw = _classify_impact(pn)
+                            b_rows.append((rank, pn, f"{pp:+.2f}%", pl, sec))
+                except Exception as e:
+                    b_rows = [(0,"⚠️热门板块失败: "+str(e)[:40],"","","")]
+                _t.sleep(1)
+
+                # 3) 百度财经新闻
+                try:
+                    bnews = ak.news_economic_baidu()
+                    if bnews is not None and len(bnews) > 0:
+                        for _, r in bnews.head(40).iterrows():
+                            ev = str(r.get("事件",""))
+                            if kw_filter and not any(k in ev for k in kw_filter): continue
+                            imp, sec, kw = _classify_impact(ev)
+                            c_rows.append((str(r.get("日期",""))[-5:], str(r.get("时间",""))[:5],
+                                          str(r.get("地区","")), ev[:90], kw))
+                except Exception as e:
+                    c_rows = [("","","","⚠️ 百度失败: "+str(e)[:40],"")]
+
+                def ui_done():
+                    # 渲染 子Tab A
+                    for i in a_tv.get_children(): a_tv.delete(i)
+                    for row in a_rows:
+                        imp = row[2]
+                        tag = "miracle" if "🦅" in imp else ("bull" if "📈" in imp else ("bear" if "📉" in imp else ""))
+                        a_tv.insert("", tk.END, values=row, tags=(tag,) if tag else ())
+
+                    # 渲染 子Tab B
+                    for i in b_tv.get_children(): b_tv.delete(i)
+                    for row in b_rows:
+                        try:
+                            pct = float(row[2].replace("%","").replace("+",""))
+                            tag = "bull" if pct > 0 else "bear" if pct < 0 else ""
+                        except: tag = ""
+                        b_tv.insert("", tk.END, values=row, tags=(tag,) if tag else ())
+
+                    # 渲染 子Tab C
+                    for i in c_tv.get_children(): c_tv.delete(i)
+                    for row in c_rows: c_tv.insert("", tk.END, values=row)
+
+                    # 渲染 AI综合分析 (子Tab D)
+                    bull_cnt = sum(1 for r in a_rows if "📈" in r[2] or "🦅" in r[2])
+                    bear_cnt = sum(1 for r in a_rows if "📉" in r[2])
+                    miracle_cnt = sum(1 for r in a_rows if "🦅" in r[2])
+                    # 热门板块涨跌幅统计
+                    hot_plates = [r for r in b_rows if isinstance(r[2], str) and "%" in r[2]]
+                    avg_pct = 0
+                    if hot_plates:
+                        avg_pct = sum(float(r[2].replace("%","").replace("+","")) for r in hot_plates[:10]) / min(10, len(hot_plates))
+
+                    d_txt.config(state="normal")
+                    d_txt.delete("1.0", "end")
+                    lines = []
+                    lines.append("=" * 60)
+                    lines.append("🦅 AI 盘面影响综合分析")
+                    lines.append("=" * 60)
+                    lines.append("")
+                    lines.append(f"📊 全球要闻统计: 共 {len(a_rows)} 条")
+                    lines.append(f"   📈 利好/偏多 = {bull_cnt} 条")
+                    lines.append(f"   📉 利空/偏空 = {bear_cnt} 条")
+                    lines.append(f"   🦅 奇迹日关键词命中 = {miracle_cnt} 条 (暴涨/拉升/涨停/爆发...)")
+                    lines.append(f"")
+                    if hot_plates:
+                        lines.append(f"🔥 热门板块: {len(hot_plates)} 个")
+                        lines.append(f"   Top10平均涨跌幅 = {avg_pct:+.2f}%")
+                        top3 = hot_plates[:3]
+                        for tp in top3:
+                            lines.append(f"   # {tp[1]} {tp[2]} (领涨: {tp[3]})")
+                        lines.append(f"   领涨板块 → 关注: {', '.join(tp[1] for tp in top3)}")
+                    lines.append(f"")
+                    # 操作建议
+                    lines.append("💡 AI 操作建议 (仅供参考):")
+                    lines.append("-" * 40)
+                    sent_score = bull_cnt / max(bull_cnt + bear_cnt, 1) * 100
+                    if miracle_cnt >= 2:
+                        lines.append("  🦅 奇迹日信号出现! 多个暴涨/涨停类关键词同时命中")
+                        lines.append("     → 科创系/芯片ETF 早盘承接强时, 不要执行祖训'高开就走'!")
+                        lines.append("     → 参考指数形态→🦅奇迹日预警 Tab 的盘后回测曲线")
+                    if avg_pct > 2:
+                        lines.append(f"  📈 热门板块 Top10 平均涨幅 {avg_pct:+.1f}%, 市场情绪偏多")
+                    elif avg_pct < -1:
+                        lines.append(f"  📉 热门板块普跌, 控制仓位等待企稳")
+                    if sent_score >= 70:
+                        lines.append(f"  🟢 舆情多偏 (多/空比 {bull_cnt}:{bear_cnt}), 可适度进攻")
+                    elif sent_score <= 30:
+                        lines.append(f"  🔴 舆情空偏 (多/空比 {bull_cnt}:{bear_cnt}), 防守为主")
+                    else:
+                        lines.append(f"  🟡 舆情中性, 精选结构性机会")
+                    lines.append("")
+                    lines.append("⚠️ 以上分析基于关键词匹配 + 板块映射, 仅供参考, 不构成投资建议!")
+                    d_txt.insert("end", "\n".join(lines))
+                    d_txt.config(state="disabled")
+                    t2_status.set(f"✅ 抓取完成: 要闻{len(a_rows)}条 板块{len(b_rows)}个 百度{len(c_rows)}条")
+                win.after(0, ui_done)
+            threading.Thread(target=work, daemon=True).start()
+
+        ttk.Button(t2_top, text="📰 抓全部新闻", command=_grab_all).pack(side=tk.LEFT, padx=(0,4))
+        ttk.Button(t2_top, text="🔄 刷新(10s缓存)", command=_grab_all).pack(side=tk.LEFT, padx=(0,8))
+        ttk.Label(t2_top, textvariable=t2_status, foreground="#C62828").pack(side=tk.LEFT, fill=tk.X, expand=True)
 
     def _normalize_news_item_url(self, url):
         """将单元格中的链接规范为可打开的 http(s),否则返回 None。"""
