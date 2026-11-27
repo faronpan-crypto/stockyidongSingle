@@ -9654,18 +9654,19 @@ class DapanMixin:
                 import traceback; traceback.print_exc()
                 print(f"[气候Tab] 创建失败: {_e_cli}", flush=True)
 
-            # 🚀 串行自动启动 (所有 6 个 Tab 变量此时都已存在!)
-            # 顺序: ETF60 → 自持股60 → 自持股15 → ETF15 → 日线共振 → 周K共振
+            # 🚀 串行自动启动 —— 🆕 临时禁用 (macOS Tk C 层并发冲突段错误!)
+            # TODO: 改成懒加载, 用户点 Tab 才触发
             try:
-                self.root.after(200,    lambda a=_cli_60,  i=_inner60,  s=_st60,  t=_ts60,  p=_pb60:  _run_climate(a, i, s, t, p, tab_key="etf_60"))
-                self.root.after(3000,   lambda i=_inner_stk, s=_st_stk, t=_ts_stk, p=_pb_stk: _run_stock_climate(i, s, t, p))
-                self.root.after(8000,   lambda i=_inner_stk15, s=_st_stk15, t=_ts_stk15, p=_pb_stk15,
-                                           a=_cli_15: _run_stock_climate_period(i, s, t, p, a, "15min"))
-                self.root.after(15000,  lambda a=_cli_15,  i=_inner15,  s=_st15,  t=_ts15,  p=_pb15:  _run_climate(a, i, s, t, p, tab_key="etf_15"))
-                self.root.after(28000,  lambda i=_inner_daily, s=_status_daily, t=_ts_daily, p=_pb_daily,
-                                           a=_cli_daily: _run_stock_climate_period(i, s, t, p, a, "daily"))
-                self.root.after(40000,  lambda i=_inner_week, s=_status_week, t=_ts_week, p=_pb_week:
-                                           self._run_week_resonance(i, s, t, p))
+                print("[气候Tab] 🔒 临时禁用自动并发 (macOS C层 crash 修复)", flush=True)
+                # self.root.after(200,    lambda a=_cli_60,  i=_inner60,  s=_st60,  t=_ts60,  p=_pb60:  _run_climate(a, i, s, t, p, tab_key="etf_60"))
+                # self.root.after(3000,   lambda i=_inner_stk, s=_st_stk, t=_ts_stk, p=_pb_stk: _run_stock_climate(i, s, t, p))
+                # self.root.after(8000,   lambda i=_inner_stk15, s=_st_stk15, t=_ts_stk15, p=_pb_stk15,
+                #                            a=_cli_15: _run_stock_climate_period(i, s, t, p, a, "15min"))
+                # self.root.after(15000,  lambda a=_cli_15,  i=_inner15,  s=_st15,  t=_ts15,  p=_pb15:  _run_climate(a, i, s, t, p, tab_key="etf_15"))
+                # self.root.after(28000,  lambda i=_inner_daily, s=_status_daily, t=_ts_daily, p=_pb_daily,
+                #                            a=_cli_daily: _run_stock_climate_period(i, s, t, p, a, "daily"))
+                # self.root.after(40000,  lambda i=_inner_week, s=_status_week, t=_ts_week, p=_pb_week:
+                #                            self._run_week_resonance(i, s, t, p))
                 print("[气候Tab] ✅ 串行调度已注册(含日线+周K)", flush=True)
             except Exception as _e_sched:
                 import traceback; traceback.print_exc()

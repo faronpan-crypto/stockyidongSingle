@@ -3,6 +3,16 @@ from typing import Optional, Union
 
 import os
 import sys
+import faulthandler
+faulthandler.enable()  # 🆕 捕获 C 层 crash, fatal log 到 stderr
+import signal
+def _crash_handler(signum, frame):
+    import traceback; traceback.print_stack(frame)
+    faulthandler.dump_traceback_all_threads()
+    sys.exit(1)
+signal.signal(signal.SIGSEGV, _crash_handler)
+signal.signal(signal.SIGABRT, _crash_handler)
+signal.signal(signal.SIGFPE, _crash_handler)
 
 # --- PATH 修复: Trae 启动 macOS 子进程时 PATH 缺 /opt/homebrew/bin,导致 shutil.which("node") 找不到 ---
 _homebrew_paths = ["/opt/homebrew/bin", "/usr/local/bin"]
@@ -5428,6 +5438,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🏅贵金属", self._show_precious_metals_dialog, False, "quick"),
             ("🗓️暴涨暴跌", self._open_crash_rally_calendar, False, "quick"),
             ("🔔588170提醒", self._open_588170_alert_config, False, "quick"),
+            ("📜A股祖训", self._show_zuxun_dialog, False, "quick"),
             # ---- 💰 资金/持仓 (quick) ----
             ("📈资金方向", self._show_capital_direction_dialog, False, "quick"),
             ("💰是否加仓", self._show_add_position_dialog, False, "quick"),
@@ -5439,7 +5450,8 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🦊家教辅导", self._show_tutor_helper, False, "quick"),
             ("📊舆情助手", self._show_public_opinion_dialog, False, "quick"),
             # ---- 📰 资讯分析 (quick) ----
-            ("近期资讯分析", self.show_news_data_dialog, False, "quick"),
+            ("近期资讯分析",
+            self.show_news_data_dialog, False, "quick"),
             ("资讯AI分析", self.show_monthly_comprehensive_analysis, False, "quick"),
             # ---- 🔧 Skill工具 (quick) ----
             ("Skill", self.show_iwencai_skillhub_dialog, False, "quick"),
@@ -5466,6 +5478,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("📸照片风格化", self._show_photo_style_dialog, False, "tools"),
             ("💰比价", self._show_price_compare_dialog, False, "tools"),
             ("📊板块个股分析", self._show_stock_compare_dialog, False, "tools"),
+            ("💼财险指南", self._show_insurance_dialog, False, "tools"),
             # ---- 💼 持仓/预测 (tools) ----
             ("自持股监测", self._show_self_holding_monitor_popup, False, "tools"),
             ("🧬生命周期", self._show_lifecycle_popup, False, "tools"),
@@ -6722,31 +6735,9 @@ def main():
             except Exception as e:
                 print(f"自动打开数据表窗口失败: {e}")
         print(f"🚀 about to enter mainloop at {__import__('time').time()}", flush=True)
-        # 自动恢复价格提醒监控 (如果有启用的提醒)
-        try:
-            def _auto_start_price_alert():
-                alerts = app._load_price_alerts() if hasattr(app, '_load_price_alerts') else []
-                _enabled = sum(1 for a in alerts if a.get("enabled", True))
-                if _enabled > 0:
-                    print(f"[💰提醒] 自动恢复监控: {_enabled} 只提醒待监控", flush=True)
-                    app._start_price_alert_monitor()
-            root.after(3000, _auto_start_price_alert)
-        except Exception as _pe:
-            print(f"[💰提醒] 自动恢复失败 (忽略): {_pe}", flush=True)
-        # 🎯 科创芯片ETF 588170 连续红色实体圆圈 — 收盘前15分钟提醒 (默认开启)
-        try:
-            if hasattr(app, '_start_588170_alert_on_boot'):
-                root.after(3000, app._start_588170_alert_on_boot)
-        except Exception as _ae:
-            print(f"[588170提醒] 启动失败 (忽略): {_ae}", flush=True)
-        # 主窗口显示后, 不再自动后台加载大盘最新数据 — 用户明确反馈"启动不需要自动联网"
-        # 需要时点大盘分析 Tab 右上角 🔄 按钮手动触发 (与程序启动零联网纪律一致)
-        # try:
-        #     root.after(2000, lambda: (
-        #         print("[大盘] 🔔 启动后自动触发后台加载...", flush=True),
-        #         app._bg_load_dapan() if hasattr(app, "_bg_load_dapan") else None
-        #     ))
-        # except Exception: pass
+        # 🆕 临时禁用启动后自动并发任务 (与 macOS Tk C 层冲突导致段错误)
+        # TODO: 后续改成懒加载 — 用户点对应 Tab 才触发
+        print("🔒 已临时禁用 mainloop 后的自动并发任务 (价格提醒/588170提醒/气候Tab并发)", flush=True)
         root.mainloop()
     except Exception as e:
         import traceback

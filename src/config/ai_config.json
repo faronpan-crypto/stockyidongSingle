@@ -56,14 +56,14 @@
     }
   },
   "holding_tab_names": {
-    "7": "1123",
-    "8": "1122",
-    "9": "1121",
-    "10": "1120",
-    "11": "1119",
-    "12": "1118",
-    "13": "1117",
-    "14": "1116"
+    "7": "1127",
+    "8": "1126",
+    "9": "1125",
+    "10": "1124",
+    "11": "1123",
+    "12": "1122",
+    "13": "1121",
+    "14": "1120"
   },
   "holding_stocks_4": [
     {
@@ -1832,38 +1832,38 @@
       "stock_code": "600815"
     }
   ],
-  "sector_index_last_update": "2026-11-19",
+  "sector_index_last_update": "2026-11-26",
   "sector_index_list": [
-    "昨日连板_含一字",
     "昨日连板",
-    "第四代半导体",
-    "昨日涨停_含一字",
-    "大基金持股",
-    "光刻胶",
-    "IGBT概念",
-    "先进封装",
-    "科创板做市商",
-    "中芯概念",
-    "茅指数",
-    "昨日涨停",
-    "消费风格",
-    "高带宽内存",
-    "超级品牌",
-    "光刻机",
-    "券商概念",
-    "宁组合",
-    "昨日首板",
-    "存储芯片",
-    "科创板做市股",
-    "净水概念",
-    "氮化镓",
-    "央视50_",
-    "金融地产风格",
-    "权重股",
-    "碳化硅",
-    "上证380",
-    "EDA概念",
-    "OLED"
+    "昨日连板_含一字",
+    "6G概念",
+    "金属铅",
+    "历史新高",
+    "水产概念",
+    "空间站概念",
+    "黄金概念",
+    "金属锌",
+    "民爆概念",
+    "金属镍",
+    "F5G概念",
+    "PCB",
+    "稀缺资源",
+    "熔盐储能",
+    "资源开采概念",
+    "金属铜",
+    "纳米银",
+    "CPO概念",
+    "卫星互联网",
+    "光通信模块",
+    "被动元件概念",
+    "氦气概念",
+    "小金属概念",
+    "煤化工概念",
+    "染料",
+    "铜缆高速连接",
+    "金属钴",
+    "磷化工",
+    "毫米波概念"
   ],
   "holding_stocks_5": [
     {
@@ -2355,7 +2355,7 @@
     },
     {
       "index": 17,
-      "stock_name": "",
+      "stock_name": "炬芯科技",
       "stock_code": "688049"
     },
     {
@@ -2420,187 +2420,187 @@
     },
     {
       "index": 30,
-      "stock_name": "",
+      "stock_name": "锡业股份",
       "stock_code": "000960"
     },
     {
       "index": 31,
-      "stock_name": "",
+      "stock_name": "苏大维格",
       "stock_code": "300331"
     },
     {
       "index": 32,
-      "stock_name": "",
+      "stock_name": "长鑫科技",
       "stock_code": "688825"
     },
     {
       "index": 33,
-      "stock_name": "",
+      "stock_name": "商络电子",
       "stock_code": "300975"
     },
     {
       "index": 34,
-      "stock_name": "",
+      "stock_name": "立昂微",
       "stock_code": "605358"
     },
     {
       "index": 35,
-      "stock_name": "",
+      "stock_name": "海伦哲",
       "stock_code": "300201"
     },
     {
       "index": 36,
-      "stock_name": "",
+      "stock_name": "迈为股份",
       "stock_code": "300751"
     },
     {
       "index": 37,
-      "stock_name": "",
+      "stock_name": "东山精密",
       "stock_code": "002384"
     },
     {
       "index": 38,
-      "stock_name": "",
+      "stock_name": "京东方Ａ",
       "stock_code": "000725"
     },
     {
       "index": 39,
-      "stock_name": "",
+      "stock_name": "光迅科技",
       "stock_code": "002281"
     },
     {
       "index": 40,
-      "stock_name": "",
+      "stock_name": "天孚通信",
       "stock_code": "300394"
     },
     {
       "index": 41,
-      "stock_name": "",
+      "stock_name": "中际旭创",
       "stock_code": "300308"
     },
     {
       "index": 42,
-      "stock_name": "",
+      "stock_name": "澜起科技",
       "stock_code": "688008"
     },
     {
       "index": 43,
-      "stock_name": "",
+      "stock_name": "众合科技",
       "stock_code": "000925"
     },
     {
       "index": 44,
-      "stock_name": "",
+      "stock_name": "ST合力泰",
       "stock_code": "002217"
     },
     {
       "index": 45,
-      "stock_name": "",
+      "stock_name": "佰维存储",
       "stock_code": "688525"
     },
     {
       "index": 46,
-      "stock_name": "",
+      "stock_name": "福晶科技",
       "stock_code": "002222"
     },
     {
       "index": 47,
-      "stock_name": "",
+      "stock_name": "新莱应材",
       "stock_code": "300260"
     },
     {
       "index": 48,
-      "stock_name": "",
+      "stock_name": "中芯国际",
       "stock_code": "688981"
     },
     {
       "index": 49,
-      "stock_name": "",
+      "stock_name": "彤程新材",
       "stock_code": "603650"
     },
     {
       "index": 50,
-      "stock_name": "",
+      "stock_name": "德明利",
       "stock_code": "001309"
     },
     {
       "index": 51,
-      "stock_name": "",
+      "stock_name": "江波龙",
       "stock_code": "301308"
     },
     {
       "index": 52,
-      "stock_name": "",
+      "stock_name": "芯源微",
       "stock_code": "688037"
     },
     {
       "index": 53,
-      "stock_name": "",
+      "stock_name": "海博思创",
       "stock_code": "688411"
     },
     {
       "index": 54,
-      "stock_name": "",
+      "stock_name": "华工科技",
       "stock_code": "000988"
     },
     {
       "index": 55,
-      "stock_name": "",
+      "stock_name": "胜通能源",
       "stock_code": "001331"
     },
     {
       "index": 56,
-      "stock_name": "",
+      "stock_name": "甬矽电子",
       "stock_code": "688362"
     },
     {
       "index": 57,
-      "stock_name": "",
+      "stock_name": "瑜欣电子",
       "stock_code": "301107"
     },
     {
       "index": 58,
-      "stock_name": "",
+      "stock_name": "思特威",
       "stock_code": "688213"
     },
     {
       "index": 59,
-      "stock_name": "",
+      "stock_name": "北方华创",
       "stock_code": "002371"
     },
     {
       "index": 60,
-      "stock_name": "",
+      "stock_name": "兆易创新",
       "stock_code": "603986"
     },
     {
       "index": 61,
-      "stock_name": "",
+      "stock_name": "沪硅产业",
       "stock_code": "688126"
     },
     {
       "index": 62,
-      "stock_name": "",
+      "stock_name": "拓荆科技",
       "stock_code": "688072"
     },
     {
       "index": 63,
-      "stock_name": "",
+      "stock_name": "光弘科技",
       "stock_code": "300735"
     },
     {
       "index": 64,
-      "stock_name": "",
+      "stock_name": "深南电路",
       "stock_code": "002916"
     },
     {
       "index": 65,
-      "stock_name": "",
+      "stock_name": "苏州科达",
       "stock_code": "603660"
     },
     {
       "index": 66,
-      "stock_name": "",
+      "stock_name": "华海清科",
       "stock_code": "688120"
     },
     {

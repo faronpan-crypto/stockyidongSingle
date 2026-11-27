@@ -11077,6 +11077,327 @@ except Exception as e:
         # 立即拉一次（首次打开弹窗有数据）
         _run_analysis()
 
+    def _show_insurance_dialog(self):
+        """💼 财险全景 + 渠道对比 + 购买避坑指南（按截图重建）"""
+        import tkinter as tk
+        from tkinter import ttk, messagebox
+        win = self._safe_toplevel(self.root)
+        win.title("💼 财险全景 · 渠道对比 · 购买指南")
+        win.geometry("1380x900")
+        win.transient(self.root)
+        # ===== 顶部 Tab 导航 =====
+        tab_style = ttk.Style()
+        tab_style.configure("Nav.TButton", font=("", 11), padding=(12, 4))
+        nav_bar = tk.Frame(win, bg="#2C3E50", height=44)
+        nav_bar.pack(fill=tk.X)
+        nav_bar.pack_propagate(False)
+        NAV_TABS = [("📋 财产险介绍", 0), ("📰 最新趋势", 1), ("🛒 如何购买", 2),
+                    ("🏢 主流公司", 3), ("🧮 保费计算器", 4), ("⭐ 产品推荐", 5)]
+        current_tab = [0]  # 用列表包装闭包可写
+        content_frame = tk.Frame(win)
+        content_frame.pack(fill=tk.BOTH, expand=True)
+        def _switch_tab(idx):
+            current_tab[0] = idx
+            for c in content_frame.winfo_children(): c.destroy()
+            _render_tab(idx)
+            # 更新按钮颜色
+            for t, i in _nav_btns:
+                t.configure(bg="#1ABC9C" if i == idx else "#2C3E50",
+                            fg="white" if i == idx else "#BDC3C7",
+                            font=("", 11, "bold") if i == idx else ("", 11))
+        _nav_btns = []
+        for lbl, idx in NAV_TABS:
+            btn = tk.Button(nav_bar, text=lbl, font=("", 11), fg="#BDC3C7", bg="#2C3E50",
+                            activebackground="#1ABC9C", activeforeground="white",
+                            relief=tk.FLAT, cursor="hand2", padx=10, pady=8,
+                            command=lambda i=idx: _switch_tab(i))
+            btn.pack(side=tk.LEFT, padx=2)
+            _nav_btns.append((btn, idx))
+        # ===== Tab 0: 财产险介绍 =====
+        def _render_intro():
+            pad = tk.Frame(content_frame, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            tk.Label(pad, text="📋 财产险介绍", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            intro_text = (
+                "财产险（Property Insurance）是以财产及其有关利益为保险标的的保险，\n"
+                "主要保障因自然灾害、意外事故等造成的财产损失。\n\n"
+                "【主要险种】\n"
+                " · 车险（交强险 + 商业险）—— 最大品类，占财险保费 ~60%\n"
+                " · 非车险（企业财产险、责任险、农险、健康险意外险等）—— 增长最快\n\n"
+                "【核心指标】\n"
+                " · 综合成本率（COR）= 赔付率 + 费用率 — <100% 才盈利\n"
+                " · 偿付能力充足率 — 监管红线 150%\n"
+                " · 新业务价值（NBV）— 衡量长期盈利能力\n\n"
+                "【2025 行业格局】\n"
+                " · 人保、平安、太保、国寿 四巨头占据 ~55% 市场份额\n"
+                " · 互联网财险（众安、泰康在线）增速远超传统险企\n"
+                " · 新能源车险成为新增长点（比亚迪财险等新玩家入场）"
+            )
+            tk.Label(pad, text=intro_text, font=("", 11), fg="#333",
+                     justify=tk.LEFT, anchor=tk.NW).pack(fill=tk.BOTH, expand=True)
+        # ===== Tab 1: 最新趋势 =====
+        def _render_trends():
+            pad = tk.Frame(content_frame, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            tk.Label(pad, text="📰 2025 财险行业最新趋势", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            trends = [
+                ("🚗 新能源车险爆发", "2025 年新能源车保有量突破 3000 万辆，比亚迪财险等新玩家入场，\n"
+                                        "人保/平安/太保纷纷成立新能源专属保险事业部。"),
+                ("🤖 AI + 物联网降本", "UBI（基于使用的保险）渗透率提升，智能理赔、无人机查勘、\n"
+                                        "AI 反欺诈大幅降低费用率。平安 COR 已降至 97% 以下。"),
+                ("💻 互联网化加速", "传统险企线上渠道占比从 2020 年 15% → 2025 年 40%，\n"
+                                        "数字原住民成为主力军。"),
+                ("🏥 财险 + 健康融合", "意外险、惠民保、齿科/眼科等「小健康」产品成为新增长点，\n"
+                                        "健康管理服务（体检、运动、心理）嵌入保险。"),
+                ("🌾 农险扩围", "三大粮食作物完全成本保险和种植收入保险实现主产省全覆盖，\n"
+                                        "农险成为政策支持下的稳健赛道。"),
+            ]
+            for icon_title, desc in trends:
+                row = tk.Frame(pad, bg="#F8F9FA", pady=8, padx=12)
+                row.pack(fill=tk.X, pady=4)
+                tk.Label(row, text=icon_title, font=("", 12, "bold"), fg="#2C3E50",
+                         bg="#F8F9FA").pack(anchor=tk.W)
+                tk.Label(row, text=desc, font=("", 10), fg="#555", bg="#F8F9FA",
+                         justify=tk.LEFT).pack(anchor=tk.W, pady=(2, 0))
+        # ===== Tab 2: 如何购买（渠道对比 + 避坑） =====
+        def _render_howto():
+            canvas = tk.Canvas(content_frame, highlightthickness=0)
+            vsb = ttk.Scrollbar(content_frame, orient="vertical", command=canvas.yview)
+            canvas.configure(yscrollcommand=vsb.set)
+            canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            vsb.pack(side=tk.RIGHT, fill=tk.Y)
+            inner = tk.Frame(canvas)
+            canvas.create_window((0, 0), window=inner, anchor="nw")
+            inner.bind("<Configure>", lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+            pad = tk.Frame(inner, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            # ---- 渠道对比表 ----
+            tk.Label(pad, text="🛒 购买渠道对比", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            channels = [
+                ("🌐 互联网平台", "比价方便、操作快捷、7×24小时、保费较低",
+                 "理赔服务线下、复杂产品无人指导", "年轻人/低预算/熟悉保险者", "★★★★★"),
+                ("👤 保险代理人", "一对一服务、产品讲解、理赔协助",
+                 "佣金加成、可能推销不必要产品", "新手/家庭高净值", "★★★★"),
+                ("🏦 银行代销", "网点多、信任度高、银保专属产品",
+                 "产品偏少、销售人员专业度参差", "中老年储蓄需求", "★★★"),
+                ("📊 保险经纪公司", "多家公司产品对比、专业建议、集体议价",
+                 "规模普遍、小公司可能没覆盖", "企业/高端个人", "★★★★"),
+                ("👥 团购/单位统一买", "价格最低、无中间商、官方服务",
+                 "产品固定、不能自选、离职失效", "上班族/企业", "★★★★"),
+            ]
+            cols = ("channel", "adv", "disadv", "target", "stars")
+            col_labels = {"channel": "渠道", "adv": "优势", "disadv": "劣势",
+                          "target": "适合谁", "stars": "推荐指数"}
+            col_widths = {"channel": 130, "adv": 320, "disadv": 280, "target": 140, "stars": 90}
+            tree_frame = ttk.Frame(pad)
+            tree_frame.pack(fill=tk.X)
+            tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=6)
+            _s = ttk.Style()
+            _s.configure("Treeview.Heading", font=("", 11, "bold"), rowheight=28, background="#2C3E50", foreground="white")
+            _s.configure("Treeview", rowheight=46, font=("", 10))
+            for c in cols:
+                tree.heading(c, text=col_labels[c])
+                tree.column(c, width=col_widths[c], anchor="w" if c in ("adv", "disadv") else "center", wrap=True)
+            for ch in channels:
+                tree.insert("", tk.END, values=ch)
+            tree.pack(fill=tk.X)
+            # ---- 避坑指南 ----
+            tk.Label(pad, text="", height=2).pack()
+            tk.Label(pad, text="⚠️ 购买避坑指南（建议清单）", font=("", 14, "bold"), fg="#C0392B").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            pitfall_frame = tk.Frame(pad)
+            pitfall_frame.pack(fill=tk.X)
+            # 左侧避坑清单
+            left_pit = ttk.LabelFrame(pitfall_frame, text="❌ 避坑清单（别这样做）", padding=8)
+            left_pit.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(0, 6))
+            pitfalls = [
+                "❌ 不要先买理财型保险（收益低、流动性差）",
+                "❌ 不要盲目购买返还型产品",
+                "❌ 不要过度依赖代理人（可能有佣金导向）",
+                "❌ 不要忽视免责条款（理赔才发现不赔）",
+                "❌ 不要忽视免赔额（觉得保额很高实际没用）",
+                "❌ 不要贪便宜买不知名小公司",
+            ]
+            for p in pitfalls:
+                tk.Label(left_pit, text=p, font=("", 10), fg="#555", anchor="w").pack(fill=tk.X, pady=2)
+            # 右侧建议清单
+            right_sug = ttk.LabelFrame(pitfall_frame, text="✅ 建议清单（应该这样买）", padding=8)
+            right_sug.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0))
+            suggestions = [
+                "✅ 先保障后理财（意外险 → 重疾险 → 寿险 → 理财）",
+                "✅ 保额要充足（重疾险至少 3-5 倍年收入）",
+                "✅ 优先大公司（偿付能力强、服务稳定）",
+                "✅ 读懂免赔额和免责条款",
+                "✅ 货比三家（同一保障内容对比价格）",
+                "✅ 利用犹豫期（买了不满意 15 天内可退）",
+            ]
+            for s in suggestions:
+                tk.Label(right_sug, text=s, font=("", 10), fg="#27AE60", anchor="w").pack(fill=tk.X, pady=2)
+        # ===== Tab 3: 主流公司（截图1表格）=====
+        def _render_companies():
+            pad = tk.Frame(content_frame, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            tk.Label(pad, text="🏢 2025 主流财险公司全景", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="保费 / 净利润 / 增速 / 综合成本率 / 偿付能力 / 核心优势 / 推荐星级",
+                     font=("", 10), fg="#888").pack(anchor=tk.W, pady=(0, 6))
+            companies = [
+                ("🚩", "人保财险", "5,568亿", "+3.3%", "349.6亿", "+27.1%", "+17.5%", "-98%", "180%",
+                 "央企背景+网点全覆盖+车险第一偿付能力", "★★★★★"),
+                ("🚩", "平安产险", "2,880亿", "+7.8%", "171.0亿", "+17.5%", "+17.5%", "-97%", "190%",
+                 "科技赋能+A端服务+健康险双轮驱动", "★★★★★"),
+                ("🚩", "太保产险", "2,200亿", "+1.0%", "98.6亿", "+33.7%", "+33.7%", "-99%", "175%",
+                 "稳健经营+投资能力强+ROE 14.8%", "★★★★★"),
+                ("○",  "国寿财险", "1,600亿", "+2.5%", "-45亿",  "+15%",   "减亏",   "-100%","165%",
+                 "寿险协同优势+综合金融生态", "★★★★"),
+                ("○",  "阳光财险", "520亿",   "+6.0%", "-25亿",  "+20%",   "减亏",   "-101%","155%",
+                 "互联网基因+健康险转型", "★★★"),
+                ("○",  "中华联合", "438亿",   "+3.0%", "-15亿",  "扭亏",   "↑",      "-103%","140%",
+                 "农险传统优势+区域型公司转型中", "★★★"),
+                ("○",  "大地财险", "420亿",   "+5.0%", "扭亏",   "↑",      "↑",      "-102%","135%",
+                 "车险为主+网点下沉但盈利为盖", "★★★"),
+                ("○",  "英大财险", "380亿",   "+4.5%", "-40亿",  "+30%",   "减亏",   "-98%", "160%",
+                 "国家电网背景+电力保险独家承保!", "★★★★"),
+                ("○",  "浙商保险", "160亿",   "+3.5%", "-15亿",  "+25%",   "减亏",   "-99%", "155%",
+                 "南方电网背景+电力保险独家承保!", "★★★"),
+                ("○",  "中原保险", "120亿",   "+6.9%", "-6亿",   "扭亏",   "↑",      "-100%","145%",
+                 "互联网线上科技型+承保利润 4.2%", "★★★"),
+                ("🆕", "比亚迪财险","80亿",   "+79.7%","扭亏",   "↑",      "↑",      "-100%","150%",
+                 "新能源车险专属+车主生态+增速最快", "★★★"),
+            ]
+            cols = ("flag", "name", "premium", "premium_g", "profit", "profit_g", "growth", "cor", "solvency", "advantage", "stars")
+            col_labels = {"flag": "", "name": "公司", "premium": "保费收入", "premium_g": "",
+                          "profit": "净利润", "profit_g": "", "growth": "增速",
+                          "cor": "综合成本率", "solvency": "偿付能力",
+                          "advantage": "核心优势", "stars": "推荐"}
+            col_widths = {"flag": 30, "name": 100, "premium": 90, "premium_g": 60,
+                          "profit": 90, "profit_g": 60, "growth": 60,
+                          "cor": 90, "solvency": 80, "advantage": 280, "stars": 70}
+            tree_frame = ttk.Frame(pad)
+            tree_frame.pack(fill=tk.BOTH, expand=True)
+            tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=14)
+            _s = ttk.Style()
+            _s.configure("Treeview.Heading", font=("", 10, "bold"), rowheight=24)
+            _s.configure("Treeview", rowheight=26, font=("", 9))
+            for c in cols:
+                tree.heading(c, text=col_labels[c])
+                tree.column(c, width=col_widths[c], anchor="w" if c == "advantage" else "center", stretch=True)
+            tree.tag_configure("top3", background="#E8F8F5", font=("", 9, "bold"))
+            tree.tag_configure("new", background="#FEF9E7", font=("", 9, "bold"))
+            for i, row in enumerate(companies):
+                tag = "top3" if i < 3 else ("new" if row[0] == "🆕" else "")
+                tree.insert("", tk.END, values=row, tags=(tag,) if tag else ())
+            vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+            tree.config(yscrollcommand=vsb.set)
+            tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            vsb.pack(side=tk.RIGHT, fill=tk.Y)
+            # 页脚注释
+            tk.Label(pad, text="注：保费单位亿元；增速、综合成本率、偿付能力均为百分比；\n"
+                     "top3 三大巨头（人保/平安/太保）加粗底色；比亚迪财险增速最快",
+                     font=("", 9), fg="#999", justify=tk.LEFT).pack(anchor=tk.W, pady=(6, 0))
+        # ===== Tab 4: 保费计算器（简化版）=====
+        def _render_calculator():
+            pad = tk.Frame(content_frame, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            tk.Label(pad, text="🧮 车险保费估算器（简化版）", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            form = tk.Frame(pad)
+            form.pack(fill=tk.X, pady=8)
+            fields = [("车辆购置价(万)", "15"), ("车龄(年)", "3"), ("座位数", "5"),
+                      ("是否营运", "否"), ("上一年是否出险", "否")]
+            vars_ = {}
+            for i, (lbl, default) in enumerate(fields):
+                row = tk.Frame(form)
+                row.grid(row=i, column=0, sticky=tk.W, pady=4)
+                tk.Label(row, text=lbl, font=("", 11), width=18, anchor="e").pack(side=tk.LEFT, padx=(0, 8))
+                v = tk.StringVar(value=default)
+                vars_[lbl] = v
+                if lbl in ("是否营运", "上一年是否出险"):
+                    ttk.Combobox(row, textvariable=v, values=["是", "否"], width=6, state="readonly").pack(side=tk.LEFT)
+                else:
+                    tk.Entry(row, textvariable=v, width=10).pack(side=tk.LEFT)
+            result_var = tk.StringVar(value="")
+            def _calc():
+                try:
+                    price = float(vars_["车辆购置价(万)"].get())
+                    age = int(vars_["车龄(年)"].get())
+                    seats = int(vars_["座位数"].get())
+                    is_commercial = vars_["是否营运"].get() == "是"
+                    had_claim = vars_["上一年是否出险"].get() == "是"
+                    # 估算：交强险 950/年 + 商业险 ~3-5% 车价
+                    jiaoqiang = 1200 if is_commercial else 950
+                    jiaoqiang = int(jiaoqiang * max(0.7, 1 - 0.1 * age))
+                    base_rate = 0.045 if seats <= 5 else 0.055
+                    if had_claim: base_rate *= 1.2
+                    if is_commercial: base_rate *= 1.5
+                    commercial = price * 10000 * base_rate * max(0.6, 1 - 0.05 * age)
+                    total = jiaoqiang + int(commercial)
+                    result_var.set(f"💡 估算保费 = {jiaoqiang:,}(交强险) + {int(commercial):,}(商业险) ≈ {total:,} 元/年")
+                except Exception:
+                    result_var.set("⚠️ 请输入合法数字")
+            btn_frame = tk.Frame(form)
+            btn_frame.grid(row=len(fields), column=0, sticky=tk.W, pady=12)
+            tk.Button(btn_frame, text="🔢 计算保费", font=("", 11, "bold"), bg="#1ABC9C", fg="white",
+                      padx=16, pady=4, cursor="hand2", command=_calc).pack(side=tk.LEFT)
+            tk.Label(btn_frame, textvariable=result_var, font=("", 12, "bold"), fg="#2C3E50").pack(side=tk.LEFT, padx=16)
+            tk.Label(pad, text="", height=2).pack()
+            tk.Label(pad, text="💡 说明：此为简化估算器，实际保费因地区、公司、险种组合差异较大。\n"
+                     "交强险全国统一价，商业险建议用保险公司官网精准计算器。",
+                     font=("", 9), fg="#888", justify=tk.LEFT).pack(anchor=tk.W)
+        # ===== Tab 5: 产品推荐 =====
+        def _render_recommend():
+            pad = tk.Frame(content_frame, padx=16, pady=12)
+            pad.pack(fill=tk.BOTH, expand=True)
+            tk.Label(pad, text="⭐ 2025 热门财险产品推荐", font=("", 16, "bold"), fg="#2C3E50").pack(anchor=tk.W)
+            tk.Label(pad, text="", height=1).pack()
+            recs = [
+                ("🚗 车险",     "平安"  "平安好车主·车全保",   "交强险 + 车损险 + 100万三者 + 驾乘意外险", "~4,500/年起",
+                 "一键报价、极速理赔、免费道路救援、代驾/洗车增值服务"),
+                ("🚗 车险",     "人保"  "人保车险·省心保",     "交强险 + 车损险 + 150万三者 + 医保外用药", "~4,200/年起",
+                 "网点最全、7×24小时理赔、直升机救援、农用车险专家"),
+                ("🚗 车险",     "太保"  "太保车险·智选保",     "交强险 + 车损险 + 200万三者 + 法定节假日限额翻倍", "~4,300/年起",
+                 "科技理赔、人伤服务、代步车服务、海外旅行险"),
+                ("🛡️ 意外险",   "众安"  "众安百万综合意外险",   "100万意外伤害 + 100万医疗 + 猝死", "~299/年起",
+                 "性价比极高、互联网原生、秒级理赔、宠物责任附加"),
+                ("🛡️ 意外险",   "平安"  "平安守护全能意外险",   "200万保额 + 交通意外双倍 + 意外医疗0免赔", "~699/年起",
+                 "大公司靠谱、保障全面、住院津贴、救护车费用"),
+                ("🏥 惠民保",   "各地政府", "城市惠民保",        "医保内外费用都能赔，免赔低、不限年龄健康", "~59-199/年",
+                 "政府背书、无健康告知、保费低廉、强烈建议全家参保！"),
+                ("🌾 农险",     "人保农险", "水稻/小麦种植险",   "自然灾害 + 病虫害 + 干旱", "~保费10-50/亩",
+                 "政策补贴 80%、三大主粮全覆盖、中央/地方财政支持"),
+                ("💼 企业险",   "平安企服", "雇主责任险",         "员工意外伤害 + 医疗 + 法律费用", "~300/人/年",
+                 "覆盖上下班途中、职业病、24小时保障、快速理赔"),
+            ]
+            tree_frame = ttk.Frame(pad)
+            tree_frame.pack(fill=tk.BOTH, expand=True)
+            cols = ("cat", "company", "product", "coverage", "price", "highlight")
+            col_labels = {"cat": "类别", "company": "公司", "product": "产品",
+                          "coverage": "保障内容", "price": "参考价", "highlight": "亮点"}
+            col_widths = {"cat": 80, "company": 80, "product": 200,
+                          "coverage": 300, "price": 130, "highlight": 300}
+            tree = ttk.Treeview(tree_frame, columns=cols, show="headings", height=10)
+            _s = ttk.Style()
+            _s.configure("Treeview.Heading", font=("", 11, "bold"), rowheight=28)
+            _s.configure("Treeview", rowheight=32, font=("", 10))
+            for c in cols:
+                tree.heading(c, text=col_labels[c])
+                tree.column(c, width=col_widths[c], anchor="w" if c in ("coverage", "highlight") else "center")
+            tree.tag_configure("hot", background="#FEF9E7", font=("", 10, "bold"))
+            for r in recs:
+                is_hot = "惠民保" in r[1] or r[0] == "车险"
+                tree.insert("", tk.END, values=r, tags=("hot",) if is_hot else ())
+            vsb = ttk.Scrollbar(tree_frame, orient="vertical", command=tree.yview)
+            tree.config(yscrollcommand=vsb.set)
+            tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            vsb.pack(side=tk.RIGHT, fill=tk.Y)
+        # ===== Tab 路由 =====
+        def _render_tab(idx):
+            {0: _render_intro, 1: _render_trends, 2: _render_howto,
+             3: _render_companies, 4: _render_calculator, 5: _render_recommend}[idx]()
+        _switch_tab(0)
+
     def _show_short_drama_dialog(self):
         """🎬 短剧剧本生成器：竖屏短剧（抖快红风格）多维度创作"""
         import threading

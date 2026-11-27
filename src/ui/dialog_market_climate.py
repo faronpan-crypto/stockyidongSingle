@@ -139,6 +139,95 @@ def _calc_macd(close_series, fast=12, slow=26, signal=9):
     return dif, dea, bar
 
 
+def _detect_macd_cross(dif_arr, dea_arr, window=5):
+    """
+    检测最近 N 根内的 MACD 金叉/死叉 + 零轴位置级别。
+    返回 (signal, level):
+      signal: "golden" / "death" / None
+      level: "strong" (零轴上金叉) / "weak" (零轴下金叉) / "neutral" (金叉在零轴附近)
+    级别说明:
+      零轴上金叉 = 强势信号 (市场本来就强, 回调结束再启动)
+      零轴下金叉 = 弱势反弹 (可能只是反弹, 大趋势仍在空头)
+      零轴上死叉 = 正常回调 (强势中的调整)
+      零轴下死叉 = 加速下跌 (趋势空头加速)
+    """
+    if len(dif_arr) < 3 or len(dea_arr) < 3:
+        return None, None
+    # 只看最近 window 根
+    start = max(0, len(dif_arr) - window - 1)
+    signal, level = None, None
+
+    for i in range(start + 1, len(dif_arr)):
+        # 金叉: DIF 从下向上穿越 DEA
+        if dif_arr[i - 1] <= dea_arr[i - 1] and dif_arr[i] > dea_arr[i]:
+            signal = "golden"
+            # 零轴位置判断
+            dif_now = dif_arr[i]
+            if dif_now > 0.01:
+                level = "strong"  # 零轴上金叉 = 强势
+            elif dif_now < -0.01:
+                level = "weak"  # 零轴下金叉 = 弱势反弹
+            else:
+                level = "neutral"
+        # 死叉: DIF 从上向下穿越 DEA
+        elif dif_arr[i - 1] >= dea_arr[i - 1] and dif_arr[i] < dea_arr[i]:
+            signal = "death"
+            dif_now = dif_arr[i]
+            if dif_now > 0.01:
+                level = "weak"  # 零轴上死叉 = 正常回调
+            elif dif_now < -0.01:
+                level = "strong"  # 零轴下死叉 = 加速下跌
+            else:
+                level = "neutral"
+
+    return signal, level
+
+
+def _detect_divergence(close_arr, dif_arr, bar_arr, lookback=20):
+    """
+    检测顶背离和底背离。
+    顶背离: 价格创新高 → DIF 没有新高 (动能减弱, 看跌信号)
+    底背离: 价格创新低 → DIF 没有新低 (动能耗尽, 看涨信号)
+    返回: "top" / "bottom" / None
+    """
+    if len(close_arr) < lookback or len(dif_arr) < lookback:
+        return None
+
+    recent_close = close_arr[-lookback:]
+    recent_dif = dif_arr[-lookback:]
+
+    # 找最近 lookback 窗口内的两个极值点
+    # 顶背离: 价格后高前低, 但 DIF 后低前高
+    # 在最近 20 根里, 找到最高收盘价和对应的 DIF, 再找之前次高点对应的 DIF
+    # 简化: 用前后两个局部极值比较
+
+    # 找两个价格高点 (局部峰值)
+    highs, lows = [], []
+    for i in range(2, len(recent_close) - 2):
+        # 局部高点
+        if (recent_close[i] > recent_close[i - 1] and recent_close[i] > recent_close[i - 2] and
+                recent_close[i] > recent_close[i + 1] and recent_close[i] > recent_close[i + 2]):
+            highs.append((i, recent_close[i], recent_dif[i]))
+        # 局部低点
+        if (recent_close[i] < recent_close[i - 1] and recent_close[i] < recent_close[i - 2] and
+                recent_close[i] < recent_close[i + 1] and recent_close[i] < recent_close[i + 2]):
+            lows.append((i, recent_close[i], recent_dif[i]))
+
+    # 顶背离: 价格高点② > 高点①, 但 DIF 高点② < DIF 高点①
+    if len(highs) >= 2:
+        h1, h2 = highs[-2], highs[-1]  # 前一个, 后一个
+        if h2[1] > h1[1] and h2[2] < h1[2]:
+            return "top"
+
+    # 底背离: 价格低点② < 低点①, 但 DIF 低点② > DIF 低点①
+    if len(lows) >= 2:
+        l1, l2 = lows[-2], lows[-1]
+        if l2[1] < l1[1] and l2[2] > l1[2]:
+            return "bottom"
+
+    return None
+
+
 def _fetch_sina(code, prefix, scale=60, datalen=300):
     """新浪 K 线拉取 — timeout 5s + 1次重试 + 失败快速跳过"""
     import time as _t
@@ -160,54 +249,27 @@ def _fetch_sina(code, prefix, scale=60, datalen=300):
 
 
 def _analyze_60min(code, prefix, name):
-    """60min MACD 诊断"""
+    """60min MACD 诊断 + 价格数据 + 乖离率 + 金叉死叉级别 + 背离"""
     try:
         df = _fetch_sina(code, prefix, scale=60, datalen=300)
         close = df['close'].astype(float)
         dif, dea, bar = _calc_macd(close)
         last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
         red20 = (bar.tail(20) > 0).mean() * 100
-        # 🆕 连续同向 BAR 计数 (红柱=连续红, 绿柱=连续绿)
-        bar_arr = bar.values
-        last_b_pos = bar_arr[-1] > 0
-        consec = 1
-        for i in range(len(bar_arr)-2, -1, -1):
-            if (bar_arr[i] > 0) == last_b_pos: consec += 1
-            else: break
-        # 🆕 MACD 增/减趋势 (近 3 根 BAR 变化)
-        bar3 = bar_arr[-3:] if len(bar_arr) >= 3 else bar_arr[-len(bar_arr):]
-        if len(bar3) >= 2:
-            if bar3[-1] > bar3[-2]: bar_trend = "↑增"
-            elif bar3[-1] < bar3[-2]: bar_trend = "↓减"
-            else: bar_trend = "↔平"
-        else: bar_trend = "-"
-        # 🆕 DIF 趋势
-        dif_arr = dif.values
-        dif_trend = "→"
-        if len(dif_arr) >= 3:
-            if dif_arr[-1] > dif_arr[-2] > dif_arr[-3]: dif_trend = "↑↑加速"
-            elif dif_arr[-1] > dif_arr[-2]: dif_trend = "↑增"
-            elif dif_arr[-1] < dif_arr[-2] < dif_arr[-3]: dif_trend = "↓↓减速"
-            elif dif_arr[-1] < dif_arr[-2]: dif_trend = "↓减"
-        return {
-            'code': code, 'name': name, 'period': '60min',
-            'dif': last_d, 'dea': last_e, 'bar': last_b,
-            'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
-            'consecutive_bar': consec, 'bar_trend': bar_trend, 'dif_trend': dif_trend,
-            'ok': True,
-        }
-    except Exception as e:
-        return {'ok': False, 'error': str(e)[:40], 'name': name}
-
-
-def _analyze_15min(code, prefix, name):
-    """15min MACD 诊断"""
-    try:
-        df = _fetch_sina(code, prefix, scale=15, datalen=300)
-        close = df['close'].astype(float)
-        dif, dea, bar = _calc_macd(close)
-        last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
-        red20 = (bar.tail(20) > 0).mean() * 100
+        # 🆕 MA 均线 + 乖离率 BIAS
+        ma5 = close.rolling(5).mean().iloc[-1]
+        ma10 = close.rolling(10).mean().iloc[-1]
+        ma20 = close.rolling(20).mean().iloc[-1]
+        cur_close = close.iloc[-1]
+        bias5 = (cur_close - ma5) / ma5 * 100
+        bias10 = (cur_close - ma10) / ma10 * 100
+        bias20 = (cur_close - ma20) / ma20 * 100
+        # 🆕 价格/涨跌幅数据
+        high_20 = close.iloc[-20:].max()
+        low_20 = close.iloc[-20:].min()
+        change_5bar = (close.iloc[-1] / close.iloc[-6] - 1) * 100 if len(close) >= 6 else 0
+        change_10bar = (close.iloc[-1] / close.iloc[-11] - 1) * 100 if len(close) >= 11 else 0
+        from_high_pct = (close.iloc[-1] / high_20 - 1) * 100
         # 🆕 连续同向 BAR 计数
         bar_arr = bar.values
         last_b_pos = bar_arr[-1] > 0
@@ -230,11 +292,127 @@ def _analyze_15min(code, prefix, name):
             elif dif_arr[-1] > dif_arr[-2]: dif_trend = "↑增"
             elif dif_arr[-1] < dif_arr[-2] < dif_arr[-3]: dif_trend = "↓↓减速"
             elif dif_arr[-1] < dif_arr[-2]: dif_trend = "↓减"
+        # 🆕 MACD 金叉/死叉 + 零轴位置 (近 5 根)
+        cross_signal, cross_level = _detect_macd_cross(dif_arr, dea.values, window=5)
+        # 🆕 顶/底背离检测
+        diverge = _detect_divergence(close.values, dif_arr, bar_arr)
         return {
-            'code': code, 'name': name, 'period': '15min',
+            'code': code, 'name': name, 'period': '60min',
+            'close': cur_close, 'high_20': high_20, 'low_20': low_20,
+            'ma5': ma5, 'ma10': ma10, 'ma20': ma20,
+            'bias5': bias5, 'bias10': bias10, 'bias20': bias20,
+            'change_5bar': change_5bar, 'change_10bar': change_10bar,
+            'from_high_pct': from_high_pct,
             'dif': last_d, 'dea': last_e, 'bar': last_b,
             'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
             'consecutive_bar': consec, 'bar_trend': bar_trend, 'dif_trend': dif_trend,
+            'cross_signal': cross_signal, 'cross_level': cross_level,
+            'diverge': diverge,  # "top" / "bottom" / None
+            'ok': True,
+        }
+    except Exception as e:
+        return {'ok': False, 'error': str(e)[:40], 'name': name}
+
+
+def _analyze_15min(code, prefix, name):
+    """15min MACD 诊断 + 价格数据 + 乖离率 + 金叉死叉级别 + 背离"""
+    try:
+        df = _fetch_sina(code, prefix, scale=15, datalen=300)
+        close = df['close'].astype(float)
+        dif, dea, bar = _calc_macd(close)
+        last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
+        red20 = (bar.tail(20) > 0).mean() * 100
+        # 🆕 MA 均线 + 乖离率 BIAS
+        ma5 = close.rolling(5).mean().iloc[-1]
+        ma10 = close.rolling(10).mean().iloc[-1]
+        ma20 = close.rolling(20).mean().iloc[-1]
+        cur_close = close.iloc[-1]
+        bias5 = (cur_close - ma5) / ma5 * 100
+        bias10 = (cur_close - ma10) / ma10 * 100
+        bias20 = (cur_close - ma20) / ma20 * 100
+        # 🆕 价格/涨跌幅数据
+        high_20 = close.iloc[-20:].max()
+        low_20 = close.iloc[-20:].min()
+        change_5bar = (close.iloc[-1] / close.iloc[-6] - 1) * 100 if len(close) >= 6 else 0
+        change_10bar = (close.iloc[-1] / close.iloc[-11] - 1) * 100 if len(close) >= 11 else 0
+        from_high_pct = (close.iloc[-1] / high_20 - 1) * 100
+        # 🆕 连续同向 BAR 计数
+        bar_arr = bar.values
+        last_b_pos = bar_arr[-1] > 0
+        consec = 1
+        for i in range(len(bar_arr)-2, -1, -1):
+            if (bar_arr[i] > 0) == last_b_pos: consec += 1
+            else: break
+        # 🆕 MACD 增/减趋势
+        bar3 = bar_arr[-3:] if len(bar_arr) >= 3 else bar_arr[-len(bar_arr):]
+        if len(bar3) >= 2:
+            if bar3[-1] > bar3[-2]: bar_trend = "↑增"
+            elif bar3[-1] < bar3[-2]: bar_trend = "↓减"
+            else: bar_trend = "↔平"
+        else: bar_trend = "-"
+        # 🆕 DIF 趋势
+        dif_arr = dif.values
+        dif_trend = "→"
+        if len(dif_arr) >= 3:
+            if dif_arr[-1] > dif_arr[-2] > dif_arr[-3]: dif_trend = "↑↑加速"
+            elif dif_arr[-1] > dif_arr[-2]: dif_trend = "↑增"
+            elif dif_arr[-1] < dif_arr[-2] < dif_arr[-3]: dif_trend = "↓↓减速"
+            elif dif_arr[-1] < dif_arr[-2]: dif_trend = "↓减"
+        # 🆕 MACD 金叉/死叉 + 零轴位置
+        cross_signal, cross_level = _detect_macd_cross(dif_arr, dea.values, window=5)
+        # 🆕 顶/底背离检测
+        diverge = _detect_divergence(close.values, dif_arr, bar_arr)
+        return {
+            'code': code, 'name': name, 'period': '15min',
+            'close': cur_close, 'high_20': high_20, 'low_20': low_20,
+            'ma5': ma5, 'ma10': ma10, 'ma20': ma20,
+            'bias5': bias5, 'bias10': bias10, 'bias20': bias20,
+            'change_5bar': change_5bar, 'change_10bar': change_10bar,
+            'from_high_pct': from_high_pct,
+            'dif': last_d, 'dea': last_e, 'bar': last_b,
+            'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
+            'consecutive_bar': consec, 'bar_trend': bar_trend, 'dif_trend': dif_trend,
+            'cross_signal': cross_signal, 'cross_level': cross_level,
+            'diverge': diverge,
+            'ok': True,
+        }
+    except Exception as e:
+        return {'ok': False, 'error': str(e)[:40], 'name': name}
+
+
+def _analyze_daily(code, prefix, name):
+    """日 K MACD 诊断 — scale=240 日线直接计算"""
+    try:
+        df = _fetch_sina(code, prefix, scale=240, datalen=240)
+        close = df['close'].astype(float)
+        dif, dea, bar = _calc_macd(close)
+        last_d, last_e, last_b = dif.iloc[-1], dea.iloc[-1], bar.iloc[-1]
+        red20 = (bar.tail(20) > 0).mean() * 100
+        # 连续同向 BAR
+        bar_arr = bar.values
+        last_b_pos = bar_arr[-1] > 0
+        consec = 1
+        for i in range(len(bar_arr) - 2, -1, -1):
+            if (bar_arr[i] > 0) == last_b_pos: consec += 1
+            else: break
+        # MA 乖离率
+        ma5 = close.rolling(5).mean().iloc[-1]
+        ma10 = close.rolling(10).mean().iloc[-1]
+        ma20 = close.rolling(20).mean().iloc[-1]
+        cur_close = close.iloc[-1]
+        bias5 = (cur_close - ma5) / ma5 * 100
+        bias10 = (cur_close - ma10) / ma10 * 100
+        bias20 = (cur_close - ma20) / ma20 * 100
+        # 涨跌幅
+        change_5 = (close.iloc[-1] / close.iloc[-6] - 1) * 100 if len(close) >= 6 else 0
+        change_20 = (close.iloc[-1] / close.iloc[-21] - 1) * 100 if len(close) >= 21 else 0
+        return {
+            'code': code, 'name': name, 'period': '日K',
+            'close': cur_close, 'change_5': change_5, 'change_20': change_20,
+            'bias5': bias5, 'bias10': bias10, 'bias20': bias20,
+            'dif': last_d, 'dea': last_e, 'bar': last_b,
+            'red20': red20, 'dif_pos': last_d > 0, 'bar_pos': last_b > 0,
+            'consecutive_bar': consec,
             'ok': True,
         }
     except Exception as e:

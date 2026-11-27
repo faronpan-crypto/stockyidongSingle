@@ -874,6 +874,17 @@ class CangweiMixin:
                 print("[持仓] group_index=7: 已预约启动 4s 后后台自动从资讯刷新 7-14 组", flush=True)
             except Exception as _e_hold7:
                 print(f"[持仓] 启动自动刷新资讯失败: {_e_hold7}", flush=True)
+        # 🆕 持仓 MACD 刷新 + 🎯买卖判断按钮 (右侧固定显示, 不被左侧长按钮挤没!)
+        try:
+            ttk.Button(holding_control_frame, text="🔄 刷新MACD", width=10,
+                       command=lambda gi=group_index: self._refresh_holding_macd_for_tab(gi)
+                       ).pack(side=tk.RIGHT, padx=(3, 0))
+            ttk.Button(holding_control_frame, text="🎯判断", width=7,
+                       command=lambda: self._call_trading_judge()
+                       ).pack(side=tk.RIGHT, padx=(3, 0))
+            print(f"[持仓] ✅ group={group_index}: 🔄刷新MACD + 🎯判断 按钮已加 (右侧固定)", flush=True)
+        except Exception as _e_macd_btn:
+            print(f"[持仓] MACD按钮添加失败: {_e_macd_btn}", flush=True)
         # 持仓股显示区域(不占满垂直剩余空间,避免行被强行拉高顶掉下方板块/导航)
         holding_stocks_frame = ttk.Frame(holding_frame)
         holding_stocks_frame.pack(fill=tk.X, expand=False)
@@ -7889,6 +7900,45 @@ class CangweiMixin:
                        command=lambda: _open_single(_last_right_data[0]))
         tree.bind("<Button-3>", _on_right)
 
+
+    def _refresh_holding_macd_for_tab(self, group_index):
+        """刷新指定持仓 Tab 的所有 mini MACD 彩条"""
+        try:
+            _, labels, _, _ = self._get_holding_group_data(group_index)
+            # 过滤出有 _climate_cv 的 label (已渲染)
+            valid_labels = [lb for lb in labels if hasattr(lb, '_climate_cv') and lb.winfo_exists()]
+            if not valid_labels:
+                try:
+                    import tkinter.messagebox as mb
+                    mb.showwarning("提示", f"持仓组{group_index}还未渲染完成, 请稍等再试", parent=self.root)
+                except Exception:
+                    pass
+                return
+            print(f"[持仓MACD] 🔄 手动刷新 gidx={group_index} 共 {len(valid_labels)} 只", flush=True)
+            # 调用 DapanMixin 里的加载函数 (双周期 60min)
+            self._load_holding_macd_climate(valid_labels, group_index)
+        except Exception as _e:
+            import traceback; traceback.print_exc()
+            print(f"[持仓MACD] 刷新失败: {_e}", flush=True)
+
+    def _call_trading_judge(self):
+        """🎯 调用买卖判断引擎 (和气候 Tab 的 🎯判断 按钮一致)"""
+        try:
+            if not hasattr(self, '_climate_cache') or not self._climate_cache:
+                try:
+                    import tkinter.messagebox as mb
+                    mb.showwarning("⚠️ 数据未就绪",
+                        "气候 Tab 还没拉到数据, 请先等 4 个气候 Tab 加载完成后再点🎯判断",
+                        parent=self.root)
+                except Exception:
+                    pass
+                return
+            # 调用 DapanMixin 里的 _judge_trading_plan
+            from ui.dialog_market_climate import INDEX_LIST as _CLI_IDX, ETF_LIST as _CLI_ETF, ETF_CATEGORIES as _CLI_ETF_CAT
+            self._judge_trading_plan(self._climate_cache, _CLI_IDX, _CLI_ETF, _CLI_ETF_CAT)
+        except Exception as _e:
+            import traceback; traceback.print_exc()
+            print(f"[🎯判断] 调用失败: {_e}", flush=True)
 
 
 __all__ = ["CangweiMixin"]

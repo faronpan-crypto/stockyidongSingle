@@ -365,7 +365,7 @@ class IfindMixin:
         """弹出查询输入框, 支持模板快捷填充"""
         dlg = tk.Toplevel(self.root)
         dlg.title(f"🔍 {label} — 输入查询条件")
-        dlg.geometry("520x280")
+        dlg.geometry("520x380")
         dlg.transient(self.root)
         dlg.grab_set()
 
@@ -382,26 +382,35 @@ class IfindMixin:
         elif key == "summary": templates = ["贵州茅台财务状况、估值、股东", "比亚迪基本面分析", "宁德时代行业地位"]
         elif key == "search": templates = ["A股今日利好消息", "人工智能行业动态", "新能源汽车销量"]
 
+        # 先创建输入框 (模板按钮 lambda 需要引用 ent)
+        ent = ttk.Entry(dlg, font=("", 11))
+
         if templates:
-            tframe = tk.LabelFrame(dlg, text="💡 快捷模板", font=("", 10))
+            tframe = tk.LabelFrame(dlg, text="💡 快捷模板 (点击自动填入)", font=("", 10))
             tframe.pack(fill=tk.X, padx=16, pady=4)
             for t in templates:
                 btn = tk.Button(tframe, text=t, cursor="hand2", relief=tk.FLAT,
                                 fg="#1565C0", font=("", 10), anchor="w", pady=2,
-                                command=lambda tt=t: (ent.delete(0, tk.END), ent.insert(0, tt)))
+                                activebackground="#BBDEFB",
+                                command=lambda tt=t, e=ent: (e.delete(0, tk.END), e.insert(0, tt), e.focus_set()))
                 btn.pack(anchor="w", padx=10)
 
-        ent = ttk.Entry(dlg, font=("", 11))
-        ent.pack(fill=tk.X, padx=16, pady=6)
+        ent.pack(fill=tk.X, padx=16, pady=(8, 6))
+        ent.focus_set()  # 🔴 关键: 让输入框直接获得焦点
 
-        def _ok():
+        def _ok(_evt=None):
             result["query"] = ent.get().strip()
             dlg.destroy()
+
+        ent.bind("<Return>", _ok)  # 回车直接查询
 
         btn_frame = ttk.Frame(dlg)
         btn_frame.pack(fill=tk.X, padx=16, pady=6)
         ttk.Button(btn_frame, text="✅ 查询", command=_ok).pack(side=tk.RIGHT, padx=4)
         ttk.Button(btn_frame, text="❌ 取消", command=dlg.destroy).pack(side=tk.RIGHT)
+
+        # 确保焦点最终落在输入框
+        dlg.after(100, lambda: ent.focus_set())
 
         dlg.wait_window()
         return result["query"]
