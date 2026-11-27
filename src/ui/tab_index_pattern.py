@@ -2611,19 +2611,141 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 except Exception as _e6f:
                     print(f"[📊index_pattern] Tab6 图表渲染失败: {_e6f}", flush=True)
 
+                # ── 🆕 盘后回测命中率热力图 ──
+                try:
+                    hit_rate = md.get("hit_rate", {})
+                    backtest = md.get("backtest", {})
+                    if hit_rate:
+                        hb_fr = tk.LabelFrame(tab6, text="📈 盘后回测: 各时刻信号命中率 (score≥50 → 预测奇迹日)",
+                                              bg="#FFF3E0", fg="#BF360C", font=("", 10, "bold"))
+                        hb_fr.pack(fill=tk.X, padx=8, pady=6)
+                        cols_h = ("指数","时刻","样本数","TP真阳","FP假阳","FN漏报","精确率","召回率","F1")
+                        from tkinter import ttk as _ttk2
+                        hb_tv = _ttk2.Treeview(hb_fr, columns=cols_h, show="headings", height=min(6, len(hit_rate)*4+1))
+                        for _col, _w in zip(cols_h, (100,70,70,60,60,60,70,70,70)):
+                            hb_tv.heading(_col, text=_col); hb_tv.column(_col, width=_w, anchor="center")
+                        for _nm2, _hits in hit_rate.items():
+                            for _cut in ["9:45","10:00","10:30","11:30"]:
+                                _h = _hits.get(_cut, {})
+                                _tp = _h.get("tp",0); _fp = _h.get("fp",0); _fn = _h.get("fn",0); _tot = _h.get("total",0)
+                                _prec = _tp/(_tp+_fp) if (_tp+_fp)>0 else 0
+                                _rec = _tp/(_tp+_fn) if (_tp+_fn)>0 else 0
+                                _f1 = 2*_prec*_rec/(_prec+_rec) if (_prec+_rec)>0 else 0
+                                hb_tv.insert("", "end", values=(_nm2,_cut,_tot,_tp,_fp,_fn,f"{_prec:.1%}",f"{_rec:.1%}",f"{_f1:.1%}"))
+                        hb_tv.pack(fill=tk.X, padx=4, pady=4)
+                        # 奇迹日样本预测曲线 (matplotlib 小图)
+                        bt_indices = [("科创50","sh000688"),("科创芯片ETF","sh588170"),("上证指数","sh000001")]
+                        fig6b = Figure(figsize=(14, 5), dpi=100, facecolor="#FFF3E0")
+                        gs6b = fig6b.add_gridspec(1, 3, wspace=0.35)
+                        for _bi, (_bn, _bsym) in enumerate(bt_indices):
+                            _ax = fig6b.add_subplot(gs6b[0, _bi])
+                            _bt_data = backtest.get(_bn, [])
+                            _miracle_rows = [r for r in _bt_data if r["is_miracle"]]
+                            if _miracle_rows:
+                                # 每个奇迹日画一条 打分-时间 曲线
+                                import matplotlib.pyplot as plt2
+                                for _d in sorted(set(r["date"] for r in _miracle_rows))[-8:]:
+                                    _day_pts = sorted([r for r in _miracle_rows if r["date"] == _d], key=lambda x: x["cut_label"])
+                                    _xs = [r["cut_label"] for r in _day_pts]
+                                    _ys = [r["score"] for r in _day_pts]
+                                    _final = _day_pts[0]["final_chg"]
+                                    _ax.plot(_xs, _ys, marker="o", lw=1.2, label=f"{str(_d)[5:]}({_final:+.0f}%)")
+                                _ax.axhline(50, color="gray", ls="--", lw=0.6, label="阈值50")
+                                _ax.set_title(f"{_bn} 奇迹日打分曲线", fontsize=9, fontweight="bold")
+                                _ax.set_ylabel("信号分 (0-100)", fontsize=8)
+                                _ax.set_ylim(0, 100)
+                                _ax.legend(fontsize=6, loc="upper left")
+                                _ax.grid(True, alpha=0.3)
+                            else:
+                                _ax.text(0.5, 0.5, "无数据", ha="center", va="center", fontsize=10, transform=_ax.transAxes)
+                                _ax.set_title(_bn, fontsize=9)
+                        fig6b.suptitle("🕐 盘后回测: 历史奇迹日早盘信号打分曲线 (越早上50分=可入场)", fontsize=11, fontweight="bold", color="#E65100")
+                        canvas6b = FigureCanvasTkAgg(fig6b, master=tab6)
+                        canvas6b.draw()
+                        canvas6b.get_tk_widget().pack(fill=tk.BOTH, expand=False, height=280, padx=8, pady=(0,6))
+                except Exception as _ebt:
+                    print(f"[📊index_pattern] Tab6 回测渲染失败: {_ebt}", flush=True)
+
+                # ── 🆕 舆情分析面板 (情感打分 + 热词 + 热门板块) ──
+                try:
+                    sentiment = md.get("sentiment", {})
+                    sent_fr = tk.LabelFrame(tab6, text="📰 舆情分析 (东方财富+百度热搜+热门板块)",
+                                            bg="#FFF3E0", fg="#1565C0", font=("", 10, "bold"))
+                    sent_fr.pack(fill=tk.X, padx=8, pady=(0, 6))
+
+                    # 情感打分卡片
+                    sent_cards = tk.Frame(sent_fr, bg="#FFF3E0")
+                    sent_cards.pack(fill=tk.X, padx=4, pady=4)
+                    for _sn, _snt in sentiment.items():
+                        _sum = _snt.get("summary", {})
+                        _sc = _sum.get("score", 50); _trend = _sum.get("trend","中性")
+                        _bc = _sum.get("bull_count",0); _bec = _sum.get("bear_count",0)
+                        if _sc >= 65: _sc_col = "#2E7D32"; _sc_txt = "多偏🔥"
+                        elif _sc <= 35: _sc_col = "#C62828"; _sc_txt = "空偏⚠️"
+                        else: _sc_col = "#F57F17"; _sc_txt = "中性⚖️"
+                        _card = tk.Frame(sent_cards, bg="white", relief="solid", bd=1)
+                        _card.pack(side=tk.LEFT, padx=3, pady=2, expand=True, fill=tk.X)
+                        tk.Label(_card, text=_sn, bg="white", font=("", 9, "bold")).pack(anchor="center", pady=(2,0))
+                        tk.Label(_card, text=f"{_sc}/100 [{_sc_txt}]", bg="white", fg=_sc_col, font=("", 11, "bold")).pack(anchor="center")
+                        tk.Label(_card, text=f"多关键词={_bc} 空关键词={_bec}", bg="white", font=("", 8)).pack(anchor="center")
+                        # 奇迹日相关关键词
+                        _mr = _sum.get("miracle_related", [])
+                        if _mr:
+                            _mr_txt = " | ".join(sorted(set(h[1] for h in _mr))[:5])
+                            tk.Label(_card, text=f"🦅奇迹关键词: {_mr_txt}", bg="white", fg="#E65100", font=("", 8)).pack(anchor="center")
+
+                    # 热门板块 Top5
+                    hp_list = []
+                    for _sn, _snt in sentiment.items():
+                        for _pl in _snt.get("hot_plates", [])[:5]:
+                            hp_list.append(_pl)
+                    if hp_list:
+                        hp_fr = tk.Frame(sent_fr, bg="#FFF3E0")
+                        hp_fr.pack(fill=tk.X, padx=4, pady=(0,4))
+                        tk.Label(hp_fr, text="🔥 今日热门板块 (涨幅前5):", bg="#FFF3E0", fg="#E65100", font=("", 9, "bold")).pack(anchor="w")
+                        hp_row = tk.Frame(hp_fr, bg="#FFF3E0")
+                        hp_row.pack(fill=tk.X, pady=2)
+                        for _pl in hp_list[:5]:
+                            _pn = _pl.get("板块名称","?"); _pp = _pl.get("涨跌幅",0); _pls = _pl.get("领涨股票","?")
+                            _col = "#C62828" if _pp > 0 else "#388E3C" if _pp < 0 else "#333"
+                            _c = tk.Frame(hp_row, bg="white", relief="solid", bd=1)
+                            _c.pack(side=tk.LEFT, padx=3, pady=2, expand=True, fill=tk.X)
+                            tk.Label(_c, text=f"🔥 {_pn}", bg="white", font=("", 9, "bold")).pack(anchor="center", pady=(2,0))
+                            tk.Label(_c, text=f"{_pp:+.2f}%", bg="white", fg=_col, font=("", 10, "bold")).pack(anchor="center")
+                            tk.Label(_c, text=f"领涨: {_pls}", bg="white", font=("", 8)).pack(anchor="center")
+
+                    # 全球要闻最近10条 (滚动列表)
+                    gnews_list = []
+                    for _sn, _snt in sentiment.items():
+                        for _gn in _snt.get("global_news", [])[:15]:
+                            gnews_list.append(_gn)
+                    if gnews_list:
+                        gnews_fr = tk.LabelFrame(sent_fr, text="📰 全球财经要闻 (滚动)", bg="#FFF3E0", fg="#1565C0", font=("", 9))
+                        gnews_fr.pack(fill=tk.X, padx=4, pady=(0,4))
+                        from tkinter import scrolledtext as _st2
+                        gnews_txt = _st2.ScrolledText(gnews_fr, height=5, font=("", 9), wrap="word", bg="white")
+                        gnews_txt.pack(fill=tk.X, padx=2, pady=2)
+                        for _gn in gnews_list[:20]:
+                            _tm = str(_gn.get("time",""))[-8:]; _tt = str(_gn.get("title",""))[:80]
+                            gnews_txt.insert("end", f"  [{_tm}] {_tt}\n")
+                        gnews_txt.config(state="disabled")
+                except Exception as _es6:
+                    print(f"[📊index_pattern] Tab6 舆情渲染失败: {_es6}", flush=True)
+
                 # 阈值参考 + 使用说明
                 tip_fr = tk.Frame(tab6, bg="#FFF3E0")
                 tip_fr.pack(fill=tk.X, padx=8, pady=(0, 6))
                 tips = [
-                    "💡 大奇迹日特征归纳 (科创系/芯片ETF特别显著):",
-                    "   • 前15分涨幅 ≥ +0.6%, 阳线数 ≥ 2/3 根",
-                    "   • 前30分涨幅 ≥ +1.0%, 前60分继续走强",
-                    "   • 前15分钟成交量占全天比 ≥ 17% (量能先行)",
-                    "   • 主板指数可能低开洗盘诱空, 科创系直接高开承接",
-                    "⚠️ 注意: 阈值根据近2个月历史奇迹日计算, 仅供参考!",
+                    "💡 使用指南:",
+                    "   1️⃣ 盘后: 点指数形态按钮→选科创50/科创芯片ETF→🦅奇迹日预警 Tab",
+                    "      看 盘后回测曲线: 历史奇迹日在 10:00 前能打多少分 → 越高越早识别",
+                    "   2️⃣ 盘中: 9:35/10:00/10:30 分别点击统计, 观察今日评分是否上升至 50+",
+                    "      → 科创系评分 ≥ 50 + 舆情多偏 = 大概率奇迹日, 不要执行祖训'高开就走'!",
+                    "   3️⃣ 舆情面板: 奇迹日关键词(暴涨/大涨/拉升/涨停)出现 + 热门板块匹配 = 催化剂已到位",
+                    "⚠️ 注意: 阈值基于近2个月历史, 仅供参考, 不构成投资建议!",
                 ]
                 for _t in tips:
-                    _fg = "#BF360C" if _t.startswith("⚠️") else "#5D4037"
+                    _fg = "#BF360C" if _t.startswith("⚠️") else "#1565C0" if "盘后" in _t or "盘中" in _t else "#5D4037"
                     tk.Label(tip_fr, text=_t, bg="#FFF3E0", fg=_fg,
                              font=("", 9), anchor="w").pack(fill=tk.X)
 
@@ -3119,6 +3241,114 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                                 miracle_data.setdefault("today_scores", []).append({"index":_nm, "symbol":_sym, "features":_today_f})
 
                         print(f"[📊index_pattern] 🦅 {_nm}: {len(_miracle)}天奇迹日, 今日分={miracle_data.get('today_scores',[{}])[-1].get('features',{}).get('miracle_score','N/A')}", flush=True)
+
+                        # ── 🆕 盘后模拟: 历史奇迹日在各时刻的打分曲线 ──
+                        # 对每个历史交易日, 模拟"如果当时只看到9:45/10:00/10:30/11:00的数据, 能打多少分"
+                        try:
+                            _th = miracle_data.get("thresholds", {}).get(_nm, {})
+                            if _th:
+                                _sim_results = []
+                                for _d, _g in _df5.groupby("date"):
+                                    _g = _g.sort_values("datetime").reset_index(drop=True)
+                                    if len(_g) < 8: continue
+                                    _op = _g.iloc[0]["open"]; _cl = _g.iloc[-1]["close"]
+                                    _day_chg = (_cl - _op) / _op * 100
+                                    # 在 4 个时间点截断, 分别打分
+                                    for _cut_idx, _cut_label in [(3,"9:45"), (6,"10:00"), (12,"10:30"), (24,"11:30")]:
+                                        if len(_g) > _cut_idx:
+                                            _partial = _g.head(_cut_idx)
+                                            _pf = _day_features(_partial)
+                                            if _pf:
+                                                # 截断特征 vs 阈值打分
+                                                _ps = 0
+                                                if _pf["f3_chg"] >= _th.get("f3_chg_min", 999): _ps += 25
+                                                if _pf["f3_bull"] >= _th.get("f3_bull_min", 99): _ps += 20
+                                                if _pf["fh_chg"] >= _th.get("fh_chg_min", 999): _ps += 25
+                                                if _pf["hh_chg"] >= _th.get("hh_chg_min", 999): _ps += 15
+                                                # 截断后的全天涨幅 (从开盘到截断时刻)
+                                                _p_chg = (_partial.iloc[-1]["close"] - _partial.iloc[0]["open"]) / _partial.iloc[0]["open"] * 100
+                                                _sim_results.append({
+                                                    "date": _d, "cut_label": _cut_label,
+                                                    "partial_chg": _p_chg, "final_chg": _day_chg,
+                                                    "score": _ps, "is_miracle": _day_chg >= 3.0,
+                                                })
+                                miracle_data.setdefault("backtest", {})[_nm] = _sim_results
+                                # 计算各时刻的命中率 (score≥50 且最终确实是奇迹日)
+                                _hits = {}
+                                for _cut in ["9:45", "10:00", "10:30", "11:30"]:
+                                    _cut_data = [r for r in _sim_results if r["cut_label"] == _cut]
+                                    _pred = [r for r in _cut_data if r["score"] >= 50]
+                                    _tp = sum(1 for r in _pred if r["is_miracle"])
+                                    _fp = sum(1 for r in _pred if not r["is_miracle"])
+                                    _fn = sum(1 for r in _cut_data if r["is_miracle"] and r["score"] < 50)
+                                    _acc = (_tp + (_cut_data - len(_pred) - sum(1 for r in _cut_data if r["is_miracle"] and r["score"] < 50))) / len(_cut_data) if _cut_data else 0
+                                    _precision = _tp / len(_pred) if _pred else 0
+                                    _recall = _tp / (_tp + _fn) if (_tp + _fn) > 0 else 0
+                                    _hits[_cut] = {"precision": _precision, "recall": _recall, "tp": _tp, "fp": _fp, "fn": _fn, "total": len(_cut_data)}
+                                miracle_data.setdefault("hit_rate", {})[_nm] = _hits
+                                print(f"[📊index_pattern] 🦅 盘后回测 {_nm}: 10:00精确率={_hits.get('10:00',{}).get('precision',0):.2f} 召回={_hits.get('10:00',{}).get('recall',0):.2f}", flush=True)
+                        except Exception as _e_sim:
+                            print(f"[📊index_pattern] ⚠️ 盘后模拟失败: {_e_sim}", flush=True)
+
+                        # ── 🆕 舆情/新闻抓取 (东方财富全球要闻 + 热门板块 + 百度热搜) ──
+                        try:
+                            _sentiment = {"global_news": [], "hot_plates": [], "hot_search": [], "summary": {}}
+                            # 1) 东方财富全球要闻 (200条)
+                            try:
+                                import akshare as _ak2
+                                _gnews = _ak2.stock_info_global_em()
+                                if _gnews is not None and len(_gnews) > 0:
+                                    _gnews = _gnews.head(60)
+                                    _gnews["time"] = _gnews.get("发布时间", pd.Series([""]*len(_gnews)))
+                                    _gnews["title"] = _gnews.get("标题", pd.Series([""]*len(_gnews)))
+                                    _sentiment["global_news"] = _gnews[["time","title"]].to_dict("records")
+                            except Exception: pass
+                            _time2.sleep(1)
+                            # 2) 热门板块 (东方财富)
+                            try:
+                                import akshare as _ak3
+                                _plates = _ak3.stock_board_concept_name_em()
+                                if _plates is not None and len(_plates) > 0:
+                                    _plates = _plates.sort_values("涨跌幅", ascending=False).head(15)
+                                    _sentiment["hot_plates"] = _plates[["板块名称","涨跌幅","领涨股票"]].to_dict("records")
+                            except Exception: pass
+                            _time2.sleep(1)
+                            # 3) 百度热搜A股
+                            try:
+                                import akshare as _ak4
+                                _search = _ak4.stock_hot_search_baidu(symbol="A股", date=pd.Timestamp.now().strftime("%Y%m%d"), time="今日")
+                                if _search is not None and isinstance(_search, pd.DataFrame) and len(_search) > 0:
+                                    _sentiment["hot_search"] = _search.head(10).to_dict("records")
+                                elif _search is not None and isinstance(_search, list):
+                                    _sentiment["hot_search"] = _search[:10]
+                            except Exception: pass
+                            _time2.sleep(1)
+
+                            # 关键词情感打分 (简易字典法)
+                            _bull_kw = ["暴涨","涨停","大涨","突破","新高","反弹","利好","增持","回购","买入","牛市","放量","拉升","奇迹","爆发","强势","领涨","超跌反弹","牛股","翻倍","飙升","冲高","涨停板","封板","加仓"]
+                            _bear_kw = ["暴跌","跌停","大跌","破位","新低","利空","减持","卖出","熊市","缩量","跳水","崩盘","弱势","领跌","风险","退市","减持","清仓","下跌","回调","杀跌"]
+                            _neutral_kw = ["震荡","横盘","盘整","整理","分化","轮动","调整","反弹"]
+                            _bull_c = 0; _bear_c = 0; _neu_c = 0; _kw_hits = []
+                            for _item in _sentiment.get("global_news", []) + _sentiment.get("hot_plates", []):
+                                _txt = str(_item.get("title") or _item.get("板块名称") or "")
+                                for _k in _bull_kw:
+                                    if _k in _txt: _bull_c += 1; _kw_hits.append(("BULL", _k, _txt[:50]))
+                                for _k in _bear_kw:
+                                    if _k in _txt: _bear_c += 1; _kw_hits.append(("BEAR", _k, _txt[:50]))
+                            _total = _bull_c + _bear_c + 1
+                            _sent_score = (_bull_c - _bear_c) / _total * 50 + 50  # 0-100
+                            _sentiment["summary"] = {
+                                "bull_count": _bull_c, "bear_count": _bear_c,
+                                "score": round(_sent_score, 1),
+                                "trend": "多偏" if _sent_score >= 60 else "空偏" if _sent_score <= 40 else "中性",
+                                "kw_hits": _kw_hits[:30],
+                                "miracle_related": [h for h in _kw_hits if h[1] in ("暴涨","大涨","拉升","奇迹","爆发","强势领涨","涨停","封板","飙升")]
+                            }
+                            miracle_data.setdefault("sentiment", {})[_nm] = _sentiment
+                            print(f"[📊index_pattern] 🦅 舆情 {_nm}: 多={_bull_c} 空={_bear_c} 分={_sent_score:.0f} {_sentiment['summary']['trend']}", flush=True)
+                        except Exception as _e_sent:
+                            print(f"[📊index_pattern] ⚠️ 舆情抓取失败: {_e_sent}", flush=True)
+
                 except Exception as _e_miracle:
                     print(f"[📊index_pattern] 🦅 大奇迹日分析失败(不影响主流程): {_e_miracle}", flush=True)
                     miracle_data = {"index_5min": {}, "miracle_days": [], "today_score": None, "thresholds": {}}
