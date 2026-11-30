@@ -30,20 +30,18 @@ _MIN_CACHE_TTL = 120       # 2 分钟过期 (盘中会变)
 def _to_sina_symbol(code, kind="index"):
     """把 code 转成新浪格式 sh/sz + 6位数字"""
     code = str(code).strip()
-    # 指数: 000/88/89 → sh, 399 → sz
-    if code.startswith("000") or code.startswith("88") or code.startswith("89"):
-        return f"sh{code}"
-    if code.startswith("000688"):   # 科创50
-        return f"sh{code}"
-    if code.startswith("399"):
-        return f"sz{code}"
+    # 指数: 上交所 000xxx / 深交所 399xxx / 北交所 899xxx
+    if kind == "index":
+        if code.startswith("399") or code.startswith("899"):
+            return f"sz{code}"
+        return f"sh{code}"  # 上交所指数 (000001/000300/000688 等)
     # ETF: 51/52/58 → sh, 15/16 → sz
-    if kind in ("etf",):
+    if kind == "etf":
         if code.startswith(("51", "52", "58")):
             return f"sh{code}"
         return f"sz{code}"
-    # 个股/通用
-    if code.startswith("6"):
+    # 个股: 6/68 → sh, 00/30 → sz
+    if code.startswith(("6", "68")):
         return f"sh{code}"
     return f"sz{code}"
 
@@ -649,15 +647,14 @@ def fetch_kline(code, kind="index", days=180):
             # 路径2: 🆕 新浪 stock_zh_index_daily (兜底, 99% 稳定)
             if df is None or len(df) == 0:
                 try:
-                    # 000/88/89 开头 → sh, 其他 → sz
-                    if code.startswith("000") or code.startswith("88") or code.startswith("89"):
-                        sina_code = f"sh{code}"
-                    elif code.startswith("399"):
-                        sina_code = f"sz{code}"
-                    elif code.startswith("6"):
-                        sina_code = f"sh{code}"
+                    # 用 kind 参数判断 (已确定是 index)
+                    if kind == "index":
+                        if code.startswith("399") or code.startswith("899"):
+                            sina_code = f"sz{code}"
+                        else:
+                            sina_code = f"sh{code}"  # 000xxx 上交所指数
                     else:
-                        sina_code = f"sz{code}"
+                        sina_code = _to_sina_symbol(code, kind)
                     df2 = ak.stock_zh_index_daily(symbol=sina_code)
                     if df2 is not None and len(df2) > 0:
                         df2 = df2.rename(columns={"date": "日期", "open": "开盘",
@@ -789,6 +786,65 @@ def fetch_kline(code, kind="index", days=180):
     _tr = pd.concat([highs - lows, (highs - closes.shift(1)).abs(), (lows - closes.shift(1)).abs()], axis=1).max(axis=1)
     _atr20 = _tr.rolling(20).mean()
     df["atr_norm"] = (daily_ret.abs() * 100) / (_atr20 / closes * 100).replace(0, np.nan)  # 今日波幅是ATR的几倍
+
+    # ── 🆕 均线系统 (MA1/2/5/10/20/60) ──
+    MA_PERIODS = [1, 2, 5, 10, 20, 60]
+    for _p in MA_PERIODS:
+        df[f"ma{_p}"] = closes.rolling(_p, min_periods=_p).mean()
+
+    # 站上均线数 (score: 每站上1条 +10分, 满分60)
+    def _count_above(row):
+        cnt = 0
+        for _p in MA_PERIODS:
+            ma_v = row.get(f"ma{_p}")
+            if pd.notna(ma_v) and row["close"] > ma_v:
+                cnt += 1
+        return cnt
+    df["ma_above_cnt"] = df.apply(_count_above, axis=1)
+    df["ma_score"] = df["ma_above_cnt"] * 10  # 0-60 分
+
+    # 爬上均线 (cross-up): 今日 close 上穿 MA_P
+    # 条件: 昨收 < MA_P[昨] 且 今收 > MA_P[今]
+    for _p in MA_PERIODS:
+        _ma_col = f"ma{_p}"
+        _ma_prev = df[_ma_col].shift(1)
+        _close_prev = closes.shift(1)
+        df[f"climb_ma{_p}"] = (
+            (_close_prev < _ma_prev) & (closes > df[_ma_col])
+        ).astype(int)
+
+    # 爬上总数 + 爬上组合符号 (例: "爬5/10/20" 表示同时爬上这三条)
+    climb_cols = [f"climb_ma{p}" for p in MA_PERIODS]
+    df["climb_total"] = df[climb_cols].sum(axis=1)
+    def _climb_label(row):
+        parts = []
+        for _p in MA_PERIODS:
+            if row.get(f"climb_ma{_p}", 0) == 1:
+                parts.append(str(_p))
+        if not parts:
+            return ""
+        return "爬" + "/".join(parts)
+    df["climb_label"] = df.apply(_climb_label, axis=1)
+
+    # 均线多空排列 (多头=MA5>MA10>MA20>MA60, 空头反之)
+    def _ma_trend(row):
+        vals = []
+        for _p in [5, 10, 20, 60]:
+            v = row.get(f"ma{_p}")
+            if pd.isna(v):
+                return "—"
+            vals.append(v)
+        if vals[0] > vals[1] > vals[2] > vals[3]:
+            return "🔥多头排列"
+        elif vals[0] < vals[1] < vals[2] < vals[3]:
+            return "❄️空头排列"
+        elif vals[0] > vals[1] > vals[2]:
+            return "📈短中期多头"
+        elif vals[0] < vals[1] < vals[2]:
+            return "📉短中期空头"
+        else:
+            return "➡️交叉震荡"
+    df["ma_trend"] = df.apply(_ma_trend, axis=1)
 
     # 7️⃣ 历史分位数 (Current rolling_sum 在过去500天的百分位)
     # cr_5 当前值 在过去 250 天的分布位置 (0-100, 越低越超跌)
@@ -970,6 +1026,516 @@ def analyze_pattern_stats(df, windows=[5, 10, 20, 30, 60], gap_threshold=0.3):
 
     result["suggestions"] = suggestions
     return result
+
+# ═══════════════════════════════════════════════════════════════
+# 🎯 反弹信号计算 — 7因子模型 (华泰金工+arXiv拐点识别)
+# ═══════════════════════════════════════════════════════════════
+
+def compute_rebound_signal(df_full, lookback=250):
+    """
+    7 因子反弹信号模型 — 判断"今天是不是抄底反弹日"
+    
+    核心逻辑 (主流 AI 量化框架):
+    ┌─────────────────────────────────────────────────────┐
+    │  第1层: 跌够了 (必要条件, 权重最高)                    │
+    │    F1 超跌状态 — oversell_score ≤ 35                │
+    │  第2层: 跌势衰竭 (关键转折点)                          │
+    │    F2 缩量程度 — vol_ma5_ratio < 0.5 (量缩一半)      │
+    │    F3 量价背离 — 价格新低但 RSI 没新低 (底背离)       │
+    │    F4 RSI 拐头 — 3天内 RSI 从 <30 回升 > 5 点        │
+    │  第3层: 承接出现 (确认信号)                            │
+    │    F5 首阳确认 — 连跌 2+ 天后收出涨幅 > 1% 的阳线    │
+    │    F6 布林下轨支撑 — close 触及下轨后收回到轨内       │
+    │    F7 历史共振 — 回测 250 天, 类似形态次日上涨概率高  │
+    └─────────────────────────────────────────────────────┘
+    
+    Returns:
+        dict {
+            "score": 0-100 综合反弹概率,
+            "label": "极大概率反弹" / "大概率反弹" / "可能反弹" / "超跌但继续跌概率大" / "中性" / "非超跌",
+            "action": 操作建议,
+            "factors": [ {name, value, hit, weight, desc}, ... ],  # 7 个因子详情
+            "backtest": {total, hit, hit_rate, samples: [(date, next_ret, hit), ...]}
+        }
+    """
+    import pandas as pd, numpy as np
+    
+    # 用最近 lookback 天数据
+    df = df_full.tail(lookback).reset_index(drop=True)
+    n = len(df)
+    if n < 30:
+        return {"score": 0, "label": "数据不足", "action": "⚠️ K线数据不够", "factors": [], "backtest": {}}
+    
+    # 确保基础指标都有 (如果没有就现场算)
+    closes = df["close"].values
+    highs = df["high"].values
+    lows = df["low"].values
+    volumes = df.get("volume", pd.Series([1]*n)).values.astype(float)
+    opens = df["open"].values
+    
+    # ── F1: 超跌状态 ──
+    oversell_score = df["oversell_score"].iloc[-1] if "oversell_score" in df.columns else 50
+    oversell_label = df["oversell_label"].iloc[-1] if "oversell_label" in df.columns else "中性"
+    # 归一化: 超跌分越低越容易反弹
+    f1_hit = oversell_score <= 35
+    f1_score = max(0, min(100, 100 - oversell_score * 2))
+    
+    # ── F2: 缩量程度 ──
+    vol_ma5 = np.array([np.mean(volumes[max(0, i-4):i+1]) for i in range(n)])
+    vol_ratio = volumes[-1] / vol_ma5[-1] if vol_ma5[-1] > 0 else 1.0
+    f2_hit = vol_ratio < 0.5
+    f2_score = max(0, min(100, (0.5 - vol_ratio) * 200)) if vol_ratio < 1.0 else 0
+    
+    # ── F3: 量价背离 (底背离) ──
+    # 价格创新低 vs RSI 没创新低
+    rsi_col = df["rsi_14"].values if "rsi_14" in df.columns else None
+    if rsi_col is not None and not np.isnan(rsi_col[-1]):
+        # 过去 10 天内有没有价格新低但 RSI 没新低
+        last10_low = np.min(lows[-10:])
+        last10_rsi_min = np.min([r for r in rsi_col[-10:] if not np.isnan(r)])
+        price_made_new_low = lows[-1] == last10_low
+        rsi_not_new_low = (not np.isnan(rsi_col[-1])) and rsi_col[-1] > last10_rsi_min + 3
+        f3_hit = price_made_new_low and rsi_not_new_low
+        f3_score = 80 if f3_hit else 20
+    else:
+        f3_hit = False; f3_score = 30
+    
+    # ── F4: RSI 拐头 ──
+    if rsi_col is not None and n >= 4:
+        curr_rsi = rsi_col[-1]
+        past_min_rsi = np.min([r for r in rsi_col[-7:] if not np.isnan(r)])
+        rsi_surge = curr_rsi - past_min_rsi if not np.isnan(curr_rsi) else 0
+        rsi_was_oversold = past_min_rsi < 30
+        f4_hit = rsi_was_oversold and rsi_surge >= 5
+        f4_score = max(0, min(100, rsi_surge * 15)) if rsi_was_oversold else 10
+    else:
+        f4_hit = False; f4_score = 20
+    
+    # ── F5: 首阳确认 ──
+    # 连跌 2+ 天后收出涨幅 > 1% 的阳线
+    body_pct = (closes - opens) / opens * 100
+    cons_down_now = 0
+    for i in range(n-1, -1, -1):
+        if body_pct[i] < 0: cons_down_now += 1
+        else: break
+    today_body_pct = body_pct[-1]
+    prev_cons_down = cons_down_now  # 今天收盘后统计
+    # 昨天之前连跌了多少天
+    prev_cons_down_before_today = 0
+    for i in range(n-2, -1, -1):
+        if body_pct[i] < 0: prev_cons_down_before_today += 1
+        else: break
+    # 今天是不是首阳? 即昨天之前连跌 + 今天收阳
+    f5_hit = (prev_cons_down_before_today >= 2) and (today_body_pct > 1.0)
+    f5_score = min(100, 50 + prev_cons_down_before_today * 10) if f5_hit else max(0, 30 - prev_cons_down_before_today * 5)
+    
+    # ── F6: 布林下轨支撑 ──
+    bb_pct = df["bb_pct_b"].iloc[-1] if "bb_pct_b" in df.columns else 0.5
+    # %B = (close - lower) / (upper - lower). 触碰下轨 = %B ≈ 0
+    # 现在 %B 是多少? 如果之前 < 0.05 现在 > 0.1 = 反弹
+    bb_pct_prev = df["bb_pct_b"].iloc[-3] if ("bb_pct_b" in df.columns and n >= 3) else 0.5
+    f6_hit = bb_pct_prev < 0.15 and bb_pct > 0.15
+    f6_score = max(0, min(100, (0.3 - bb_pct_prev) * 300)) if bb_pct_prev < 0.3 else 10
+    
+    # ── F7: 历史共振 (回测相似形态) ──
+    # 扫 lookback 天, 找"当时满足 4+ 个因子"的日子, 看次日涨跌
+    f_sim_hits = []  # 每个历史点满足了几个因子
+    for i in range(20, n - 5):
+        # 临时子集
+        sub = df.iloc[:i+1].reset_index(drop=True)
+        sub_close = sub["close"].values
+        sub_high = sub["high"].values
+        sub_low = sub["low"].values
+        sub_vol = sub["volume"].values.astype(float) if "volume" in sub.columns else np.ones(len(sub))
+        sub_open = sub["open"].values
+        sub_body = (sub_close - sub_open) / sub_open * 100
+        
+        sim_hits = 0
+        # 简化版因子 (只算当日, 不依赖未来)
+        # 1. oversell 近似: 5日跌幅 + RSI
+        cr5_sim = (sub_close[-1] / sub_close[-6] - 1) * 100 if len(sub_close) > 5 else 0
+        rsi_sim = sub["rsi_14"].iloc[-1] if "rsi_14" in sub.columns else 50
+        if cr5_sim < -3 or rsi_sim < 35: sim_hits += 1
+        # 2. 缩量
+        sub_vol_ma5 = np.mean(sub_vol[-5:]) if len(sub_vol) >= 5 else sub_vol[-1]
+        if sub_vol[-1] < sub_vol_ma5 * 0.6: sim_hits += 1
+        # 3. RSI 拐头
+        if "rsi_14" in sub.columns and len(sub) >= 4:
+            rsi_past_min = min(r for r in sub["rsi_14"].iloc[-7:].values if not np.isnan(r))
+            curr_r = sub["rsi_14"].iloc[-1]
+            if curr_r - rsi_past_min > 3 and rsi_past_min < 35: sim_hits += 1
+        # 4. 首阳
+        cons_d = 0
+        for j in range(len(sub_body)-2, -1, -1):
+            if sub_body[j] < 0: cons_d += 1
+            else: break
+        if cons_d >= 2 and sub_body[-1] > 0.5: sim_hits += 1
+        # 5. 布林下轨
+        if "bb_pct_b" in sub.columns and sub["bb_pct_b"].iloc[-1] < 0.25: sim_hits += 1
+        
+        f_sim_hits.append((i, sim_hits))
+    
+    # 统计: 满足 3+ 个因子的日子, 次日涨跌
+    backtest_samples = []
+    for idx, sim_h in f_sim_hits:
+        if sim_h >= 3 and idx + 1 < n:
+            next_ret = (closes[idx + 1] / closes[idx] - 1) * 100
+            hit = next_ret > 0
+            date_str = str(df["date"].iloc[idx])[:10]
+            backtest_samples.append((date_str, round(next_ret, 2), hit, sim_h))
+    
+    bt_total = len(backtest_samples)
+    bt_hit = sum(1 for s in backtest_samples if s[2])
+    bt_hit_rate = bt_hit / bt_total * 100 if bt_total > 0 else 50
+    f7_score = bt_hit_rate if bt_total >= 5 else 50
+    
+    # ── 综合 7 因子打分 (按主流框架权重) ──
+    weights = {
+        "F1_超跌状态": 0.25,   # 跌够了 25%
+        "F2_缩量程度": 0.15,   # 量能 15%
+        "F3_量价背离": 0.15,   # 背离 15%
+        "F4_RSI拐头": 0.15,    # RSI 15%
+        "F5_首阳确认": 0.12,   # 承接 12%
+        "F6_布林支撑": 0.08,   # 布林 8%
+        "F7_历史共振": 0.10,   # 历史 10%
+    }
+    
+    factor_scores = {
+        "F1_超跌状态": f1_score,
+        "F2_缩量程度": f2_score,
+        "F3_量价背离": f3_score,
+        "F4_RSI拐头": f4_score,
+        "F5_首阳确认": f5_score,
+        "F6_布林支撑": f6_score,
+        "F7_历史共振": f7_score,
+    }
+    
+    factor_hit = {
+        "F1_超跌状态": f1_hit,
+        "F2_缩量程度": f2_hit,
+        "F3_量价背离": f3_hit,
+        "F4_RSI拐头": f4_hit,
+        "F5_首阳确认": f5_hit,
+        "F6_布林支撑": f6_hit,
+        "F7_历史共振": bt_hit_rate >= 60,
+    }
+    
+    score = sum(factor_scores[k] * weights[k] for k in weights)
+    score = round(score, 1)
+    
+    # ── 标签 ──
+    total_hits = sum(1 for v in factor_hit.values() if v)
+    if score >= 70 and total_hits >= 5:
+        label = "🟢 极大概率反弹"
+        action = "🔥 可积极承接, 反弹概率 > 70%"
+    elif score >= 55 and total_hits >= 4:
+        label = "🟢 大概率反弹"
+        action = "✅ 可以试仓, 设好止损"
+    elif score >= 40:
+        label = "🟡 可能反弹"
+        action = "⚠️ 轻仓试探, 确认后加码"
+    elif score >= 25:
+        label = "🟠 超跌但不确定"
+        action = "⏸️ 观望为主, 等首阳确认"
+    elif oversell_score <= 35:
+        label = "🔴 超跌但可能继续跌"
+        action = "⚠️ 熊市不言底, 别抄底接飞刀"
+    else:
+        label = "⚪ 中性 (非超跌状态)"
+        action = "📊 观望"
+    
+    # ── 因子详情 ──
+    factor_details = [
+        {
+            "key": "F1_超跌状态", "name": "超跌状态", "weight": "25%",
+            "value": f"超跌分={oversell_score:.1f} 状态={oversell_label}",
+            "hit": f1_hit, "desc": "跌够了是反弹的前提 — 超跌分≤35 视为跌透"
+        },
+        {
+            "key": "F2_缩量程度", "name": "缩量程度", "weight": "15%",
+            "value": f"今日量/5日均量={vol_ratio:.2f}×",
+            "hit": f2_hit, "desc": "抛压衰竭信号 — 量缩到50%以下说明没人卖了"
+        },
+        {
+            "key": "F3_量价背离", "name": "量价背离", "weight": "15%",
+            "value": f"{'价格新低但RSI没新低' if f3_hit else '无背离信号'}",
+            "hit": f3_hit, "desc": "经典底背离 — 价格创新低但RSI没创新低, 空头力竭"
+        },
+        {
+            "key": "F4_RSI拐头", "name": "RSI拐头", "weight": "15%",
+            "value": f"RSI从{last10_rsi_min:.0f}回升到{curr_rsi:.0f}(+{rsi_surge:.0f})" if rsi_col is not None else "RSI数据缺失",
+            "hit": f4_hit, "desc": "RSI<30 后回升 5 点以上 — 动能从空转多"
+        },
+        {
+            "key": "F5_首阳确认", "name": "首阳确认", "weight": "12%",
+            "value": f"连跌{prev_cons_down_before_today}天后收阳 {today_body_pct:+.2f}%" if f5_hit else f"连跌{prev_cons_down_before_today}天但未收阳",
+            "hit": f5_hit, "desc": "连跌 2+ 天后首根阳线 + 涨幅>1% — 多头开始反击"
+        },
+        {
+            "key": "F6_布林支撑", "name": "布林下轨支撑", "weight": "8%",
+            "value": f"%B从 {bb_pct_prev:.2f} → {bb_pct:.2f}",
+            "hit": f6_hit, "desc": "价格触布林下轨(%B<0.15)后回升到轨内 — 有支撑"
+        },
+        {
+            "key": "F7_历史共振", "name": "历史共振", "weight": "10%",
+            "value": f"回测{bt_total}次 次日上涨率={bt_hit_rate:.0f}%",
+            "hit": bt_hit_rate >= 60, "desc": f"过去{lookback}天相似形态次日上涨率{(bt_hit_rate):.0f}% — {'历史支持反弹' if bt_hit_rate >= 60 else '历史反弹概率一般'}"
+        },
+    ]
+    
+    return {
+        "score": score,
+        "label": label,
+        "action": action,
+        "factors": factor_details,
+        "backtest": {
+            "total": bt_total, "hit": bt_hit, "hit_rate": round(bt_hit_rate, 1),
+            "samples": backtest_samples[-20:]  # 最近 20 个样本
+        },
+        "hits": total_hits,
+        "oversell_score": oversell_score,
+        "vol_ratio": round(vol_ratio, 3),
+        "rsi_curr": round(curr_rsi, 1) if rsi_col is not None else None,
+    }
+
+
+# ═══════════════════════════════════════════════════════════════
+# 🦅 奇迹日识别 — 5维度量化模型
+# ═══════════════════════════════════════════════════════════════
+
+def identify_miracle_day(df_daily, target_date=None):
+    """
+    5 维度奇迹日识别 — 判断某一天是否是大奇迹日
+    
+    定义: 大奇迹日 = 早盘强势特征 + 全天大涨 (历史上能改变短期趋势的关键日)
+    
+    维度 (参考华泰金工《行情"奇点"识别与跟踪》):
+    ┌─────────────────────────────────────────────────────────┐
+    │ D1 高开幅度 (20%)    — 开盘涨幅 vs 昨日收盘             │
+    │ D2 早盘承接 (25%)    — 10:00 前是否持续上涨不回落        │
+    │ D3 5min阳线比 (20%)  — 早盘 5min K线阳线占比            │
+    │ D4 量能放大 (20%)    — 全天量/20日均量                   │
+    │ D5 全天涨幅 (15%)    — 收盘涨幅                          │
+    └─────────────────────────────────────────────────────────┘
+    
+    评分 ≥ 60 且 D2+D3 同时命中 → 🦅 大奇迹日
+    评分 ≥ 45 且 D2 命中 → 🟡 可能是奇迹日
+    
+    Returns:
+        dict {date, score, label, dimensions: [{name, value, hit, weight, desc, detail}], reason}
+    """
+    import pandas as pd, numpy as np
+    
+    if target_date is None:
+        target_date = df_daily["date"].iloc[-1]
+    target_date = str(target_date)[:10]
+    
+    # 找到目标日 + 前一日
+    df_d = df_daily.copy()
+    df_d["date_str"] = df_d["date"].astype(str).str[:10]
+    row_idx = df_d[df_d["date_str"] == target_date].index
+    if len(row_idx) == 0:
+        return {"score": 0, "label": f"❌ 找不到 {target_date} 的数据",
+                "reason": "日期不在 K 线覆盖范围内", "dimensions": [], "date": target_date}
+    
+    i = row_idx[0]
+    if i == 0:
+        return {"score": 0, "label": f"❌ {target_date} 是第一根K线, 无前日参考",
+                "reason": "需要前一日数据才能计算高开", "dimensions": [], "date": target_date}
+    
+    today = df_d.iloc[i]
+    yest = df_d.iloc[i-1]
+    
+    o = float(today["open"]); h = float(today["high"]); l = float(today["low"])
+    c = float(today["close"]); v = float(today.get("volume", 0))
+    yc = float(yest["close"])
+    
+    # ── D1: 高开幅度 (20%) ──
+    gap_pct = (o - yc) / yc * 100
+    # 理想奇迹日: 高开 0.5-2% (太高容易低走, 太低不够强势)
+    if 0.3 <= gap_pct <= 2.0:
+        d1_hit = True
+        d1_score = 100
+    elif 0 <= gap_pct < 0.3:
+        d1_hit = False; d1_score = 50
+    elif 2.0 < gap_pct <= 4.0:
+        d1_hit = False; d1_score = 70  # 高开太多反而有风险
+    elif gap_pct < 0:
+        d1_hit = False; d1_score = 20  # 低开
+    else:
+        d1_hit = False; d1_score = 40
+    
+    # ── D2: 早盘承接 (25%) — 用 pattern + body_pct 推断 ──
+    pattern = str(today.get("pattern", ""))
+    high_slot = str(today.get("high_slot", "—"))
+    body_pct = (c - o) / o * 100
+    gap_check = gap_pct > 0  # 高开
+    
+    # 高开高走 + 实体 > 1% = 承接强
+    d2_hit = ("高开高走" in pattern) and body_pct > 0.5
+    if d2_hit:
+        d2_score = 100
+    elif "高开高走" in pattern:
+        d2_score = 75
+    elif "低开高走" in pattern and body_pct > 0.5:
+        d2_score = 70  # 低开高走也是承接好
+    elif "低开高走" in pattern:
+        d2_score = 60
+    elif "高开低走" in pattern:
+        d2_score = 20
+    else:
+        d2_score = 40
+    
+    # ── D3: 5min 阳线比 (20%) — 用 body_pct + 大盘对比推断 ──
+    rel_pct = today.get("rel_pct", 0)
+    if pd.isna(rel_pct): rel_pct = 0
+    
+    d3_hit = (body_pct > 1.0) and (rel_pct > 0)
+    if d3_hit:
+        d3_score = 100
+    elif body_pct > 0:
+        d3_score = 65
+    else:
+        d3_score = 30
+    
+    # ── D4: 量能放大 (20%) ──
+    vol_ma20 = df_d["volume"].iloc[max(0,i-20):i+1].astype(float).mean()
+    vol_ratio = v / vol_ma20 if vol_ma20 > 0 else 1.0
+    
+    d4_hit = vol_ratio >= 1.2
+    if vol_ratio >= 1.5: d4_score = 100
+    elif vol_ratio >= 1.2: d4_score = 80
+    elif vol_ratio >= 0.8: d4_score = 50
+    else: d4_score = 25
+    
+    # ── D5: 全天涨幅 (15%) ──
+    full_pct = (c - yc) / yc * 100
+    
+    d5_hit = full_pct >= 2.0
+    if full_pct >= 5.0: d5_score = 100
+    elif full_pct >= 3.0: d5_score = 85
+    elif full_pct >= 2.0: d5_score = 70
+    elif full_pct >= 1.0: d5_score = 50
+    elif full_pct >= 0: d5_score = 30
+    else: d5_score = 10
+    
+    # ── 综合得分 ──
+    weights = {"D1": 0.20, "D2": 0.25, "D3": 0.20, "D4": 0.20, "D5": 0.15}
+    score = round(d1_score*weights["D1"] + d2_score*weights["D2"] + d3_score*weights["D3"] + d4_score*weights["D4"] + d5_score*weights["D5"], 1)
+    
+    total_hits = sum([d1_hit, d2_hit, d3_hit, d4_hit, d5_hit])
+    
+    if score >= 60 and d2_hit and d3_hit:
+        label = "🦅🦅🦅 大奇迹日!!!"
+    elif score >= 55 and total_hits >= 4:
+        label = "🦅🦅 大概率奇迹日"
+    elif score >= 45 and total_hits >= 3:
+        label = "🦅 可能是奇迹日"
+    elif score >= 35:
+        label = "🟡 偏强但不够"
+    else:
+        label = "⚪ 普通交易日"
+    
+    # ── 原因分析 ──
+    reasons = []
+    if d1_hit:
+        reasons.append(f"✅ 理想高开 {gap_pct:+.2f}% (0.3-2% 是奇迹日黄金区间)")
+    else:
+        reasons.append(f"{'⚠️' if abs(gap_pct) > 0.5 else 'ℹ️'} 高开 {gap_pct:+.2f}% ({'太高易低走' if gap_pct > 2 else '低开' if gap_pct < 0 else '偏低'})")
+    
+    if d2_hit:
+        reasons.append(f"✅ 早盘承接强: {pattern} + 高点在{high_slot[:5]}")
+    else:
+        reasons.append(f"{'⚠️' if d2_score < 50 else 'ℹ️'} 早盘承接一般: 形态={pattern[:8]} 高点={high_slot[:5]}")
+    
+    if d3_hit:
+        reasons.append(f"✅ 5min阳线密集: 收阳 {body_pct:+.2f}% + 相对大盘 {rel_pct:+.2f}%")
+    else:
+        reasons.append(f"{'⚠️' if d3_score < 50 else 'ℹ️'} 阳线比一般: 实体 {body_pct:+.2f}%")
+    
+    if d4_hit:
+        reasons.append(f"✅ 量能放大 {vol_ratio:.2f}× (20日均量)")
+    else:
+        reasons.append(f"{'⚠️' if vol_ratio < 0.8 else 'ℹ️'} 量能 {vol_ratio:.2f}× ({'缩量' if vol_ratio < 0.8 else '温和'})")
+    
+    if d5_hit:
+        reasons.append(f"✅ 全天涨幅 {full_pct:+.2f}% ≥ 2%")
+    else:
+        reasons.append(f"{'⚠️' if full_pct < 0 else 'ℹ️'} 全天涨幅 {full_pct:+.2f}%")
+    
+    # 关键判断
+    if score >= 60 and d2_hit and d3_hit:
+        key_msg = "🔥 核心三要素全中! 高开承接+早盘阳线+量能配合 = 典型大奇迹日"
+    elif d2_hit and d3_hit and not d1_hit:
+        key_msg = "✅ 承接+阳线都有, 但高开不理想 — 低开高走型奇迹日"
+    elif score >= 45:
+        key_msg = "⚡ 接近奇迹日阈值, 差一点"
+    else:
+        key_msg = "📊 不太像奇迹日"
+    
+    dimensions = [
+        {"key": "D1_高开幅度", "name": "D1 高开幅度", "weight": "20%",
+         "value": f"{gap_pct:+.2f}% (open={o:.2f} vs 昨收={yc:.2f})",
+         "hit": d1_hit, "score": d1_score,
+         "desc": "高开 0.3-2% 是奇迹日黄金区间 — 太低不强势, 太高容易低走",
+         "detail": f"昨日收盘 {yc:.2f} → 今日开盘 {o:.2f} → 高开 {gap_pct:+.2f}%"},
+        {"key": "D2_早盘承接", "name": "D2 早盘承接", "weight": "25%",
+         "value": f"形态={pattern[:10]} 高点={high_slot[:5]}",
+         "hit": d2_hit, "score": d2_score,
+         "desc": "高开高走 + 高点在上午(09-11点) = 多头持续进攻, 不是冲高回落",
+         "detail": f"今日形态 {pattern} + 高点时段 {high_slot[:8]}"},
+        {"key": "D3_5min阳线比", "name": "D3 5min阳线比", "weight": "20%",
+         "value": f"实体={body_pct:+.2f}% 相对大盘={rel_pct:+.2f}%",
+         "hit": d3_hit, "score": d3_score,
+         "desc": "实体涨幅>1% + 跑赢大盘 → 早盘5min K线大概率阳线密集",
+         "detail": f"开盘 {o:.2f} → 收盘 {c:.2f} → 实体 {body_pct:+.2f}%"},
+        {"key": "D4_量能放大", "name": "D4 量能放大", "weight": "20%",
+         "value": f"{vol_ratio:.2f}× (20日均量={vol_ma20:.0f})",
+         "hit": d4_hit, "score": d4_score,
+         "desc": "量能 ≥ 1.2× 20日均量 → 有增量资金进场配合",
+         "detail": f"今日成交 {v:.0f} vs 20日均 {vol_ma20:.0f} → 放大 {vol_ratio:.1%}"},
+        {"key": "D5_全天涨幅", "name": "D5 全天涨幅", "weight": "15%",
+         "value": f"{full_pct:+.2f}%",
+         "hit": d5_hit, "score": d5_score,
+         "desc": "全天涨幅 ≥ 2% 才算有赚钱效应, 能吸引跟风资金",
+         "detail": f"昨收 {yc:.2f} → 今收 {c:.2f} → 涨 {full_pct:+.2f}%"},
+    ]
+    
+    return {
+        "date": target_date,
+        "score": score,
+        "label": label,
+        "reason": key_msg,
+        "dimensions": dimensions,
+        "reasons": reasons,
+        "hits": total_hits,
+        "full_pct": round(full_pct, 2),
+        "gap_pct": round(gap_pct, 2),
+        "pattern": pattern,
+        "volume_ratio": round(vol_ratio, 2),
+        "high_slot": high_slot,
+    }
+
+
+def scan_miracle_days(df_daily, days=60):
+    """扫描最近 N 天, 找出所有奇迹日"""
+    import pandas as pd
+    
+    results = []
+    df = df_daily.tail(days).reset_index(drop=True)
+    
+    for i in range(1, len(df)):
+        date_str = str(df.iloc[i]["date"])[:10]
+        try:
+            r = identify_miracle_day(df, target_date=date_str)
+            if r["score"] >= 45:
+                results.append(r)
+        except Exception:
+            pass
+    
+    # 按分数排序
+    results.sort(key=lambda x: x["score"], reverse=True)
+    return results
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1597,6 +2163,18 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     analyze_btn = ttk.Button(row2, text="▶ 开始统计", width=12)
     analyze_btn.pack(side=tk.RIGHT, padx=6)
 
+    miracle_btn = tk.Button(row2, text="🦅 奇迹日", width=8,
+                            bg="#FFFFFF", fg="#E65100", activebackground="#FFF3E0",
+                            highlightbackground="#FB8C00", highlightthickness=2,
+                            font=("", 10, "bold"), cursor="hand2")
+    miracle_btn.pack(side=tk.RIGHT, padx=4)
+
+    rebound_btn = tk.Button(row2, text="🎯 反弹信号", width=12,
+                            bg="#FFFFFF", fg="#2E7D32", activebackground="#E8F5E9",
+                            highlightbackground="#4CAF50", highlightthickness=2,
+                            font=("", 10, "bold"), cursor="hand2")
+    rebound_btn.pack(side=tk.RIGHT, padx=4)
+
     predict_btn = tk.Button(row2, text="🔮 明日推断", width=12,
                             bg="#FFFFFF", fg="black", activebackground="#F5F5F5",
                             highlightbackground="#7B1FA2", highlightthickness=2,
@@ -2002,6 +2580,269 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
   但如果同时出现 🚨严重超买标签 → 坚决不追高!
 """,
             },
+            "ma_score": {
+                "title": "📈 均线分 — 站上 MA1/2/5/10/20/60 的得分",
+                "color": "#1565C0",
+                "content": """
+═══════════════════════════════════
+均线分 = 站上的 MA 数量 × 10
+═══════════════════════════════════
+
+MA 列表 (6 条):
+  MA1   = 1 日均线 (≈ 昨收, 接近)
+  MA2   = 2 日均线
+  MA5   = 5 日均线 (周线级别)
+  MA10  = 10 日均线 (半月级别)
+  MA20  = 20 日均线 (月线, 牛熊分界)
+  MA60  = 60 日均线 (季线, 大趋势)
+
+═══════════════════════════════════
+计算方式:
+  对每条 MA: 若 今日收盘价 > MA值 → +1 条
+  均线分 = 站上条数 × 10 (满分 60)
+
+═══════════════════════════════════
+解读:
+  50-60分  → 多头强势, 几乎所有均线都站上 → 主升浪
+  30-40分  → 中等偏多, 站上周线/月线 → 可持股
+  10-20分  → 偏空, 只站上短期 MA → 反弹性质
+   0 分   → 全线破位 → 极弱, 坚决回避
+
+⚠️ 注意:
+  MA60 需要 60 天数据, 新股/次新股可能是 NaN
+  MA1 和 MA2 敏感度极高, 噪音大
+  MA20/MA60 更有趋势参考价值
+""",
+            },
+            "climb": {
+                "title": "🔥 爬上均线 — 当日首次上穿 MA (金叉信号)",
+                "color": "#2E7D32",
+                "content": """
+═══════════════════════════════════
+爬上均线 (Cross-Up / 金叉)
+═══════════════════════════════════
+
+定义: 今日收盘价 从下方 穿越 MA_P 到上方
+
+条件 (同时满足):
+  昨收 < MA_P[昨日]    → 昨天还在均线下方
+  今收 > MA_P[今日]    → 今天跳到均线上方
+
+═══════════════════════════════════
+爬上的 MA 组合示例:
+  "爬5"       → 仅爬上 MA5
+  "爬5/10"    → 同时爬上 MA5 和 MA10 (双金叉, 强信号!)
+  "爬5/10/20" → 三线齐上穿 (爆发级信号! 主力大规模进场)
+
+═══════════════════════════════════
+实战意义:
+  爬上 MA5   → 短线反弹启动
+  爬上 MA10  → 半月级别反弹, 更可靠
+  爬上 MA20  → 月线级别趋势反转! 最有价值
+  爬上 MA60  → 季线级别牛熊转换, 罕见但极重要
+
+🚀 最强信号: 同时爬上 MA5 + MA10 + MA20
+  = 三线金叉共振, 往往对应一波主升浪起点
+
+⚠️ 假突破过滤:
+  爬上后次日又跌回均线下方 = 假突破
+  最好配合成交量放大验证
+""",
+            },
+            "ma_trend": {
+                "title": "📊 均线排列 — 多空趋势判定",
+                "color": "#6A1B9A",
+                "content": """
+═══════════════════════════════════
+均线排列 (MA5 / MA10 / MA20 / MA60)
+═══════════════════════════════════
+
+判定规则:
+  🔥多头排列  → MA5 > MA10 > MA20 > MA60
+     = 完美多头, 趋势最强, 主升浪
+  ❄️空头排列  → MA5 < MA10 < MA20 < MA60
+     = 完美空头, 下跌趋势中, 坚决回避
+  📈短中期多头 → MA5 > MA10 > MA20 (MA60 没确认)
+     = 反弹初期, 还没完全反转
+  📉短中期空头 → MA5 < MA10 < MA20
+     = 回调中, 还没跌透
+  ➡️交叉震荡  → 均线互相缠绕
+     = 震荡市, 无明显趋势
+
+═══════════════════════════════════
+多头排列的威力:
+  股票进入多头排列后, 往往有 30%-50% 涨幅空间
+  这是技术分析中胜率最高的形态之一
+
+识别方式:
+  🔥🔥🔥 完美多头排列 + 爬上 MA20/60 = 最佳买点
+""",
+            },
+            # ═══════════════════════════════════════
+            # 🆕 资金流帮助 topic
+            # ═══════════════════════════════════════
+            "net_mf": {
+                "title": "💰 主力净流入 — 数据来源 & 如何理解",
+                "color": "#E65100",
+                "content": """
+═══════════════════════════════════
+  一、数据来源
+═══════════════════════════════════
+
+  【个股】: akshare.stock_individual_fund_flow
+           → 东方财富主力资金接口
+           → 单位: 元 (渲染时 ÷1亿 显示)
+           → 字段: "主力净流入-净额"
+
+  【指数/大盘】: akshare.stock_market_fund_flow
+           → 东方财富全市场资金接口
+           → 单位: 元 (渲染时 ÷1亿 显示)
+           → 字段: "主力净流入-净额"
+
+  ⚠️ 数据源只有东方财富 (akshare)
+     偶尔接口限流 → 数据暂时为 0 → 等待恢复
+
+═══════════════════════════════════
+  二、量级参考 (大致多少)
+═══════════════════════════════════
+
+  【个股】正常量级: 0.1亿 ~ 5亿
+    · 小盘股: 0.1-0.5亿/天
+    · 中盘股: 0.5-2亿/天
+    · 大盘股 (茅台/宁德): 2-10亿/天
+    · 极端行情 (涨跌停): 可能 ±10亿
+
+  【大盘指数】正常量级: 500亿 ~ 2000亿
+    · 震荡日: 300-800亿
+    · 大奇迹日 (2026-11-27): 1076亿
+    · 暴跌日: -500~-1000亿
+
+  ⚠️ 如果个股显示超过 100 亿 → 肯定有问题!
+     大概率是接口返回了"全市场口径"的数据
+
+═══════════════════════════════════
+  三、如何理解主力净流入
+═══════════════════════════════════
+
+  📌 定义: 超大单 + 大单 买入额 − 卖出额
+
+  📌 资金类型分层 (东方财富):
+    · 超大单 ≥ 100万/笔
+    · 大单  20-100万/笔
+    · 中单  5-20万/笔
+    · 小单  < 5万/笔 (散户)
+
+  📌 市场平衡: 超大单+大单 = 中单+小单 的相反数
+    即: 主力净流入 ≈ − (散户净流入)
+    主力流入 → 散户流出 (接盘)
+    主力流出 → 散户流入 (套牢)
+
+═══════════════════════════════════
+  四、实战判断口诀
+═══════════════════════════════════
+
+  ✅ 主力净流入 + 股价上涨 → 上涨健康, 可追
+  ✅ 主力净流入 + 股价下跌 → 洗盘吸筹, 低吸机会
+  ❌ 主力净流出 + 股价上涨 → 散户接盘, 谨防回落
+  ❌ 主力净流出 + 股价下跌 → 主力出货, 远离
+
+  🔑 连续 3 天主力净流入 → 大概率有行情
+  🔑 连续 3 天主力净流出 → 大概率下跌通道
+  🔑 单日 ±200% 异动 → 警惕诱多/诱空
+
+═══════════════════════════════════
+  五、常见误区
+═══════════════════════════════════
+
+  ❌ 误区1: "主力净流入 = 股价一定涨"
+     ✅ 错! 主力也会被套牢。看连续3-5天趋势
+
+  ❌ 误区2: "大单净额 = 主力净流入"
+     ✅ 主力 = 超大单+大单。大单净额只算大单, 不含超大单
+
+  ❌ 误区3: "流出越多越跌"
+     ✅ 极端流出日往往是散户恐慌砸盘, 反而可能是底部
+
+  ❌ 误区4: "个股和大盘资金流可以比较"
+     ✅ 不能! 个股是单票口径, 大盘是全市场口径, 量级差1000倍
+""",
+            },
+            "big_net": {
+                "title": "💵 大单净额 — 超大单 + 大单 合计",
+                "color": "#880E4F",
+                "content": """
+═══════════════════════════════════
+  一、数据来源 & 计算公式
+═══════════════════════════════════
+
+  公式: 大单净额 = 超大单净流入 + 大单净流入
+
+  【个股】: akshare.stock_individual_fund_flow
+    · "超大单净流入-净额" (单笔 ≥ 100万)
+    · "大单净流入-净额"   (单笔 20-100万)
+
+  【大盘】: akshare.stock_market_fund_flow
+    · 同上, 全市场汇总
+
+  ⚠️ 和"主力净流入"关系:
+    主力净流入 = 大单净额 (几乎相等!)
+    因为"主力"定义就是 超大单+大单
+    所以这两列数据应该几乎一样
+
+═══════════════════════════════════
+  二、量级参考
+═══════════════════════════════════
+
+  【个股】: 同上主力净流入, 正常 0.1-5亿/天
+  【大盘】: 同主力净流入, 正常 500-2000亿/天
+
+═══════════════════════════════════
+  三、大单 vs 主力的细微差异
+═══════════════════════════════════
+
+  📌 理论上应该完全相等
+     但 akshare 偶尔会出现 ±1-2% 的小差异
+     可能是接口内部四舍五入导致
+
+  📌 如果两列数据差很大 (>50%)
+     → 说明数据源接口返回有问题
+     → 刷新一次或等待接口恢复
+
+═══════════════════════════════════
+  四、如何理解大单净额的变化
+═══════════════════════════════════
+
+  📈 大单净额持续流入 (连续3天+)
+     → 机构/游资在悄悄建仓
+     → 股价可能还在低位, 是布局机会
+
+  📉 大单净额持续流出 (连续3天+)
+     → 机构在减仓/出货
+     → 即使股价没跌, 也要警惕补跌风险
+
+  🔄 大单净额大幅波动 (±100% 日变化)
+     → 多空博弈激烈
+     → 短期容易有大波动, 控制仓位
+
+  🧐 大单流入 + 中单/小单流出
+     → 主力接盘散户抛压
+     → 行情有望延续 (健康上涨)
+
+  🚨 大单流出 + 中单/小单流入
+     → 主力派发, 散户接盘
+     → 上涨不可持续, 见好就收
+
+═══════════════════════════════════
+  五、数据可信度说明
+═══════════════════════════════════
+
+  ✅ 数据来源: 东方财富 (akshare) — 国内最权威的资金流数据之一
+  ✅ 盘后更新: 每天 16:00 后数据完整, 盘中为实时估算
+  ⚠️ 限流提示: akshare 接口偶尔会因高频调用被限流
+     → 此时数据显示 0, 等待几分钟自动恢复
+  ⚠️ 数据口径: 以成交时的大单/超大单统计, 不包含未成交挂单
+""",
+            },
         }
 
         info = helps.get(topic, {"title": "帮助", "color": "#333", "content": ""})
@@ -2042,11 +2883,32 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
         ("index_pattern", "大盘形态",     None,      90),
         ("rel_pct",       "相对大盘 ❓",  "rel",     90),
         ("next_pct",      "次日涨跌 ❓",  "next",    90),
-        ("net_mf",        "💰主力净流入", None,     110),
-        ("big_net",       "💵大单净额",   None,     110),
+        ("net_mf",        "💰主力净流入(亿)❓", "net_mf",  150),
+        ("big_net",       "💵大单净额(亿)❓",   "big_net", 150),
+        ("ma_score",      "📈均线分 ❓",  "ma_score", 75),
+        ("ma_above_cnt",  "站上/60",     None,       55),
+        ("climb_label",   "🔥爬上 ❓",    "climb",    120),
+        ("ma_trend",      "均线排列 ❓",  "ma_trend", 110),
     ]
     cols2 = tuple(c[0] for c in col_defs)
-    tv2 = ttk.Treeview(tab2, columns=cols2, show="headings", height=20)
+
+    # ═══════════════════════════════════
+    # 🆕 Treeview + 水平/垂直双滚动条
+    # ═══════════════════════════════════
+    tv_frame = tk.Frame(tab2, bg="#FFFDE7")
+    tv_frame.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+    tv2 = ttk.Treeview(tv_frame, columns=cols2, show="headings", height=20)
+    vsb2 = ttk.Scrollbar(tv_frame, orient="vertical", command=tv2.yview)
+    hsb2 = ttk.Scrollbar(tv_frame, orient="horizontal", command=tv2.xview)
+    tv2.configure(yscrollcommand=vsb2.set, xscrollcommand=hsb2.set)
+
+    # grid 布局: Treeview 占主区域, 右侧纵向滚动条, 底部横向滚动条
+    tv2.grid(row=0, column=0, sticky="nsew")
+    vsb2.grid(row=0, column=1, sticky="ns")
+    hsb2.grid(row=1, column=0, sticky="ew")
+    tv_frame.rowconfigure(0, weight=1)
+    tv_frame.columnconfigure(0, weight=1)
 
     # 帮助 topic 映射: key → topic
     col_topic_map = {c[0]: c[2] for c in col_defs}
@@ -2070,7 +2932,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
 
     tv2.bind("<Button-1>", _on_tv2_click)
 
-    tv2.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+    # tv2 已用 grid 布局在 tv_frame, 不要 pack!
 
     # 底部提示
     hint = tk.Frame(tab2, bg="#E3F2FD")
@@ -2091,7 +2953,22 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
             if not win.winfo_exists():
                 print("[📊index_pattern] win 已销毁, 跳过渲染", flush=True)
                 return
-            print(f"[📊index_pattern] 🎨 开始渲染: df={len(df)}行, stats_days={stats.get('total_days','?')}", flush=True)
+            # 🆕 DEBUG: 打印 df 里有没有资金流列
+            has_mf = "net_mf" in df.columns and df["net_mf"].sum() != 0
+            has_big = "big_net" in df.columns and df["big_net"].sum() != 0
+            print(f"[📊index_pattern] 🎨 开始渲染: df={len(df)}行, cols_net_mf={'net_mf' in df.columns}, "
+                  f"net_mf_nonzero={int((df.get('net_mf', pd.Series([0]*len(df)))!=0).sum())}, "
+                  f"big_net_nonzero={int((df.get('big_net', pd.Series([0]*len(df)))!=0).sum())}", flush=True)
+            # 🆕 根据数据来源动态改列头标注
+            _dk = str(df.get("_data_kind", pd.Series(["stock"]))).split("\n")[0] if "_data_kind" in df.columns else "stock"
+            # 取实际值 (df 里全是同一个值)
+            _dk_actual = df["_data_kind"].iloc[0] if "_data_kind" in df.columns and len(df) > 0 else "stock"
+            if _dk_actual in ("index", "etf"):
+                tv2.heading("net_mf", text="💰主力净流入(全市场亿)")
+                tv2.heading("big_net", text="💵大单净额(全市场亿)")
+            else:
+                tv2.heading("net_mf", text="💰主力净流入(个股亿)")
+                tv2.heading("big_net", text="💵大单净额(个股亿)")
             win.title(f"📈 指数日走势统计 — {label_text}")
             status_var.set(f"✅ 完成: {label_text} · {stats['total_days']} 天有效数据")
             analyze_btn.config(state="normal")
@@ -2138,6 +3015,32 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
             tv2.delete(*tv2.get_children())
             tail_days = int(win_var.get().replace("天", ""))
             show_df = df.tail(tail_days).reset_index(drop=True)
+
+            # 🆕 硬兜底: 如果 df 里的 net_mf 全 0 (说明 worker 的资金流环节丢了)
+            # 直接在渲染层重新拉一次 market_fund_flow 合并进去!
+            try:
+                _mf_nz = int((show_df.get("net_mf", pd.Series([0]*len(show_df))) != 0).sum())
+                print(f"[📊index_pattern] show_df 资金流: 非零={_mf_nz}/{len(show_df)}", flush=True)
+                if _mf_nz == 0:
+                    print(f"[📊index_pattern] ⚠️ worker 的资金流全 0, 渲染层重新拉 market_fund_flow...", flush=True)
+                    import akshare as _ak2
+                    _mf2 = _ak2.stock_market_fund_flow()
+                    if _mf2 is not None and len(_mf2) > 0:
+                        _mf2["_td"] = pd.to_datetime(_mf2["日期"]).dt.strftime("%Y%m%d")
+                        show_df["_td"] = pd.to_datetime(show_df["date"]).dt.strftime("%Y%m%d")
+                        if "主力净流入-净额" in _mf2.columns:
+                            _m1 = dict(zip(_mf2["_td"], _mf2["主力净流入-净额"].astype(float)))
+                            show_df["net_mf"] = show_df["_td"].map(_m1).fillna(0.0)
+                        if "超大单净流入-净额" in _mf2.columns and "大单净流入-净额" in _mf2.columns:
+                            _mf2["_big"] = (_mf2["超大单净流入-净额"].astype(float) + _mf2["大单净流入-净额"].astype(float))
+                            _m2 = dict(zip(_mf2["_td"], _mf2["_big"]))
+                            show_df["big_net"] = show_df["_td"].map(_m2).fillna(0.0)
+                        show_df.drop(columns=["_td"], inplace=True)
+                        _nz2 = int((show_df.get("net_mf", pd.Series([0]*len(show_df))) != 0).sum())
+                        print(f"[📊index_pattern] ✅ 渲染层兜底成功: 非零={_nz2}/{len(show_df)}", flush=True)
+            except Exception as _e_fb:
+                print(f"[📊index_pattern] ⚠️ 渲染层资金流兜底失败: {_e_fb}", flush=True)
+
             for _, r in show_df.iterrows():
                 nxt = r.get("next_pct", None)
                 nxt_str = f"{nxt * 100:+.2f}%" if nxt and nxt == nxt else "—"
@@ -2167,8 +3070,12 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                         str(r.get("oversell_label", "—")),
                         hs_str, ls_str,
                         r["pattern"], idx_pt, rp_str, nxt_str,
-                        f"{r.get('net_mf', 0):,.0f}千元" if r.get("net_mf", 0) != 0 else "—",
-                        f"{r.get('big_net', 0):,.0f}千元" if r.get("big_net", 0) != 0 else "—"
+                        f"{r.get('net_mf', 0)/100_000_000:.3f}亿" if r.get("net_mf", 0) != 0 else "—",
+                        f"{r.get('big_net', 0)/100_000_000:.3f}亿" if r.get("big_net", 0) != 0 else "—",
+                        int(r.get("ma_score", 0)) if pd.notna(r.get("ma_score")) else "—",
+                        f"{int(r.get('ma_above_cnt', 0)) if pd.notna(r.get('ma_above_cnt')) else 0}/6",
+                        r.get("climb_label", "") or "—",
+                        r.get("ma_trend", "—"),
                 )
                 row_id = tv2.insert("", tk.END, values=vals)
 
@@ -2363,7 +3270,8 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 # ── 图7: 💰 主力净流入柱状图 (近60日, gs[2, 2]) ──
                 ax7 = fig.add_subplot(gs[2, 2])
                 if "net_mf" in df.columns and df["net_mf"].sum() != 0:
-                    _mf60 = df["net_mf"].values.astype(float)[-60:]
+                    _mf60_raw = df["net_mf"].values.astype(float)[-60:]
+                    _mf60 = _mf60_raw / 1e8  # 元 → 亿
                     _mf_x = np.arange(len(_mf60))
                     _mf_colors = ["#D32F2F" if v >= 0 else "#388E3C" for v in _mf60]
                     ax7.bar(_mf_x, _mf60, color=_mf_colors, width=0.8, edgecolor="white", linewidth=0.3)
@@ -2373,8 +3281,8 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                         _mf_ma5 = np.convolve(_mf60, np.ones(5)/5, mode="valid")
                         ax7.plot(np.arange(2, len(_mf60)-2), _mf_ma5, color="#FFC107",
                                  linewidth=1.2, label="MA5", alpha=0.85)
-                    ax7.set_title("💰 主力净流入(千元)", fontsize=11, fontweight="bold")
-                    ax7.set_ylabel("千元")
+                    ax7.set_title("💰 主力净流入(亿元)", fontsize=11, fontweight="bold")
+                    ax7.set_ylabel("亿元")
                     ax7.legend(fontsize=7, loc="upper left")
                     ax7.grid(True, alpha=0.3, axis="y")
                 else:
@@ -3048,17 +3956,28 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     pass
 
     def _auto_detect_kind(code):
-        """根据代码自动判断类型"""
+        """根据代码自动判断类型 (先查预设, 再 fallback)"""
         code = str(code).strip()
-        # 指数代码特征
-        if code.startswith("000") or code.startswith("399") or code.startswith("899"):
+        # 1️⃣ 先查预设列表 — 这才是最准的
+        for _name, _c, _kind in INDEX_PRESETS + ETF_PRESETS:
+            if _c == code:
+                return _kind
+        # 2️⃣ 硬编码指数代码 (防止预设没覆盖)
+        INDEX_HARD = {"000001", "000300", "000905", "000852", "000688",
+                      "399001", "399006", "399005", "399016", "399300",
+                      "899050"}
+        if code in INDEX_HARD:
             return "index"
-        if code.startswith("0006"):  # 科创50
+        # 3️⃣ 纯 startswith 兜底 (深市个股 000xxx 要排除!)
+        if code.startswith("399") or code.startswith("899"):
             return "index"
-        # ETF: 51xxxx/52xxxx (沪市) / 15xxxx/16xxxx (深市) / 58xxxx (科创板)
-        if code.startswith("51") or code.startswith("52") or code.startswith("15") or code.startswith("16") or code.startswith("58"):
+        # ETF: 51/52 (沪) 58 (科创) → 51xxxx 52xxxx 58xxxx
+        if code.startswith(("51", "52", "58")) and len(code) == 6:
             return "etf"
-        # 个股 (60/00/30开头)
+        # 深市 ETF: 15/16 → 15xxxx 16xxxx
+        if code.startswith(("15", "16")) and len(code) == 6:
+            return "etf"
+        # 个股: 60/68 (沪) 00/30/001 (深) 都算
         return "stock"
 
     # 模块级名字→代码缓存 (后台填充)
@@ -3066,15 +3985,72 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
     _name_code_loaded = False
 
     def _ensure_name_cache():
-        """首次调用时从 AKShare 拉全量名字映射"""
+        """首次调用时从 AKShare 拉全量名字映射 (东方财富 → 新浪 → 本地缓存文件)"""
+        nonlocal _name_code_loaded
         if _name_code_loaded:
             return
+        import os as _os
+        _cache_file = _os.path.expanduser("~/.stockyidong_name_cache.json")
         try:
             import akshare as ak
-            df = ak.stock_zh_a_spot_em()
-            # 股票
-            for _, row in df.iterrows():
-                _name_code_cache[row["名称"]] = row["代码"]
+            import json as _json
+            _loaded = False
+            # 1️⃣ 东方财富
+            try:
+                df = ak.stock_zh_a_spot_em()
+                for _, row in df.iterrows():
+                    _name_code_cache[row["名称"]] = row["代码"]
+                _loaded = True
+            except Exception:
+                pass
+            # 2️⃣ 新浪兜底 (注意: 新浪代码带 sh/sz 前缀, 要 strip)
+            if not _loaded:
+                try:
+                    df = ak.stock_zh_a_spot()
+                    for _, row in df.iterrows():
+                        _nm = row["名称"]; _cd = row["代码"]
+                        # 去掉 sh/sz 前缀 (新浪独有)
+                        if _cd.startswith(("sh", "sz", "SH", "SZ")) and len(_cd) == 8:
+                            _cd = _cd[2:]
+                        _name_code_cache[_nm] = _cd
+                    _loaded = True
+                    print(f"[📊index_pattern] ✅ 新浪兜底名字缓存: {len(_name_code_cache)} 个", flush=True)
+                except Exception as _e_sina:
+                    print(f"[📊index_pattern] ⚠️ 新浪名字缓存失败: {_e_sina}", flush=True)
+            # 3️⃣ 本地 JSON 缓存文件 (上次成功的)
+            if not _loaded and _os.path.exists(_cache_file):
+                try:
+                    with open(_cache_file) as _f:
+                        _name_code_cache.update(_json.load(_f))
+                    _loaded = True
+                except Exception:
+                    pass
+            # 4️⃣ 还不行 → 从预设 + 硬编码常见名单
+            if not _loaded:
+                _fallback = {
+                    "贵州茅台": "600519", "五粮液": "000858", "宁德时代": "300750",
+                    "比亚迪": "002594", "中国平安": "601318", "招商银行": "600036",
+                    "兴业银行": "601166", "伊利股份": "600887", "恒瑞医药": "600276",
+                    "中信证券": "600030", "海康威视": "002415", "美的集团": "000333",
+                    "格力电器": "000651", "腾讯控股": "00700", "阿里巴巴": "09988",
+                    "科创50": "000688", "上证指数": "000001", "沪深300": "000300",
+                    "深证成指": "399001", "创业板指": "399006", "中证500": "000905",
+                    "中证1000": "000852", "科创50ETF": "588000", "沪深300ETF": "510300",
+                    "创业板ETF": "159915", "上证指数ETF": "510050",
+                    "京东方A": "000725", "中国中铁": "601390", "紫金矿业": "601899",
+                    "中国石化": "600028", "中国石油": "601857", "中国人寿": "601628",
+                    "中国银行": "601988", "工商银行": "601398", "农业银行": "601288",
+                    "建设银行": "601939", "交通银行": "601328", "浦发银行": "600000",
+                }
+                _name_code_cache.update(_fallback)
+                _loaded = True
+            # 成功拉到就写 JSON 缓存
+            if _loaded and len(_name_code_cache) > 100 and not _os.path.exists(_cache_file):
+                try:
+                    with open(_cache_file, "w") as _f:
+                        _json.dump(_name_code_cache, _f, ensure_ascii=False)
+                except Exception:
+                    pass
             _name_code_loaded = True
         except Exception:
             pass
@@ -3274,64 +4250,101 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                 except Exception as _e_idx:
                     print(f"[📊index_pattern] ⚠️ 大盘对比失败(不影响主流程): {_e_idx}", flush=True)
 
-                # ── 🆕 拉资金流 (tushare moneyflow, 仅个股) ──
+                # ── 🆕 拉资金流 (个股用 individual_fund_flow, 指数用 market_fund_flow) ──
                 _q.put(("progress", 65, "💰 拉资金流指标..."))
+                print(f"[📊index_pattern] 资金流分支: kind={kind}, code={code}", flush=True)
                 if kind == "stock":
+                    # ── 个股: 先试 stock_individual_fund_flow (单位: 元), 再兜底 tushare ──
+                    full_df["net_mf"] = 0.0; full_df["big_net"] = 0.0; full_df["mf_cumsum"] = 0.0
                     try:
-                        import tushare as _ts_mf
-                        from utils.config import TS_DEFAULT_TOKEN as _TOK
-                        _pro_mf = None
-                        if app is not None and getattr(app, "_ts_mf_init", False):
-                            _pro_mf = app._ts_mf_pro
-                        elif app is not None and getattr(app, "_ts_pro_init", False):
-                            # 复用主程序的 pro_api
-                            _pro_mf = app._ts_pro
-                        else:
-                            _ts_mf.set_token(_TOK)
-                            _pro_mf = _ts_mf.pro_api()
-                        _ts_code_mf = code + (".SH" if code.startswith(("6","9","5")) else ".SZ" if code.startswith(("0","3","2")) else ".BJ")
-                        _mf_df = _pro_mf.moneyflow(
-                            ts_code=_ts_code_mf,
-                            start_date=(pd.Timestamp.now()-pd.Timedelta(days=500)).strftime("%Y%m%d"),
-                            end_date=pd.Timestamp.now().strftime("%Y%m%d"))
-                        if _mf_df is not None and len(_mf_df) > 0 and "net_mf_amount" in _mf_df.columns:
-                            _mf_df = _mf_df.sort_values("trade_date").reset_index(drop=True)
-                            # full_df date列 → 对齐到 trade_date (YYYYMMDD)
+                        _market = "sh" if code.startswith(("6","9","5")) else "sz"
+                        _mf_ind = ak.stock_individual_fund_flow(stock=code, market=_market)
+                        if _mf_ind is not None and len(_mf_ind) > 0:
+                            _mf_ind["日期"] = pd.to_datetime(_mf_ind["日期"]).dt.strftime("%Y%m%d")
                             full_df["_td"] = pd.to_datetime(full_df["date"]).dt.strftime("%Y%m%d")
-                            _mf_map = dict(zip(_mf_df["trade_date"], _mf_df["net_mf_amount"].astype(float)))
-                            full_df["net_mf"] = full_df["_td"].map(_mf_map).fillna(0.0)
-                            # 超大单+大单净额
-                            if all(c in _mf_df.columns for c in ("buy_elg_amount","sell_elg_amount","buy_lg_amount","sell_lg_amount")):
-                                _mf_df["_big_net"] = (
-                                    (_mf_df["buy_elg_amount"].astype(float) - _mf_df["sell_elg_amount"].astype(float)) +
-                                    (_mf_df["buy_lg_amount"].astype(float)  - _mf_df["sell_lg_amount"].astype(float))
-                                )
-                                _big_map = dict(zip(_mf_df["trade_date"], _mf_df["_big_net"]))
-                                full_df["big_net"] = full_df["_td"].map(_big_map).fillna(0.0)
-                            else:
-                                full_df["big_net"] = 0.0
-                            # 资金趋势 (累积和)
+                            _m1 = dict(zip(_mf_ind["日期"], _mf_ind["主力净流入-净额"].astype(float)))
+                            full_df["net_mf"] = full_df["_td"].map(_m1).fillna(0.0)
+                            if "超大单净流入-净额" in _mf_ind.columns and "大单净流入-净额" in _mf_ind.columns:
+                                _mf_ind["_big"] = (_mf_ind["超大单净流入-净额"].astype(float) + _mf_ind["大单净流入-净额"].astype(float))
+                                _m2 = dict(zip(_mf_ind["日期"], _mf_ind["_big"]))
+                                full_df["big_net"] = full_df["_td"].map(_m2).fillna(0.0)
                             full_df["mf_cumsum"] = full_df["net_mf"].cumsum()
                             full_df.drop(columns=["_td"], inplace=True)
-                            print(f"[📊index_pattern] ✅ 资金流已合并: net_mf非零={int((full_df['net_mf']!=0).sum())}天, 最新={full_df['net_mf'].iloc[-1]:,.0f}千元", flush=True)
+                            _nz = int((full_df["net_mf"] != 0).sum())
+                            _latest = full_df["net_mf"].iloc[-1]
+                            print(f"[📊index_pattern] ✅ 个股资金流(individual): 非零={_nz}天, 最新={_latest/1e8:.3f}亿", flush=True)
                         else:
-                            full_df["net_mf"] = 0.0
-                            full_df["big_net"] = 0.0
-                            full_df["mf_cumsum"] = 0.0
-                            print(f"[📊index_pattern] ⚠️ moneyflow 无数据 → 全0", flush=True)
-                    except Exception as _e_mf:
-                        full_df["net_mf"] = 0.0
-                        full_df["big_net"] = 0.0
-                        full_df["mf_cumsum"] = 0.0
-                        print(f"[📊index_pattern] ⚠️ 资金流失败(不影响): {_e_mf}", flush=True)
+                            print(f"[📊index_pattern] ⚠️ individual_fund_flow 空, 兜底 tushare...", flush=True); raise Exception("empty")
+                    except Exception as _e_stock:
+                        # tushare 兜底
+                        try:
+                            import tushare as _ts_mf
+                            from utils.config import TS_DEFAULT_TOKEN as _TOK
+                            _pro_mf = None
+                            if app is not None and getattr(app, "_ts_mf_init", False):
+                                _pro_mf = app._ts_mf_pro
+                            elif app is not None and getattr(app, "_ts_pro_init", False):
+                                _pro_mf = app._ts_pro
+                            else:
+                                _ts_mf.set_token(_TOK); _pro_mf = _ts_mf.pro_api()
+                            _ts_code_mf = code + (".SH" if code.startswith(("6","9","5")) else ".SZ" if code.startswith(("0","3","2")) else ".BJ")
+                            _mf_df = _pro_mf.moneyflow(ts_code=_ts_code_mf,
+                                start_date=(pd.Timestamp.now()-pd.Timedelta(days=500)).strftime("%Y%m%d"),
+                                end_date=pd.Timestamp.now().strftime("%Y%m%d"))
+                            if _mf_df is not None and len(_mf_df) > 0 and "net_mf_amount" in _mf_df.columns:
+                                _mf_df = _mf_df.sort_values("trade_date").reset_index(drop=True)
+                                full_df["_td"] = pd.to_datetime(full_df["date"]).dt.strftime("%Y%m%d")
+                                # tushare moneyflow 单位是万元 → ×10000 = 元
+                                _mf_map = dict(zip(_mf_df["trade_date"], _mf_df["net_mf_amount"].astype(float) * 10000))
+                                full_df["net_mf"] = full_df["_td"].map(_mf_map).fillna(0.0)
+                                if all(c in _mf_df.columns for c in ("buy_elg_amount","sell_elg_amount","buy_lg_amount","sell_lg_amount")):
+                                    _mf_df["_big_net"] = (
+                                        (_mf_df["buy_elg_amount"].astype(float) - _mf_df["sell_elg_amount"].astype(float)) +
+                                        (_mf_df["buy_lg_amount"].astype(float)  - _mf_df["sell_lg_amount"].astype(float))
+                                    ) * 10000  # 万元 → 元
+                                    _big_map = dict(zip(_mf_df["trade_date"], _mf_df["_big_net"]))
+                                    full_df["big_net"] = full_df["_td"].map(_big_map).fillna(0.0)
+                                full_df["mf_cumsum"] = full_df["net_mf"].cumsum()
+                                full_df.drop(columns=["_td"], inplace=True)
+                                print(f"[📊index_pattern] ✅ tushare moneyflow 兜底: 最新={full_df['net_mf'].iloc[-1]/1e8:.3f}亿", flush=True)
+                        except Exception as _e_ts:
+                            print(f"[📊index_pattern] ⚠️ tushare 也失败: {_e_ts}", flush=True)
                 else:
-                    # 指数/ETF → 北向资金/主力资金 近似
+                    # ── 🆕 指数/ETF: stock_market_fund_flow (东方财富, 大盘主力) ──
                     try:
                         full_df["net_mf"] = 0.0
                         full_df["big_net"] = 0.0
                         full_df["mf_cumsum"] = 0.0
-                    except Exception:
-                        pass
+                        _mf_idx_df = ak.stock_market_fund_flow()
+                        if _mf_idx_df is not None and len(_mf_idx_df) > 0:
+                            # 日期统一
+                            _mf_idx_df["_td"] = pd.to_datetime(_mf_idx_df["日期"]).dt.strftime("%Y%m%d")
+                            full_df["_td"] = pd.to_datetime(full_df["date"]).dt.strftime("%Y%m%d")
+                            # net_mf = 主力净流入-净额 (元 → 直接存元)
+                            if "主力净流入-净额" in _mf_idx_df.columns:
+                                _m1 = dict(zip(_mf_idx_df["_td"],
+                                              _mf_idx_df["主力净流入-净额"].astype(float)))
+                                full_df["net_mf"] = full_df["_td"].map(_m1).fillna(0.0)
+                            # big_net = 超大单+大单净额 (元)
+                            if "超大单净流入-净额" in _mf_idx_df.columns and "大单净流入-净额" in _mf_idx_df.columns:
+                                _mf_idx_df["_big"] = (
+                                    _mf_idx_df["超大单净流入-净额"].astype(float) +
+                                    _mf_idx_df["大单净流入-净额"].astype(float)
+                                )
+                                _m2 = dict(zip(_mf_idx_df["_td"], _mf_idx_df["_big"]))
+                                full_df["big_net"] = full_df["_td"].map(_m2).fillna(0.0)
+                            full_df["mf_cumsum"] = full_df["net_mf"].cumsum()
+                            full_df.drop(columns=["_td"], inplace=True)
+                            _nz = int((full_df["net_mf"] != 0).sum())
+                            _latest = full_df["net_mf"].iloc[-1] if len(full_df) > 0 else 0
+                            print(f"[📊index_pattern] ✅ 指数/ETF资金流(大盘): 非零={_nz}天, 最新={_latest/1e8:.3f}亿", flush=True)
+                        else:
+                            print(f"[📊index_pattern] ⚠️ market_fund_flow 空数据 → 全0", flush=True)
+                    except Exception as _e_mfi:
+                        full_df["net_mf"] = 0.0
+                        full_df["big_net"] = 0.0
+                        full_df["mf_cumsum"] = 0.0
+                        print(f"[📊index_pattern] ⚠️ 指数资金流失败(不影响): {_e_mfi}", flush=True)
 
                 # ── 🆕🦅 奇迹日+舆情: 临时禁用内联执行(原代码卡 30-60s timeout=15) ──
                 # TODO: Tab6 改成独立按钮触发刷新, 不阻塞主分析链路
@@ -3347,6 +4360,7 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
                     _q.put(("error", "分析失败")); return
 
                 full_df["next_pct"] = full_df["close"].shift(-1) / full_df["close"] - 1
+                full_df["_data_kind"] = kind  # 🆕 标记数据来源: stock/index/etf
                 _q.put(("progress", 95, "✅ 分析完成, 正在渲染界面..."))
                 _q.put(("done", full_df, stats, f"{name}({code})", miracle_data))
             except Exception as e:
@@ -3386,6 +4400,331 @@ rel_pct = 个股 body_pct − 上证指数 body_pct
         threading.Thread(target=_pred_worker, daemon=True).start()
 
     predict_btn.config(command=_predict_click)
+
+    # ── 🎯 反弹信号弹窗 ──
+    def _show_rebound_popup():
+        """弹窗展示 7 因子反弹信号分析"""
+        _pd = _predict_store.get("df")
+        if _pd is None or len(_pd) < 30:
+            status_var.set("⚠️ 请先点「▶ 开始统计」加载数据")
+            # 立即触发一次分析
+            _on_analyze()
+            return
+        
+        # 算反弹信号
+        try:
+            signal = compute_rebound_signal(_pd)
+        except Exception as e:
+            import traceback; traceback.print_exc()
+            tk.messagebox.showerror("反弹信号", f"计算失败: {e}")
+            return
+
+        # 弹窗
+        top = tk.Toplevel(win)
+        top.title("🎯 反弹信号分析 — 7 因子量化模型")
+        top.geometry("780x620")
+        top.configure(bg="#FAFAFA")
+
+        # 头部: 综合得分
+        head = tk.Frame(top, bg="#FAFAFA")
+        head.pack(fill=tk.X, padx=12, pady=(12, 6))
+
+        score_color = "#2E7D32" if signal["score"] >= 55 else "#F57C00" if signal["score"] >= 35 else "#C62828"
+        tk.Label(head, text=f"🎯 反弹概率: {signal['score']}", font=("", 26, "bold"),
+                 bg="#FAFAFA", fg=score_color).pack(side=tk.LEFT)
+        tk.Label(head, text=signal["label"], font=("", 14, "bold"),
+                 bg="#FAFAFA", fg=score_color).pack(side=tk.LEFT, padx=10)
+
+        hits = signal["hits"]
+        tk.Label(head, text=f"命中 {hits}/7 因子", font=("", 11),
+                 bg="#FAFAFA", fg="#555").pack(side=tk.RIGHT)
+
+        # 操作建议
+        tk.Label(top, text=f"💡 {signal['action']}", font=("", 12, "bold"),
+                 bg="#FFF8E1", fg="#E65100", anchor="w",
+                 padx=10, pady=6).pack(fill=tk.X, padx=12, pady=(0, 8))
+
+        # 7 因子表格
+        nb2 = ttk.Notebook(top)
+        nb2.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+
+        # Tab1: 因子详情
+        tab_f = tk.Frame(nb2, bg="#FFFFFF"); nb2.add(tab_f, text="📊 7 因子详情")
+        cols_f = ("#", "因子", "权重", "状态", "数值", "判断逻辑")
+        tv_f = ttk.Treeview(tab_f, columns=cols_f, show="headings", height=8)
+        for c, w in zip(cols_f, (30, 110, 55, 70, 200, 350)):
+            tv_f.heading(c, text=c); tv_f.column(c, width=w, anchor="w")
+        sb_f = ttk.Scrollbar(tab_f, orient="vertical", command=tv_f.yview)
+        tv_f.configure(yscrollcommand=sb_f.set)
+        sb_f.pack(side=tk.RIGHT, fill=tk.Y); tv_f.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        for i, f in enumerate(signal["factors"], 1):
+            hit_str = "✅ 命中" if f["hit"] else "❌ 未命中"
+            bg = "#E8F5E9" if f["hit"] else "#FFEBEE"
+            tv_f.insert("", tk.END, values=(i, f["name"], f["weight"], hit_str, f["value"], f["desc"]))
+
+        # Tab2: 历史回测
+        tab_b = tk.Frame(nb2, bg="#FFFFFF"); nb2.add(tab_b, text="📈 历史回测 (类似形态次日涨跌)")
+        bt = signal["backtest"]
+        tk.Label(tab_b, text=f"过去 250 天中, 满足 ≥3 个反弹因子的日子共 {bt['total']} 天, "
+                            f"次日上涨 {bt['hit']} 天, 上涨率 = {bt['hit_rate']:.1f}%",
+                 bg="#FFFFFF", font=("", 11)).pack(anchor="w", padx=10, pady=(8, 4))
+
+        if bt["samples"]:
+            cols_b = ("日期", "次日涨跌", "命中因子数", "预测正确")
+            tv_b = ttk.Treeview(tab_b, columns=cols_b, show="headings", height=10)
+            for c, w in zip(cols_b, (110, 100, 90, 100)):
+                tv_b.heading(c, text=c); tv_b.column(c, width=w, anchor="center")
+            sb_b = ttk.Scrollbar(tab_b, orient="vertical", command=tv_b.yview)
+            tv_b.configure(yscrollcommand=sb_b.set)
+            sb_b.pack(side=tk.RIGHT, fill=tk.Y); tv_b.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+            for date, ret, hit, sim_h in bt["samples"][::-1]:  # 最新在前
+                ok = "✅ 对" if hit else "❌ 错"
+                ret_s = f"+{ret:.2f}%" if ret > 0 else f"{ret:.2f}%"
+                tv_b.insert("", tk.END, values=(date, ret_s, sim_h, ok))
+
+        # Tab3: 方法说明
+        tab_m = tk.Frame(nb2, bg="#FFFFFF"); nb2.add(tab_m, text="📖 方法说明")
+        method_text = """🎯 反弹信号 7 因子模型
+
+基于华泰金工《多维择时模型的拆解与重构》+ arXiv《Predicting Market Troughs》
+主流 AI 量化拐点识别框架, 三层漏斗逻辑:
+
+第1层: 跌够了 (必要条件)
+  F1 超跌状态 (25%) — oversell_score ≤ 35 视为跌透
+     光有这个不够! 熊市可以连跌 10 天都是超跌
+
+第2层: 跌势衰竭 (关键转折点)
+  F2 缩量程度 (15%) — 量能缩到 5日均量的 50% 以下
+  F3 量价背离 (15%) — 价格创新低但 RSI 没创新低 (底背离)
+  F4 RSI 拐头 (15%) — RSI 从 <30 回升 >5 点
+
+第3层: 承接出现 (确认信号)
+  F5 首阳确认 (12%) — 连跌 2+ 天后收阳 + 涨幅>1%
+  F6 布林支撑 (8%) — 价格触布林下轨(%B<0.15)后回升
+  F7 历史共振 (10%) — 回测 250 天类似形态次日上涨率
+
+★ 使用建议
+  score ≥ 70 且命中 ≥5 因子 → 积极承接, 反弹概率 > 70%
+  score 55-70 且命中 ≥4  → 可以试仓, 设好止损
+  score 40-55             → 轻仓试探
+  score < 25 但 oversell  → ⚠️ 超跌但可能继续跌! 熊市不言底
+  非超跌状态              → 观望, 不要追涨杀跌
+
+★ 局限性
+  1. 历史回测 ≠ 未来收益保证
+  2. 黑天鹅事件 (政策/战争/流动性危机) 完全不可预测
+  3. 模型仅用技术面, 不包含基本面/政策面/资金面数据"""
+        tk.Label(tab_m, text=method_text, bg="#FFFFFF", fg="#333",
+                 font=("", 10), justify=tk.LEFT, wraplength=740,
+                 anchor="nw").pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+
+    rebound_btn.config(command=_show_rebound_popup)
+
+    # ── 🦅 奇迹日分析弹窗 (4 Tab + 字体调节) ──
+    _miracle_font_size = [10]  # 闭包里的可变字体大小
+
+    def _show_miracle_popup():
+        """奇迹日分析: 今日判断 + 日期回溯 + 区间扫描 + 方法说明"""
+        _pd = _predict_store.get("df")
+        if _pd is None or len(_pd) < 30:
+            status_var.set("⚠️ 请先点「▶ 开始统计」加载数据")
+            _on_analyze(); return
+        try:
+            df_local = _pd.copy()
+        except Exception as e:
+            tk.messagebox.showerror("奇迹日", f"数据不可用: {e}"); return
+
+        top = tk.Toplevel(win)
+        top.title("🦅 大奇迹日分析系统 — 5维度量化模型")
+        top.geometry("880x700")
+        top.configure(bg="#FFF3E0")
+
+        # 字体调节 (全局, 影响所有子控件)
+        ctrl_fr = tk.Frame(top, bg="#FFF3E0")
+        ctrl_fr.pack(fill=tk.X, padx=12, pady=(8, 4))
+        tk.Label(ctrl_fr, text="🔤 字体大小:", bg="#FFF3E0").pack(side=tk.LEFT)
+        font_scale = ttk.Scale(ctrl_fr, from_=8, to=16, orient="horizontal",
+                               length=120, command=lambda v: _miracle_font_size.__setitem__(0, int(float(v))))
+        font_scale.set(_miracle_font_size[0])
+        font_scale.pack(side=tk.LEFT, padx=4)
+        tk.Label(ctrl_fr, text=f"{_miracle_font_size[0]}pt", bg="#FFF3E0", width=4).pack(side=tk.LEFT)
+
+        name = _predict_store.get("name", "标的")
+        code = _predict_store.get("code", "")
+        tk.Label(ctrl_fr, text=f"  📊 {name}({code})", bg="#FFF3E0", fg="#E65100",
+                 font=("", _miracle_font_size[0], "bold")).pack(side=tk.RIGHT)
+
+        # Notebook (4 Tab)
+        nb_m = ttk.Notebook(top); nb_m.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+
+        # ═══════════════════════════════════════════════════
+        # Tab1: 今日分析
+        # ═══════════════════════════════════════════════════
+        t1 = tk.Frame(nb_m, bg="#FFFFFF"); nb_m.add(t1, text="🦅 今日/指定日分析")
+
+        # 日期行
+        date_fr = tk.Frame(t1, bg="#FFFFFF"); date_fr.pack(fill=tk.X, padx=10, pady=6)
+        tk.Label(date_fr, text="📅 指定日期:", bg="#FFFFFF").pack(side=tk.LEFT)
+        date_var = tk.StringVar(value=str(df_local["date"].iloc[-1])[:10])
+        tk.Entry(date_fr, textvariable=date_var, width=14).pack(side=tk.LEFT, padx=4)
+        tk.Button(date_fr, text="🔍 判断这天", bg="#FB8C00", fg="white", font=("", 10, "bold"),
+                  command=lambda: _update_day_view(date_var.get())).pack(side=tk.LEFT, padx=6)
+        tk.Button(date_fr, text="📌 今天", command=lambda: date_var.set(str(df_local["date"].iloc[-1])[:10])).pack(side=tk.LEFT)
+
+        # 头部: 综合得分
+        head_fr = tk.Frame(t1, bg="#FFF8E1"); head_fr.pack(fill=tk.X, padx=10, pady=(0, 6))
+        head_fr.pack_propagate(False)
+
+        # 维度表格 (Treeview)
+        cols_d = ("#", "维度", "权重", "得分", "命中", "数值", "判断依据")
+        tv_d = ttk.Treeview(t1, columns=cols_d, show="headings", height=6)
+        for c, w in zip(cols_d, (30, 120, 60, 50, 60, 220, 300)):
+            tv_d.heading(c, text=c); tv_d.column(c, width=w, anchor="w")
+        tv_d.pack(fill=tk.X, padx=10, pady=4)
+
+        # 原因列表
+        reason_fr = tk.LabelFrame(t1, text="📝 判断原因", bg="#FFFFFF", fg="#E65100")
+        reason_fr.pack(fill=tk.BOTH, expand=True, padx=10, pady=4)
+        reason_txt = tk.Text(reason_fr, height=10, wrap=tk.WORD, font=("", _miracle_font_size[0]))
+        reason_txt.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+        def _update_day_view(target_date):
+            """刷新指定日期的奇迹日判断"""
+            for c in head_fr.winfo_children(): c.destroy()
+            for iid in tv_d.get_children(): tv_d.delete(iid)
+            
+            r = identify_miracle_day(df_local, target_date=target_date)
+            score = r["score"]; label = r["label"]
+            color = "#C62828" if "🦅🦅🦅" in label else "#E65100" if "🦅🦅" in label else "#F57C00" if "🦅" in label else "#9E9E9E"
+            
+            tk.Label(head_fr, text=f"🦅 奇迹日评分: {score}", bg="#FFF8E1", fg=color,
+                     font=("", 22, "bold")).pack(side=tk.LEFT, padx=10, pady=6)
+            tk.Label(head_fr, text=label, bg="#FFF8E1", fg=color,
+                     font=("", 14, "bold")).pack(side=tk.LEFT, padx=4)
+            tk.Label(head_fr, text=f"命中 {r['hits']}/5 维度 | {r['date']}", bg="#FFF8E1", fg="#555",
+                     font=("", 11)).pack(side=tk.RIGHT, padx=10)
+
+            # 维度表格
+            for i, d in enumerate(r["dimensions"], 1):
+                hit_s = "✅" if d["hit"] else "❌"
+                bg = "#E8F5E9" if d["hit"] else "#FFEBEE"
+                tv_d.insert("", tk.END, values=(
+                    i, d["name"], d["weight"], f"{d['score']:.0f}", hit_s, d["value"], d["desc"]
+                ))
+            
+            # 原因
+            reason_txt.config(state=tk.NORMAL)
+            reason_txt.delete("1.0", tk.END)
+            reason_txt.insert(tk.END, f"🎯 核心判断: {r['reason']}\n\n")
+            reason_txt.insert(tk.END, "📝 详细分析:\n")
+            for i, reason in enumerate(r["reasons"], 1):
+                reason_txt.insert(tk.END, f"  {i}. {reason}\n")
+            reason_txt.insert(tk.END, f"\n📊 关键数据:\n")
+            reason_txt.insert(tk.END, f"   高开 {r['gap_pct']:+.2f}% | 形态 {r['pattern'][:10]} | 量能 {r['volume_ratio']:.2f}× | 全天 {r['full_pct']:+.2f}%\n")
+            reason_txt.config(state=tk.DISABLED)
+
+        # 初始加载今日
+        _update_day_view(date_var.get())
+
+        # ═══════════════════════════════════════════════════
+        # Tab2: 区间扫描
+        # ═══════════════════════════════════════════════════
+        t2 = tk.Frame(nb_m, bg="#FFFFFF"); nb_m.add(t2, text="📅 区间扫描 (近N天哪些是奇迹日)")
+        
+        scan_fr = tk.Frame(t2, bg="#FFFFFF"); scan_fr.pack(fill=tk.X, padx=10, pady=6)
+        tk.Label(scan_fr, text="扫描近:", bg="#FFFFFF").pack(side=tk.LEFT)
+        days_var = tk.StringVar(value="60")
+        ttk.Combobox(scan_fr, textvariable=days_var, values=["30", "60", "120", "250"], width=5,
+                     state="readonly").pack(side=tk.LEFT, padx=4)
+        tk.Label(scan_fr, text="天, 找出 score ≥ 45 的日子", bg="#FFFFFF").pack(side=tk.LEFT, padx=2)
+        
+        cols_s = ("排名", "日期", "评分", "标签", "命中", "高开", "形态", "量能", "全天涨幅")
+        tv_s = ttk.Treeview(t2, columns=cols_s, show="headings", height=15)
+        for c, w in zip(cols_s, (40, 110, 60, 160, 60, 70, 100, 60, 80)):
+            tv_s.heading(c, text=c); tv_s.column(c, width=w, anchor="center")
+        vsb_s = ttk.Scrollbar(t2, orient="vertical", command=tv_s.yview)
+        tv_s.configure(yscrollcommand=vsb_s.set)
+        vsb_s.pack(side=tk.RIGHT, fill=tk.Y); tv_s.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        def _run_scan():
+            for iid in tv_s.get_children(): tv_s.delete(iid)
+            try:
+                n = int(days_var.get())
+            except: n = 60
+            status_var.set(f"🔍 扫描近 {n} 天奇迹日...")
+            top.update()
+            results = scan_miracle_days(df_local, days=n)
+            for rank, r in enumerate(results, 1):
+                tv_s.insert("", tk.END, values=(
+                    rank, r["date"], f"{r['score']}", r["label"],
+                    f"{r['hits']}/5", f"{r['gap_pct']:+.2f}%",
+                    r["pattern"][:10], f"{r['volume_ratio']:.2f}×",
+                    f"{r['full_pct']:+.2f}%"
+                ))
+            status_var.set(f"✅ 扫描完成: {len(results)} 个 score≥45 的日子 (最高={results[0]['score'] if results else 0})")
+
+        tk.Button(scan_fr, text="🔍 扫描", bg="#FB8C00", fg="white", font=("", 10, "bold"),
+                  command=_run_scan).pack(side=tk.RIGHT, padx=4)
+        
+        # 自动跑一次
+        _run_scan()
+
+        # ═══════════════════════════════════════════════════
+        # Tab3: 判断维度说明
+        # ═══════════════════════════════════════════════════
+        t3 = tk.Frame(nb_m, bg="#FFFFFF"); nb_m.add(t3, text="📖 5维度判断方法说明")
+        
+        help_text = """🦅 大奇迹日 — 5维度量化判断体系
+
+参考华泰金工《行情"奇点"识别与跟踪》+ 游资实战总结
+
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+维度         权重   判断标准                      核心逻辑
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+D1 高开幅度   20%   理想区间 0.3% ~ 2.0%          太低不强势, 太高容易低走
+                                                    低开直接扣分, 高开太高也扣分
+
+D2 早盘承接   25%   高开高走 + 实体 > 0.5%        承接是最关键的!
+                                                    高开高走=多头持续进攻
+                                                    高开低走=冲高回落, 不是奇迹日
+
+D3 5min阳线比 20%   收阳 > 1% + 跑赢大盘           阳线密集 = 多头在抢筹
+                                                    这是用日线数据推断的
+
+D4 量能放大   20%   ≥ 1.2× 20日均量               增量资金进场配合
+                                                    缩量大涨大概率是假奇迹日
+
+D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸引跟风
+━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
+
+🎯 奇迹日定义
+  score ≥ 60 且 D2 + D3 同时命中 → 🦅🦅🦅 大奇迹日!!!
+  score ≥ 55 且 命中 ≥ 4 维       → 🦅🦅 大概率奇迹日
+  score ≥ 45 且 命中 ≥ 3 维       → 🦅 可能是奇迹日
+
+🔥 核心洞察
+  1. D2 (早盘承接) 权重最高 25% — 承接是奇迹日的灵魂
+     高开低走哪怕全天涨 3% 也不是奇迹日 (高开就跑的人会砸盘)
+     
+  2. D1 高开幅度是黄金区间 (0.3-2%) — 太高高开容易低走
+     2026.11.27 科创50 高开 0.62% + 高开高走 → 完美!
+     
+  3. 量能要配合 — 没有量能的大涨大概率是假突破
+
+⚠️ 局限性
+  1. 纯技术面模型, 不包含政策/消息/资金面
+  2. 11.27 这种千股涨停级别的奇迹日会被识别 (score=89.8)
+  3. 但个股奇迹日还需要看涨停家数/板块联动/龙虎榜等
+"""
+        tk.Label(t3, text=help_text, bg="#FFFFFF", fg="#333",
+                 font=("", _miracle_font_size[0]), justify=tk.LEFT,
+                 wraplength=820, anchor="nw").pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+
+        # 窗口关闭时还原按钮状态
+        top.protocol("WM_DELETE_WINDOW", lambda: top.destroy())
+
+    miracle_btn.config(command=_show_miracle_popup)
 
     # ── 🔙 今日回看 ──
     def _review_click():

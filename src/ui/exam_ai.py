@@ -25,24 +25,44 @@ CONFIG_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__fil
 
 
 def _get_ai_config() -> Dict:
-    """从主程序配置读取 deepseek 参数"""
+    """从主程序配置读取 deepseek 参数 — 配置文件优先, 缺项/无效回退环境变量/官方"""
+    env_key = os.environ.get("DEEPSEEK_API_KEY", "")
+    env_base = os.environ.get("DEEPSEEK_BASE_URL", "")
+
+    # 判断 base_url 是否是本地代理 (无效值)
+    def _is_local_url(u: str) -> bool:
+        if not u:
+            return True
+        low = u.lower()
+        return ("127.0.0.1" in low or "localhost" in low
+                or "0.0.0.0" in low)
+
+    default_base = "https://api.deepseek.com/v1"
+
     try:
         if os.path.exists(CONFIG_PATH):
             with open(CONFIG_PATH) as f:
                 cfg = json.load(f)
             prov = cfg.get("providers", {}).get("deepseek", {})
+            api_key = prov.get("api_key", "") or env_key
+            base_url = prov.get("base_url", "") or env_base
+            # 🛡️ 如果 base_url 指向本地代理但没指定 env_base, 用官方 API
+            if _is_local_url(base_url) and not env_base:
+                base_url = default_base
+            elif not base_url:
+                base_url = env_base or default_base
             return {
-                "api_key": prov.get("api_key", ""),
-                "base_url": prov.get("base_url", "https://api.deepseek.com/v1"),
+                "api_key": api_key,
+                "base_url": base_url,
                 "model": prov.get("model", "deepseek-chat"),
                 "timeout": 60,
             }
     except Exception:
         pass
-    # Fallback — 从环境变量读 (主程序已 export)
+    # Fallback — 全用环境变量/官方
     return {
-        "api_key": os.environ.get("DEEPSEEK_API_KEY", ""),
-        "base_url": "https://api.deepseek.com/v1",
+        "api_key": env_key,
+        "base_url": env_base or default_base,
         "model": "deepseek-chat",
         "timeout": 60,
     }

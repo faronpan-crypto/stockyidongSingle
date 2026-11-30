@@ -7673,51 +7673,219 @@ except Exception as e:
         industries: 申万行业列表
         """
         import tushare as _ts
+        from datetime import datetime, timedelta
+        import pandas as pd
+
         _token = (os.environ.get("TUSHARE_TOKEN", "") or token or getattr(self, "ts_token", "") or TS_DEFAULT_TOKEN or "").strip()
         if not _token:
             raise RuntimeError("TUSHARE_TOKEN 未配置")
         os.environ["TUSHARE_TOKEN"] = _token
         _ts.set_token(_token)
         _pro = _ts.pro_api()
-        from datetime import datetime, timedelta
-        import pandas as pd
 
-        # 1) 交易日
-        _today = datetime.now().strftime("%Y%m%d")
-        _td = _today
+        # 1) 申万一级行业 — tushare 无 index_classify 权限时切 akshare(乐咕)
+        industries = None
         try:
-            _cal = _pro.trade_cal(exchange="SSE", start_date=(datetime.now()-timedelta(days=10)).strftime("%Y%m%d"), end_date=_today)
+            industries = _pro.index_classify(level="L1", src="SW2021")
+        except Exception as _e:
+            print(f"[🔥主线] tushare index_classify 不可用: {str(_e)[:60]}")
+            industries = None
+        if industries is None or len(industries) == 0:
+            try:
+                import akshare as _ak
+                _sw = _ak.sw_index_first_info()
+                industries = pd.DataFrame({
+                    "index_code": _sw["行业代码"].astype(str),
+                    "industry_name": _sw["行业名称"].astype(str),
+                })
+                print(f"[🔥主线] 改用 akshare 申万一级行业: {len(industries)} 个")
+            except Exception as _e:
+                raise RuntimeError(f"申万行业列表获取失败: {_e}")
+
+        # 3) 行业成分股 — tushare 无 index_member 权限时用 akshare 指数成分, 并本地缓存(30天)
+        import json as _json
+        _members_map = {}
+        _cache_path = os.path.join(
+            os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+            "data", "sw_industry_members.json",
+        )
+        try:
+            if os.path.exists(_cache_path):
+                with open(_cache_path, "r", encoding="utf-8") as _f:
+                    _cache = _json.load(_f)
+                _upd = datetime.strptime(str(_cache.get("updated", "")), "%Y-%m-%d")
+                if (datetime.now() - _upd).days <= 30:
+                    _members_map = dict(_cache.get("members") or {})
+                    print(f"[🔥主线] 行业成分股缓存命中: {len(_members_map)} 个行业")
+        except Exception as _e:
+            print(f"[🔥主线] 成分股缓存读取失败: {str(_e)[:60]}")
+
+        def _code6_to_ts(_c):
+            _c = str(_c).strip().split(".")[0]
+            if len(_c) != 6 or not _c.isdigit():
+                return None
+            if _c.startswith(("60", "68", "90")):
+                return _c + ".SH"
+            if _c.startswith(("4", "8")):
+                return _c + ".BJ"
+            return _c + ".SZ"
+
+        _need = [(str(_r["index_code"]), str(_r["industry_name"])) for _, _r in industries.iterrows()
+                 if str(_r["industry_name"]) not in _members_map]
+        _use_ak = False
+        if _need:
+            try:
+                _m0 = _pro.index_member(index_code=_need[0][0])
+                if _m0 is None or len(_m0) == 0:
+                    _use_ak = True
+            except Exception as _e:
+                print(f"[🔥主线] tushare index_member 不可用: {str(_e)[:60]}")
+                _use_ak = True
+
+        if _need and not _use_ak:
+            for _icode, _iname in _need:
+                try:
+                    _m = _pro.index_member(index_code=_icode)
+                    if _m is not None and len(_m) > 0:
+                        if "is_new" in _m.columns:
+                            _m = _m[_m["is_new"] == "Y"]
+                        _members_map[_iname] = [str(_x) for _x in _m["con_code"].tolist()]
+                except Exception:
+                    pass
+        elif _need:
+            import akshare as _ak
+            print(f"[🔥主线] 改用 akshare 拉取 {len(_need)} 个行业成分股...")
+            for _i, (_icode, _iname) in enumerate(_need, 1):
+                try:
+                    _df = _ak.index_component_sw(symbol=str(_icode).split(".")[0])
+                    _col = "证券代码" if (_df is not None and "证券代码" in _df.columns) else (None if _df is None or len(_df) == 0 else _df.columns[1])
+                    _codes = []
+                    if _col is not None:
+                        for _c in _df[_col].tolist():
+                            _t = _code6_to_ts(_c)
+                            if _t:
+                                _codes.append(_t)
+                    _members_map[_iname] = _codes
+                    print(f"[🔥主线]   {_i}/{len(_need)} {_iname}: {len(_codes)}只")
+                except Exception as _e:
+                    print(f"[🔥主线]   {_i}/{len(_need)} {_iname} 失败: {str(_e)[:60]}")
+            try:
+                os.makedirs(os.path.dirname(_cache_path), exist_ok=True)
+                with open(_cache_path, "w", encoding="utf-8") as _f:
+                    _json.dump({"updated": datetime.now().strftime("%Y-%m-%d"),
+                                "members": _members_map}, _f, ensure_ascii=False)
+            except Exception as _e:
+                print(f"[🔥主线] 成分股缓存写入失败: {str(_e)[:60]}")
+
+        _idx_code_of = {str(_r["industry_name"]): str(_r["index_code"]) for _, _r in industries.iterrows()}
+        _rows = []
+        for _iname, _codes in _members_map.items():
+            if _iname not in _idx_code_of:
+                continue
+            for _tc in _codes:
+                _rows.append({"con_code": _tc, "industry": _iname, "index_code": _idx_code_of[_iname]})
+        members_df = pd.DataFrame(_rows)
+        if len(members_df) == 0:
+            raise RuntimeError("行业成分股为空 (Tushare 无 index_member 权限, akshare 申万成分也获取失败)")
+
+        # 4) 行情快照 — tushare 优先; daily_basic 限流/无权限时, 改用腾讯批量行情(不消耗积分)
+        from datetime import datetime, timedelta
+        _today = datetime.now().strftime("%Y%m%d")
+
+        def _fetch_tencent_spot(_codes_ts):
+            """腾讯批量行情 → (df, 交易日YYYYMMDD); 字段对齐 tushare daily_basic+daily"""
+            import requests as _rq
+            from concurrent.futures import ThreadPoolExecutor
+            _syms = []
+            for _tc in _codes_ts:
+                _c6, _, _mk = str(_tc).partition(".")
+                _pre = {"SH": "sh", "SZ": "sz", "BJ": "bj"}.get(_mk.upper())
+                if _pre and len(_c6) == 6:
+                    _syms.append(_pre + _c6)
+            if not _syms:
+                raise RuntimeError("无可请求的股票代码")
+            _batches = [_syms[_i:_i+60] for _i in range(0, len(_syms), 60)]
+
+            def _grab(_batch):
+                try:
+                    _r = _rq.get("https://qt.gtimg.cn/q=" + ",".join(_batch), timeout=12,
+                                 headers={"User-Agent": "Mozilla/5.0", "Referer": "https://gu.qq.com/"})
+                    _r.encoding = "gbk"
+                    return _r.text
+                except Exception:
+                    return ""
+
+            with ThreadPoolExecutor(max_workers=8) as _ex:
+                _texts = list(_ex.map(_grab, _batches))
+
+            def _f(_p, _i):
+                try:
+                    _v = _p[_i].strip()
+                    return float(_v) if _v else 0.0
+                except Exception:
+                    return 0.0
+
+            _recs, _td_tx = [], ""
+            for _txt in _texts:
+                for _ln in (_txt or "").split(";"):
+                    if "=" not in _ln:
+                        continue
+                    _p = _ln.split("=", 1)[1].strip().strip('"').split("~")
+                    if len(_p) < 50 or not _p[2]:
+                        continue
+                    _tstamp = (_p[30] or "").strip()
+                    if len(_tstamp) >= 8 and not _td_tx:
+                        _td_tx = _tstamp[:8]
+                    _c6 = _p[2]
+                    _mk = "SH" if _c6.startswith(("6", "9")) else ("BJ" if _c6.startswith(("4", "8")) else "SZ")
+                    _recs.append({
+                        "ts_code": f"{_c6}.{_mk}", "name": _p[1],
+                        "close": _f(_p, 3), "open": _f(_p, 5),
+                        "pct_chg": _f(_p, 32), "high": _f(_p, 33), "low": _f(_p, 34),
+                        "vol": _f(_p, 36), "amount": _f(_p, 37) * 10.0,  # 万元 → 千元
+                        "turnover_rate": _f(_p, 38), "pe_ttm": _f(_p, 39),
+                        "circ_mv": _f(_p, 44) * 10000.0, "total_mv": _f(_p, 45) * 10000.0,
+                        "pb": _f(_p, 46), "volume_ratio": _f(_p, 49),
+                    })
+            if not _recs:
+                raise RuntimeError("腾讯行情接口返回空")
+            return pd.DataFrame(_recs), (_td_tx or _today)
+
+        basic, daily, _td = None, None, _today
+        _cand_days = []
+        try:
+            _cal = _pro.trade_cal(exchange="SSE", start_date=(datetime.now()-timedelta(days=20)).strftime("%Y%m%d"), end_date=_today)
             if _cal is not None and len(_cal) > 0:
                 _open = _cal[_cal["is_open"] == 1]["cal_date"]
                 if len(_open) > 0:
-                    _td = str(_open.sort_values().iloc[-1])
-        except Exception:
-            pass
-
-        # 2) 申万行业
-        industries = _pro.index_classify(level="L1", src="SW2021")
-
-        # 3) 拉每个行业的当前成分股 (is_new=Y)
-        all_members = []
-        for _, row in industries.iterrows():
-            idx_code = row["index_code"]
-            name = row["industry_name"]
+                    _cand_days = sorted(_open.tolist(), reverse=True)[:1]
+        except Exception as _e:
+            print(f"[🔥主线] trade_cal 不可用, 改为逐日回退: {str(_e)[:60]}")
+        if not _cand_days:
+            _cand_days = [(datetime.now()-timedelta(days=_i)).strftime("%Y%m%d") for _i in range(0, 12)]
+        for _d in _cand_days[:12]:
             try:
-                m = _pro.index_member(index_code=idx_code)
-                if m is not None and len(m) > 0:
-                    m = m[m["is_new"] == "Y"].copy()
-                    m["industry"] = name
-                    m["index_code"] = idx_code
-                    all_members.append(m)
-            except Exception:
-                pass
-        members_df = pd.concat(all_members, ignore_index=True) if all_members else pd.DataFrame()
-
-        # 4) daily_basic + daily
-        basic = _pro.daily_basic(trade_date=_td, fields="ts_code,close,turnover_rate,pe_ttm,pb,total_mv,circ_mv,volume_ratio")
-        daily = _pro.daily(trade_date=_td, fields="ts_code,pct_chg,vol,amount,open,high,low")
-        if basic is None:
-            raise RuntimeError("daily_basic 返回空")
+                _b = _pro.daily_basic(trade_date=_d, fields="ts_code,close,turnover_rate,pe_ttm,pb,total_mv,circ_mv,volume_ratio")
+            except Exception as _e:
+                _emsg = str(_e)
+                print(f"[🔥主线] daily_basic {_d} 失败: {_emsg[:60]}")
+                _b = None
+                # 限流/无权限 — 继续试其它日期也没意义, 直接切腾讯行情
+                if ("频率" in _emsg) or ("权限" in _emsg) or ("超限" in _emsg):
+                    break
+            if _b is not None and len(_b) > 0:
+                basic, _td = _b, _d
+                break
+        if basic is not None:
+            try:
+                daily = _pro.daily(trade_date=_td, fields="ts_code,pct_chg,vol,amount,open,high,low")
+            except Exception as _e:
+                print(f"[🔥主线] daily {_td} 失败: {str(_e)[:60]}")
+                daily = None
+        else:
+            print("[🔥主线] tushare 行情不可用 → 改用腾讯批量行情...")
+            basic, _td = _fetch_tencent_spot(members_df["con_code"].tolist())
+            print(f"[🔥主线] ✅ 腾讯行情: {len(basic)} 只 (交易日 {_td})")
 
         # 5) 合并
         df = basic.copy()
@@ -7725,12 +7893,15 @@ except Exception as e:
             df = df.merge(daily, on="ts_code", how="left")
         # 4.5) 股票名称映射 (用于龙头标杆显示真实名称)
         _name_map = {}
-        try:
-            _sb = _pro.stock_basic(exchange="", list_status="L", fields="ts_code,name")
-            if _sb is not None and len(_sb) > 0:
-                _name_map = dict(zip(_sb["ts_code"], _sb["name"]))
-        except Exception:
-            pass
+        if "name" in basic.columns:
+            _name_map = {str(_k): str(_v) for _k, _v in zip(basic["ts_code"], basic["name"]) if _v}
+        if not _name_map:
+            try:
+                _sb = _pro.stock_basic(exchange="", list_status="L", fields="ts_code,name")
+                if _sb is not None and len(_sb) > 0:
+                    _name_map = dict(zip(_sb["ts_code"], _sb["name"]))
+            except Exception:
+                pass
         try:
             from logic.stock_names import STOCK_CODES_DICT as _scd
             if _scd:
@@ -7740,6 +7911,21 @@ except Exception as e:
                         _name_map[_t] = _n
         except Exception:
             pass
+        if not _name_map:
+            # stock_basic 有每小时频次限制, 回退到本地 DB 的代码→名称表
+            try:
+                import sqlite3 as _sq
+                from utils.config import DB_PATH as _dbp
+                if os.path.exists(_dbp):
+                    _con = _sq.connect(_dbp)
+                    for _c, _n in _con.execute("SELECT code, name FROM market_codes"):
+                        _t = _code6_to_ts(_c)
+                        if _t and _n:
+                            _name_map[_t] = _n
+                    _con.close()
+                    print(f"[🔥主线] 名称映射回退本地DB: {len(_name_map)} 条")
+            except Exception as _e:
+                print(f"[🔥主线] 名称映射DB回退失败: {str(_e)[:60]}")
 
         df = df.merge(
             members_df[["con_code", "industry", "index_code"]].rename(columns={"con_code": "ts_code"}),

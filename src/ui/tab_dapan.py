@@ -8863,6 +8863,7 @@ class DapanMixin:
 
                     ok_results = [r for r in results if r.get('ok')]
                     n_ok = len(ok_results)
+                    _has6060 = any('bias60' in r for r in ok_results)
                     red_n = sum(1 for r in ok_results if r['dif_pos'])
                     green_n = n_ok - red_n
                     red_pct = red_n / n_ok * 100 if n_ok > 0 else 0
@@ -8971,6 +8972,24 @@ class DapanMixin:
                             dif_tr_color = red_color if "↑" in dif_tr else (green_color if "↓" in dif_tr else "#666")
                             tk.Label(row, text=f"DIF{dif_tr}", bg=rbg, width=10,
                                      fg=dif_tr_color, font=("", 9)).pack(side=tk.LEFT, pady=2)
+                            # 🆕 6060 指标: 60分钟股价 vs 60根均线(=日线15日线), 仅 60Min 周期显示
+                            if _has6060:
+                                _b60 = r.get('bias60')
+                                _cb60 = r.get('cross60_bars')
+                                if _b60 is None:
+                                    _t60, _c60 = "6060--", "#9E9E9E"
+                                elif _b60 < -2.0:
+                                    _t60, _c60 = "6060远", "#000000"
+                                elif _b60 < 0:
+                                    _t60, _c60 = "6060接近", "#9E9E9E"
+                                elif _b60 >= 5.0:
+                                    _t60, _c60 = "6060大幅", "#FF9800"
+                                elif _cb60 is not None and _cb60 <= 5:
+                                    _t60, _c60 = "6060刚穿", "#FF69B4"
+                                else:
+                                    _t60, _c60 = "6060上穿", "#E53935"
+                                tk.Label(row, text=_t60, bg=rbg, width=10, fg=_c60,
+                                         font=("", 9, "bold")).pack(side=tk.LEFT, pady=2)
                             # ✅ row._dbl_code/_dbl_name 标记已在 L8830 设置, bind_all 会自动找到!
 
                     if custom_groups is not None:
@@ -72999,6 +73018,22 @@ AI 将基于实时市场数据生成深度分析报告
         """渲染周K共振 Tab — 三周期红柱状态"""
         for w in inner.winfo_children(): w.destroy()
         red_color = "#C62828"; green_color = "#2E7D32"; gray_color = "#999"
+
+        def _ind_6060(r_data):
+            """6060: 60分钟股价 vs 60根均线(=日线15日线) 上穿状态"""
+            if not r_data.get("ok") or r_data.get("bias60") is None:
+                return ("--", "#9E9E9E")
+            _bias = r_data.get("bias60") or 0
+            _cb = r_data.get("cross60_bars")
+            if _bias < -2.0:
+                return ("远", "#000000")       # 未上穿且较远
+            if _bias < 0:
+                return ("接近", "#9E9E9E")     # 接近60日线
+            if _bias >= 5.0:
+                return ("大幅", "#FF9800")     # 大幅上穿
+            if _cb is not None and _cb <= 5:
+                return ("刚穿", "#FF69B4")     # 已上穿且刚过不久
+            return ("上穿", "#E53935")         # 位于60日线上方
         # 汇总顶部卡片
         from tkinter import ttk as _tt
         all_ok = [r for r in results if r["60min"].get("ok") or r["daily"].get("ok") or r["weekly"].get("ok")]
@@ -73041,7 +73076,7 @@ AI 将基于实时市场数据生成深度分析报告
             # 表头
             head = tk.Frame(inner, bg="#34495E")
             head.pack(fill=tk.X)
-            for t, w in [("名称", 120), ("代码", 90), ("📅周K", 100), ("☀️日K", 100), ("🌤️60Min", 120), ("共振等级", 100)]:
+            for t, w in [("名称", 120), ("代码", 90), ("📅周K", 100), ("☀️日K", 100), ("🌤️60Min", 120), ("共振等级", 100), ("6060", 80)]:
                 tk.Label(head, text=t, font=("", 9, "bold"), fg="white", bg="#34495E",
                          width=w, anchor="center").pack(side=tk.LEFT, padx=1, pady=2)
             # 每行
@@ -73071,6 +73106,10 @@ AI 将基于实时市场数据生成深度分析报告
                     tk.Label(row, text=txt, font=("", 9, "bold"), fg=clr, bg=row_bg,
                              width=12).pack(side=tk.LEFT, pady=2)
                 tk.Label(row, text=star_str, font=("", 12, "bold"), fg=star_color, bg=row_bg,
+                         width=10).pack(side=tk.LEFT, pady=2)
+                # 🆕 6060 指标: 60分钟股价 vs 60根均线(=日线15日线)
+                _t6060, _c6060 = _ind_6060(r["60min"])
+                tk.Label(row, text=_t6060, font=("", 10, "bold"), fg=_c6060, bg=row_bg,
                          width=10).pack(side=tk.LEFT, pady=2)
         if ts_lbl is not None:
             try: ts_lbl.configure(text=f"⏰ {ts_str}")

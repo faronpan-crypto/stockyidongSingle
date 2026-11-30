@@ -260,7 +260,20 @@ def _analyze_60min(code, prefix, name):
         ma5 = close.rolling(5).mean().iloc[-1]
         ma10 = close.rolling(10).mean().iloc[-1]
         ma20 = close.rolling(20).mean().iloc[-1]
+        # 🆕 6060: 60分钟收盘 vs 60根均线 (= 日线15日均线), 及最近一次上穿距今几根K线
+        _ma60_series = close.rolling(60).mean()
+        ma60 = float(_ma60_series.iloc[-1]) if len(close) >= 60 else float("nan")
         cur_close = close.iloc[-1]
+        bias60 = ((cur_close - ma60) / ma60 * 100) if (ma60 == ma60 and ma60) else 0.0
+        cross60_bars = None
+        if len(close) >= 61 and ma60 == ma60:
+            _cv = close.values; _mv = _ma60_series.values
+            for _i in range(len(_cv) - 1, 0, -1):
+                if _mv[_i] != _mv[_i] or _mv[_i - 1] != _mv[_i - 1]:
+                    continue
+                if _cv[_i - 1] <= _mv[_i - 1] and _cv[_i] > _mv[_i]:
+                    cross60_bars = len(_cv) - 1 - _i
+                    break
         bias5 = (cur_close - ma5) / ma5 * 100
         bias10 = (cur_close - ma10) / ma10 * 100
         bias20 = (cur_close - ma20) / ma20 * 100
@@ -300,6 +313,7 @@ def _analyze_60min(code, prefix, name):
             'code': code, 'name': name, 'period': '60min',
             'close': cur_close, 'high_20': high_20, 'low_20': low_20,
             'ma5': ma5, 'ma10': ma10, 'ma20': ma20,
+            'ma60': ma60, 'bias60': bias60, 'cross60_bars': cross60_bars,
             'bias5': bias5, 'bias10': bias10, 'bias20': bias20,
             'change_5bar': change_5bar, 'change_10bar': change_10bar,
             'from_high_pct': from_high_pct,

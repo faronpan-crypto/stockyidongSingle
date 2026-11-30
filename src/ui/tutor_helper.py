@@ -30,6 +30,20 @@ try:
 except Exception:
     HAS_AI = False
 
+# 🔤 英语实验室 (单词/语法/AI 讲解/AI 出题)
+try:
+    from ui.tutor_english_lab import build_english_lab
+    HAS_ENGLISH_LAB = True
+except Exception:
+    HAS_ENGLISH_LAB = False
+
+# 🔎 信息搜索 (B站/抖音/百度/必应/教辅网站 + AI 总结)
+try:
+    from ui.tutor_info_search import build_info_search_tab
+    HAS_INFO_SEARCH = True
+except Exception:
+    HAS_INFO_SEARCH = False
+
 # 可选依赖 — 缺失时优雅降级
 try:
     from PIL import Image
@@ -4284,11 +4298,27 @@ def _show_tutor_helper(root):
     _build_knowledge_tab(tab_math, MATH_KNOWLEDGE, PALETTE["mint_dark"])
 
     # ═══════════════════════════════════════
-    # Tab 7: 🔤 英语
+    # Tab 7: 🔤 英语 — 英语实验室
     # ═══════════════════════════════════════
     tab_en = tk.Frame(nb, bg=PALETTE["bg"])
     nb.add(tab_en, text="🔤 英语")
-    _build_knowledge_tab(tab_en, ENGLISH_KNOWLEDGE, PALETTE["lavender_dark"])
+    if HAS_ENGLISH_LAB:
+        build_english_lab(tab_en)
+    else:
+        # 降级: 原来的知识点展示
+        _build_knowledge_tab(tab_en, ENGLISH_KNOWLEDGE, PALETTE["lavender_dark"])
+
+    # ═══════════════════════════════════════
+    # Tab 8: 🔎 信息搜索 (B站/抖音/百度/必应/教辅网站 + AI 总结)
+    # ═══════════════════════════════════════
+    tab_info = tk.Frame(nb, bg=PALETTE["bg"])
+    nb.add(tab_info, text="🔎 信息搜索")
+    if HAS_INFO_SEARCH:
+        build_info_search_tab(tab_info)
+    else:
+        tk.Label(tab_info, text="⚠️ 信息搜索模块加载失败 (ui/tutor_info_search.py)",
+                 bg=PALETTE["bg"], fg=PALETTE["text_light"],
+                 font=PALETTE["body_font"]).pack(pady=40)
 
     # 底部 Footer
     footer = tk.Frame(dlg, bg=PALETTE["white"], height=36)

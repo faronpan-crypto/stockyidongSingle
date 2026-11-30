@@ -436,6 +436,7 @@ from ui.tab_buttons import ButtonsMixin
 
 from ui.tab_ai import AiMixin
 from ui.tab_breadcrumb import BreadcrumbMixin
+from ui.tab_info import InfoHubMixin
 from ui.tab_default_config import DefaultConfigMixin
 from ui.tab_export import ExportMixin
 from ui.tab_finance import FinanceMixin
@@ -462,7 +463,7 @@ from ui.tab_martin import MartinMixin
 from ui.tab_financial_check import FinancialCheckMixin
 import ui.stock_web_open as _web_open
 
-class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMixin, BuildersMixin, ButtonsMixin, CaochuanMixin, CangweiMixin, ChecksMixin, ChoiceMixin, ChouMaMixin, ConfigMixin, CrawlerMixin, DapanMixin, DatabaseMixin, DbSearchMixin, DefaultConfigMixin, EmoDeepMixin, EventCalendarMixin, ExportMixin, FileIoMixin, FinanceMixin, FinancialCheckMixin, FullLinkMixin, FormatMixin, GettersMixin, HoldingCheckMixin, HoldingsMixin, HotMixin, IfindMixin, IndicatorMixin, InnerClassMixin, JianLouMixin, KellyMixin, LeaderMixin, LearningMixin, MartinMixin, MathMixin, MoneyFlowMixin, NavMixin, Nav2Mixin, NewsMixin, PipelineMixin, RealtimeMixin, RenderMixin, RestMixin, ScheduleMixin, ScreenshotMixin, SpiderReaderMixin, StockDetailMixin, TechStageMixin, ThreadMixin, TokenMixin, ToplevelMixin, TradeMixin, TushareMixin, WarningMixin, WebMixin, WencaiMixin, WeChatVVMixin, YingmiMixin, ZhihuMixin, WordcloudMixin, BetaAlphaMixin):
+class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMixin, BuildersMixin, ButtonsMixin, CaochuanMixin, CangweiMixin, ChecksMixin, ChoiceMixin, ChouMaMixin, ConfigMixin, CrawlerMixin, DapanMixin, DatabaseMixin, DbSearchMixin, DefaultConfigMixin, EmoDeepMixin, EventCalendarMixin, ExportMixin, FileIoMixin, FinanceMixin, FinancialCheckMixin, FullLinkMixin, FormatMixin, GettersMixin, HoldingCheckMixin, HoldingsMixin, HotMixin, IfindMixin, IndicatorMixin, InfoHubMixin, InnerClassMixin, JianLouMixin, KellyMixin, LeaderMixin, LearningMixin, MartinMixin, MathMixin, MoneyFlowMixin, NavMixin, Nav2Mixin, NewsMixin, PipelineMixin, RealtimeMixin, RenderMixin, RestMixin, ScheduleMixin, ScreenshotMixin, SpiderReaderMixin, StockDetailMixin, TechStageMixin, ThreadMixin, TokenMixin, ToplevelMixin, TradeMixin, TushareMixin, WarningMixin, WebMixin, WencaiMixin, WeChatVVMixin, YingmiMixin, ZhihuMixin, WordcloudMixin, BetaAlphaMixin):
     # ═══════ 🌐 股票多站打开 (单击股票同时在多站打开) ═══════
     def _open_web_settings(self):
         _web_open.show_settings_dialog(self)
@@ -5053,7 +5054,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # Row4: 📰 资讯·情绪·监控 (≤10 个)
         try:
             _ROW4 = [
-                ("📰突发新闻", 9, self.show_breaking_news_dialog),
+                ("📰信息聚合", 9, self.show_info_hub_dialog),
                 ("🔥热门榜单", 9, self.show_hotlists_overview),
                 ("💡市场情绪", 9, self.show_market_sentiment_dialog),
                 ("📊融资盘", 8, self._show_margin_dialog),
@@ -5458,7 +5459,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("Skill浏览器", self._show_qclaw_skills_browser, False, "quick"),
             # ================================================
             # ---- 📰 新闻 (tools) ----
-            ("突发新闻", self.show_breaking_news_dialog, False, "tools"),
+            ("信息聚合", self.show_info_hub_dialog, False, "tools"),
             ("实时新闻", self.show_realtime_world_news_dialog, False, "tools"),
             ("📈量价齐升", self._show_volume_price_popup, False, "tools"),
             ("🎯ETF六军", self._show_etf20_popup, False, "tools"),

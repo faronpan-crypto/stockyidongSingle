@@ -14,6 +14,8 @@ datas = [
 # hiddenimports: 显式列出来 (PyInstaller 看不到运行时动态 import)
 hiddenimports = [
     "ui.tutor_helper",
+    "ui.tutor_english_lab",
+    "ui.tutor_info_search",
     "ui.exam_db",
     "ui.exam_word",
     "ui.exam_ai",
