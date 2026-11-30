@@ -88,7 +88,7 @@ def speak(text, voice="Daniel", rate=200):
 # 📚 小学英语核心词库 (3-6年级 · 牛津上海版)
 # 格式: { grade: { theme: [ {word, ipa, cn, example} ] } }
 # ─────────────────────────────────────────────
-WORD_BANK = {
+_GRADE_BANK = {
     "三年级": {
         "🎒 文具": [
             {"word": "pen", "ipa": "/pen/", "cn": "钢笔", "example": "This is my pen."},
@@ -233,6 +233,23 @@ WORD_BANK = {
     },
 }
 
+# ─────────────────────────────────────────────
+# 按学期(上/下)重组词库: 与上海牛津教材学期进度大致对应
+# ─────────────────────────────────────────────
+_SEMESTER_THEMES = {
+    "三年级上": ["🎒 文具", "🏠 家庭", "🎨 颜色", "🔢 数字 (1-20)"],
+    "三年级下": ["🐾 动物", "🍎 食物"],
+    "四年级上": ["🏠 房间与家具", "🕐 时间与日常", "🌍 方位介词"],
+    "四年级下": ["🏃 运动与爱好", "🚗 交通"],
+    "五年级上": ["👔 服装", "🦸 职业", "🌤️ 天气"],
+    "五年级下": ["🎂 食物拓展", "🚑 健康"],
+}
+
+WORD_BANK = {
+    _sem: {_t: _GRADE_BANK[_sem[:-1]][_t]
+           for _t in _themes if _t in _GRADE_BANK.get(_sem[:-1], {})}
+    for _sem, _themes in _SEMESTER_THEMES.items()
+}
 
 # ─────────────────────────────────────────────
 # 📐 小学核心语法点 (结构化 · 含例子)
@@ -487,7 +504,7 @@ def build_word_tab(parent):
     # 顶部: 年级选择 + 搜索
     top_bar = tk.Frame(outer, bg=PALETTE["bg"]); top_bar.pack(fill=tk.X, padx=12, pady=8)
     tk.Label(top_bar, text="📖 年级:", bg=PALETTE["bg"], font=PALETTE["body_bold"]).pack(side=tk.LEFT)
-    grade_var = tk.StringVar(value="三年级")
+    grade_var = tk.StringVar(value="三年级上")
     grade_cb = ttk.Combobox(top_bar, textvariable=grade_var,
                             values=list(WORD_BANK.keys()), width=10, state="readonly")
     grade_cb.pack(side=tk.LEFT, padx=6)
@@ -859,7 +876,7 @@ def build_flashcard_tab(parent):
     mode_cb.pack(side=tk.LEFT, padx=6)
 
     tk.Label(ctrl, text="  📚 年级:", bg=PALETTE["bg"], font=PALETTE["body_bold"]).pack(side=tk.LEFT)
-    grade_var = tk.StringVar(value="三年级")
+    grade_var = tk.StringVar(value="三年级上")
     grade_cb = ttk.Combobox(ctrl, textvariable=grade_var, width=8,
                             values=list(WORD_BANK.keys()), state="readonly")
     grade_cb.pack(side=tk.LEFT, padx=6)
@@ -875,8 +892,31 @@ def build_flashcard_tab(parent):
                           relief="flat", padx=16, pady=4, cursor="hand2")
     start_btn.pack(side=tk.LEFT, padx=10)
 
+    def _flash_help():
+        messagebox.showinfo("词汇闪卡 · 玩法说明", """🎮 两种模式:
+
+📖 闪卡模式 (认词):
+  1. 屏幕出现英文单词 + 音标
+  2. 先自己读一遍、想一想中文意思
+  3. 点「🔊 朗读单词」听发音
+  4. 看下面的中文和例句, 检验自己猜对没有
+  5. 点「✅ 认识」或「🤔 不认识」, 自动进入下一个词
+  6. 最后统计认识了多少个
+
+🎯 选择题模式 (选义):
+  屏幕给出英文单词, 下面 4 个中文选项, 点正确的那个,
+  立刻告诉对错, 1.5 秒后自动下一题。
+
+💡 建议: 每次 10 个词, 不认识的词多听两遍发音,
+   连续做 3-5 天同一组词, 记忆最牢。""")
+
+    tk.Button(ctrl, text="❓ 玩法", font=PALETTE["small_font"],
+              bg=PALETTE["white"], fg=PALETTE["text_light"], relief="flat",
+              padx=10, pady=4, cursor="hand2", command=_flash_help
+              ).pack(side=tk.LEFT, padx=4)
+
     # 状态显示
-    status_var = tk.StringVar(value="👋 选择好模式、年级、数量后点 ▶️ 开始")
+    status_var = tk.StringVar(value="👋 闪卡模式=看词→翻看中文→点认识/不认识; 选择题模式=看英文选中文")
     tk.Label(outer, textvariable=status_var, bg=PALETTE["bg"],
              font=PALETTE["small_font"], fg=PALETTE["text_light"]).pack(pady=4)
 
@@ -909,7 +949,8 @@ def build_flashcard_tab(parent):
                  fg=PALETTE["sky_dark"]).pack(pady=(30, 10))
         tk.Label(flash_card, text=w["ipa"], bg=PALETTE["white"],
                  font=("Arial", 18), fg=PALETTE["text_light"]).pack(pady=4)
-        tk.Label(flash_card, text="点击卡片翻面看中文", bg=PALETTE["white"],
+        tk.Label(flash_card, text="先自己读一遍、想一想中文, 再看下面核对",
+                 bg=PALETTE["white"],
                  font=PALETTE["small_font"], fg=PALETTE["pink_dark"]).pack(pady=4)
 
         inner = tk.Frame(flash_card, bg=PALETTE["white"]); inner.pack(pady=20)
@@ -927,9 +968,18 @@ def build_flashcard_tab(parent):
                   command=lambda: speak(w["example"], "Daniel", 160),
                   bg=PALETTE["lavender"], fg=PALETTE["lavender_dark"], relief="flat", padx=14, pady=6,
                   cursor="hand2").pack(side=tk.LEFT, padx=6)
-        tk.Button(btns, text="➡️ 下一个", font=PALETTE["body_bold"],
-                  command=lambda: _next_flash(),
-                  bg=PALETTE["mint"], fg=PALETTE["mint_dark"], relief="flat", padx=14, pady=6,
+        def _rate(_known):
+            if _known:
+                state["correct"] += 1
+            _next_flash()
+
+        tk.Button(btns, text="✅ 认识", font=PALETTE["body_bold"],
+                  command=lambda: _rate(True),
+                  bg=PALETTE["mint"], fg=PALETTE["mint_dark"], relief="flat", padx=16, pady=6,
+                  cursor="hand2").pack(side=tk.LEFT, padx=6)
+        tk.Button(btns, text="🤔 不认识", font=PALETTE["body_bold"],
+                  command=lambda: _rate(False),
+                  bg=PALETTE["sun"], fg=PALETTE["text"], relief="flat", padx=16, pady=6,
                   cursor="hand2").pack(side=tk.LEFT, padx=6)
 
     def _next_flash():
@@ -1449,7 +1499,7 @@ def build_ai_practice_tab(parent):
 
     row1 = tk.Frame(cfg, bg=PALETTE["bg"]); row1.pack(fill=tk.X, padx=12, pady=6)
     tk.Label(row1, text="📚 年级:", bg=PALETTE["bg"], font=PALETTE["body_bold"]).pack(side=tk.LEFT)
-    grade_var = tk.StringVar(value="四年级")
+    grade_var = tk.StringVar(value="四年级上")
     ttk.Combobox(row1, textvariable=grade_var, width=8, state="readonly",
                  values=list(WORD_BANK.keys())).pack(side=tk.LEFT, padx=6)
     tk.Label(row1, text="  📝 题型:", bg=PALETTE["bg"], font=PALETTE["body_bold"]).pack(side=tk.LEFT)
