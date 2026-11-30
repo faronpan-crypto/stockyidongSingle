@@ -4,7 +4,7 @@
   "providers": {
     "deepseek": {
       "base_url": "http://127.0.0.1:8787",
-      "api_key": "",
+      "api_key": "sk-bb035015574d42918e62553abd6f1fc2",
       "model": "deepseek-chat",
       "mode": "chat",
       "temperature": 0.3,

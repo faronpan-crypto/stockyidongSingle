@@ -1088,9 +1088,13 @@ def _parse_questions_to_structured(raw_text: str) -> list:
             cur = {"num": int(m.group(1)), "question": m.group(2), "options": [], "type": "fill"}
         elif cur:
             # 选项 A. B. C. D.
-            om = re.match(r"^\s*([A-D])[\.、\)]\s*(.+)", s, re.I)
+            om = re.match(r"^\s*([A-D])[\.、\):：]\s*(.+)", s, re.I)
             if om:
-                cur["options"].append(om.group(2))
+                # 一行里塞了多个选项 (A. in   B. between   C. under) → 拆开
+                for _p in re.split(r"\s+(?=[A-D][\.、\):：]\s)", om.group(2)):
+                    _p = re.sub(r"^[A-D][\.、\):：]\s*", "", _p.strip())
+                    if _p:
+                        cur["options"].append(_p)
                 cur["type"] = "choice"
             elif s.startswith("---") or not s:
                 continue
@@ -1101,22 +1105,83 @@ def _parse_questions_to_structured(raw_text: str) -> list:
     return items
 
 
+def _parse_answer_map(ans_text: str) -> dict:
+    """解析答案区 → {题号: 答案文本}
+
+    兼容: "1. at" / "1) B — goes (三单)" / "1. A  2. B  3. C" /
+          以及带 "答案区/参考答案" 标题、markdown 星号、分隔线的情况
+    """
+    import re
+    ans = {}
+    if not ans_text:
+        return ans
+    for raw in ans_text.splitlines():
+        s = raw.strip().strip("*#").strip()
+        if not s:
+            continue
+        # 跳过 "答案区/参考答案/答案解析" 等标题行与分隔线
+        if re.match(r"^[\s\*#\-]*((参考)?答案|answer)", s, re.I) or re.fullmatch(r"[-=*_\s]+", s):
+            continue
+        pairs = re.findall(
+            r"(?:^|[\s、,;，；])(\d{1,2})\s*[\.、\):：]\s*(.+?)(?=(?:\s+\d{1,2}\s*[\.、\):：])|$)", s)
+        for num, val in pairs:
+            val = val.strip(" 　-—*")
+            if val:
+                ans[int(num)] = val
+    return ans
+
+
+def _norm_text(t: str) -> str:
+    import re
+    t = (t or "").strip().lower()
+    t = re.split(r"[—–\-:：（(]", t)[0]
+    return re.sub(r"[^a-z0-9']", "", t)
+
+
+def _resolve_choice_answer(ans: str, opts: list) -> tuple:
+    """标准答案(字母/单词/带解析) → (选项字母, 选项文本); 无法对应返回 ('', 原文)"""
+    import re
+    a = (ans or "").strip()
+    m = re.match(r"^([A-Da-d])\s*(?:[\.、\):：\-—]|$)", a)
+    if m:
+        L = m.group(1).upper()
+        if L in "ABCD"[:len(opts)]:
+            rest = re.sub(r"^[A-Da-d]\s*[\.、\):：\-—]?\s*", "", a).strip()
+            return L, rest or opts["ABCD".index(L)]
+    core = re.split(r"[—–:：（(]", a)[0].strip()
+    nc = _norm_text(core)
+    if nc:
+        for j, o in enumerate(opts):
+            if _norm_text(o) == nc:
+                return "ABCD"[j], o
+        for j, o in enumerate(opts):
+            no = _norm_text(o)
+            if no and (no in nc or nc in no):
+                return "ABCD"[j], o
+    return "", core or a
+
+
 def _build_questions_for_word(raw_text: str, answers_text: str = "") -> tuple:
     """把 AI 题目 + 答案文本转成 questions 格式"""
     import re
     questions = []
     items = _parse_questions_to_structured(raw_text)
-    ans_map = {}
-    if answers_text:
-        ans_items = re.split(r"\n\s*\d+[\.）、\)]\s*", "\n" + answers_text)
-        ans_items = [a.strip() for a in ans_items if a.strip()]
-        for i, a in enumerate(ans_items):
-            ans_map[i + 1] = a.split("\n")[0]
+
+    # 只保留有实际题干的行 (防止把 "答案区" 之类标题当题)
+    items = [it for it in items if len((it.get("question") or "").strip()) >= 2]
+
+    ans_map = _parse_answer_map(answers_text)
+    # 编号对不上时, 按顺序补齐 (如 AI 用了 1./2. 但答案编号跳号)
+    nums = [it["num"] for it in items]
+    if ans_map and len(ans_map) == len(items) and set(nums) != set(ans_map):
+        for it, k in zip(items, sorted(ans_map)):
+            ans_map.setdefault(it["num"], ans_map[k])
+
     for it in items:
         questions.append({
             "num": it["num"], "type": it["type"],
-            "question": it["question"], "options": it["options"],
-            "answer": ans_map.get(it["num"], ""), "score": 5,
+            "question": it["question"].strip(), "options": it["options"],
+            "answer": (ans_map.get(it["num"]) or "").strip(), "score": 5,
         })
     return questions
 
@@ -1700,8 +1765,8 @@ def build_ai_practice_tab(parent):
             return re.sub(r"[^a-z0-9']", "", _t)
 
         def _letter(_t):
-            _m = re.search(r"[A-Da-d]", _t or "")
-            return _m.group(0).upper() if _m else ""
+            _m = re.search(r"^[A-Da-d]\b|^[A-Da-d][\.、\):：\-—]", (_t or "").strip())
+            return _m.group(0)[0].upper() if _m else ""
 
         _win = tk.Toplevel(parent.winfo_toplevel() if hasattr(parent, "winfo_toplevel") else parent)
         _win.title("📝 在线答题 — 做完点「完成并批改」")
@@ -1761,6 +1826,7 @@ def build_ai_practice_tab(parent):
 
         def _submit():
             _correct, _judged, _wrong = 0, 0, []
+            _wrong_rows = []
             for _i, (_q, _var, _fb) in enumerate(_rows, 1):
                 _stu = (_var.get() or "").strip()
                 _ans = _q["answer"]
@@ -1768,8 +1834,13 @@ def build_ai_practice_tab(parent):
                     _fb.config(text="（该题未取到标准答案，未判分）", fg=PALETTE["text_light"])
                     continue
                 if _q["options"]:
-                    _ok = _letter(_stu) == _letter(_ans)
-                    _show = _letter(_ans) or _ans
+                    _L, _txt = _resolve_choice_answer(_ans, _q["options"])
+                    if not _L:
+                        _fb.config(text=f"（答案「{_ans}」无法对应选项，未判分）",
+                                   fg=PALETTE["text_light"])
+                        continue
+                    _ok = _letter(_stu) == _L
+                    _show = f"{_L}. {_txt}"
                 else:
                     _ok = _norm(_stu) == _norm(_ans)
                     _show = re.split(r"[—–]", _ans)[0].strip() or _ans
@@ -1780,6 +1851,14 @@ def build_ai_practice_tab(parent):
                 else:
                     _fb.config(text=f"❌ 正确答案: {_show}", fg="#C62828")
                     _wrong.append(f"{_i}. 题目: {_q['question']} | 孩子答: {_stu or '(未作答)'} | 正确答案: {_ans}")
+                    _wrong_rows.append((f"{_i}. {_q['question']}", _stu or "(未作答)", _ans))
+
+            # 👤 登录后自动存入错题本 / 考试记录
+            try:
+                from ui import tutor_account as _acct
+                _acct.record_quiz(type_var.get() or "英语", len(_rows), _correct, _wrong_rows)
+            except Exception:
+                pass
 
             _total = len(_rows) * 5
             _score = _correct * 5

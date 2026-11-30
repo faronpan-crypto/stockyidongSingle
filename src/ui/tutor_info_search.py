@@ -30,6 +30,12 @@ try:
 except Exception:  # pragma: no cover
     call_deepseek = None
 
+# 👤 登录后的搜索/浏览记录 (未登录自动忽略)
+try:
+    from ui import tutor_account as _acct
+except Exception:  # pragma: no cover
+    _acct = None
+
 _UA = ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 "
        "(KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36")
 
@@ -113,8 +119,8 @@ def _search_bing(keyword: str, limit: int = 10) -> list:
     return rows
 
 
-def build_info_search_tab(parent):
-    """在家教辅导 Notebook 中构建「🔎 信息搜索」页"""
+def _build_panel(parent, initial_keyword: str = ""):
+    """构建信息搜索面板 (Tab 页与弹窗共用)"""
     bg = "#FFF8F0"
     pink = "#FFD6E8"; pink_dark = "#FF6B9D"
     sky = "#A8D8EA"; sky_dark = "#4EA8DE"
@@ -132,7 +138,7 @@ def build_info_search_tab(parent):
     top = tk.Frame(frame, bg=bg); top.pack(fill=tk.X, padx=14, pady=(10, 4))
     tk.Label(top, text="🔤 搜索关键词:", bg=bg, fg=text_c,
              font=("Microsoft YaHei", 20, "bold")).pack(side=tk.LEFT)
-    kw_var = tk.StringVar(value="小学英语 介词 讲解")
+    kw_var = tk.StringVar(value=initial_keyword or "小学英语 介词 讲解")
     kw_entry = tk.Entry(top, textvariable=kw_var, width=26,
                         font=("Microsoft YaHei", 20))
     kw_entry.pack(side=tk.LEFT, padx=8)
@@ -213,8 +219,10 @@ def build_info_search_tab(parent):
             return
         webbrowser.open(tpl.format(kw=urllib.parse.quote(kw)))
 
-    def _open_link(link):
+    def _open_link(link, title=""):
         if link:
+            if _acct:
+                _acct.record_view(title, link)
             webbrowser.open(link)
 
     def _fill(rows):
@@ -247,6 +255,8 @@ def build_info_search_tab(parent):
             def _back():
                 search_btn.config(state="normal", text="🔍 搜索")
                 _fill(rows)
+                if _acct:
+                    _acct.record_search(kw, len(rows))
                 if rows:
                     status_lbl.config(text=f"✅ 共 {len(rows)} 条结果 · 双击打开 · 可点 AI 总结")
                 else:
@@ -300,11 +310,29 @@ def build_info_search_tab(parent):
             return
         idx = tv.index(sel[0])
         if 0 <= idx < len(state["rows"]):
-            _open_link(state["rows"][idx]["link"])
+            _open_link(state["rows"][idx]["link"], state["rows"][idx]["title"])
 
     search_btn.config(command=_do_search)
     ai_btn.config(command=_do_ai_summary)
     open_all_btn.config(command=lambda: [_open_platform(t) for _n, _k, t in PLATFORM_LINKS])
     kw_entry.bind("<Return>", lambda e: _do_search())
 
+    frame._run_search = _do_search
     return frame
+
+
+def build_info_search_tab(parent):
+    """在家教辅导 Notebook 中构建「🔎 信息搜索」页"""
+    return _build_panel(parent)
+
+
+def open_info_search_popup(master, keyword: str = "", title: str = ""):
+    """按知识点弹出搜索窗口 (自动以该知识点搜索)"""
+    win = tk.Toplevel(master)
+    win.title(title or f"🔎 信息搜索 — {keyword}")
+    win.geometry("1120x840")
+    win.configure(bg="#FFF8F0")
+    panel = _build_panel(win, initial_keyword=keyword)
+    if keyword:
+        win.after(250, panel._run_search)
+    return win

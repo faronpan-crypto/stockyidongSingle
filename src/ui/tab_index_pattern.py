@@ -4522,7 +4522,42 @@ MA 列表 (6 条):
     rebound_btn.config(command=_show_rebound_popup)
 
     # ── 🦅 奇迹日分析弹窗 (4 Tab + 字体调节) ──
-    _miracle_font_size = [10]  # 闭包里的可变字体大小
+    _miracle_font_size = [14]  # 闭包里的可变字体大小 (默认放大)
+
+    def _miracle_apply_styles(size):
+        """弹窗内 ttk 控件字号 (Notebook标签/Treeview/Combobox)"""
+        try:
+            st = ttk.Style()
+            st.configure("Miracle.TNotebook.Tab", font=("", size, "bold"), padding=[10, 4])
+            st.configure("Miracle.Treeview", font=("", size), rowheight=int(size * 2.1))
+            st.configure("Miracle.Treeview.Heading", font=("", size, "bold"))
+            st.configure("Miracle.TCombobox", font=("", size))
+        except Exception:
+            pass
+
+    def _miracle_apply_fonts(top, size):
+        """递归放大弹窗内所有控件字体 (保留原来粗细)"""
+        from tkinter import font as _tkfont
+        _miracle_apply_styles(size)
+
+        def _walk(w):
+            for ch in w.winfo_children():
+                if getattr(ch, "_no_scale", False):
+                    _walk(ch)
+                    continue
+                try:
+                    f = ch.cget("font")
+                    if f:
+                        try:
+                            ff = _tkfont.Font(font=f)
+                            ch.configure(font=(ff.actual("family"), size, ff.actual("weight")))
+                        except Exception:
+                            ch.configure(font=("", size))
+                except Exception:
+                    pass
+                _walk(ch)
+
+        _walk(top)
 
     def _show_miracle_popup():
         """奇迹日分析: 今日判断 + 日期回溯 + 区间扫描 + 方法说明"""
@@ -4537,18 +4572,36 @@ MA 列表 (6 条):
 
         top = tk.Toplevel(win)
         top.title("🦅 大奇迹日分析系统 — 5维度量化模型")
-        top.geometry("880x700")
+        top.geometry("1060x820")
         top.configure(bg="#FFF3E0")
 
         # 字体调节 (全局, 影响所有子控件)
         ctrl_fr = tk.Frame(top, bg="#FFF3E0")
         ctrl_fr.pack(fill=tk.X, padx=12, pady=(8, 4))
         tk.Label(ctrl_fr, text="🔤 字体大小:", bg="#FFF3E0").pack(side=tk.LEFT)
-        font_scale = ttk.Scale(ctrl_fr, from_=8, to=16, orient="horizontal",
-                               length=120, command=lambda v: _miracle_font_size.__setitem__(0, int(float(v))))
+        size_lbl = tk.Label(ctrl_fr, text=f"{_miracle_font_size[0]}pt", bg="#FFF3E0", width=5)
+        size_lbl.pack(side=tk.LEFT, padx=(4, 0))
+
+        def _on_scale(v):
+            size = int(float(v))
+            if size == _miracle_font_size[0]:
+                return
+            _miracle_font_size[0] = size
+            size_lbl.config(text=f"{size}pt")
+            _miracle_apply_fonts(top, size)
+            try:
+                _update_day_view(date_var.get())
+            except Exception:
+                pass
+
+        font_scale = ttk.Scale(ctrl_fr, from_=9, to=28, orient="horizontal",
+                               length=150, command=_on_scale)
         font_scale.set(_miracle_font_size[0])
         font_scale.pack(side=tk.LEFT, padx=4)
-        tk.Label(ctrl_fr, text=f"{_miracle_font_size[0]}pt", bg="#FFF3E0", width=4).pack(side=tk.LEFT)
+        tk.Button(ctrl_fr, text="A+", width=3,
+                  command=lambda: (font_scale.set(min(28, _miracle_font_size[0] + 2)))).pack(side=tk.LEFT, padx=(4, 0))
+        tk.Button(ctrl_fr, text="A-", width=3,
+                  command=lambda: (font_scale.set(max(9, _miracle_font_size[0] - 2)))).pack(side=tk.LEFT, padx=2)
 
         name = _predict_store.get("name", "标的")
         code = _predict_store.get("code", "")
@@ -4556,7 +4609,7 @@ MA 列表 (6 条):
                  font=("", _miracle_font_size[0], "bold")).pack(side=tk.RIGHT)
 
         # Notebook (4 Tab)
-        nb_m = ttk.Notebook(top); nb_m.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
+        nb_m = ttk.Notebook(top, style="Miracle.TNotebook"); nb_m.pack(fill=tk.BOTH, expand=True, padx=12, pady=(0, 12))
 
         # ═══════════════════════════════════════════════════
         # Tab1: 今日分析
@@ -4578,7 +4631,8 @@ MA 列表 (6 条):
 
         # 维度表格 (Treeview)
         cols_d = ("#", "维度", "权重", "得分", "命中", "数值", "判断依据")
-        tv_d = ttk.Treeview(t1, columns=cols_d, show="headings", height=6)
+        tv_d = ttk.Treeview(t1, columns=cols_d, show="headings", height=6,
+                            style="Miracle.Treeview")
         for c, w in zip(cols_d, (30, 120, 60, 50, 60, 220, 300)):
             tv_d.heading(c, text=c); tv_d.column(c, width=w, anchor="w")
         tv_d.pack(fill=tk.X, padx=10, pady=4)
@@ -4598,12 +4652,19 @@ MA 列表 (6 条):
             score = r["score"]; label = r["label"]
             color = "#C62828" if "🦅🦅🦅" in label else "#E65100" if "🦅🦅" in label else "#F57C00" if "🦅" in label else "#9E9E9E"
             
-            tk.Label(head_fr, text=f"🦅 奇迹日评分: {score}", bg="#FFF8E1", fg=color,
-                     font=("", 22, "bold")).pack(side=tk.LEFT, padx=10, pady=6)
-            tk.Label(head_fr, text=label, bg="#FFF8E1", fg=color,
-                     font=("", 14, "bold")).pack(side=tk.LEFT, padx=4)
-            tk.Label(head_fr, text=f"命中 {r['hits']}/5 维度 | {r['date']}", bg="#FFF8E1", fg="#555",
-                     font=("", 11)).pack(side=tk.RIGHT, padx=10)
+            _fs = _miracle_font_size[0]
+            _l1 = tk.Label(head_fr, text=f"🦅 奇迹日评分: {score}", bg="#FFF8E1", fg=color,
+                           font=("", _fs + 8, "bold"))
+            _l1._no_scale = True
+            _l1.pack(side=tk.LEFT, padx=10, pady=6)
+            _l2 = tk.Label(head_fr, text=label, bg="#FFF8E1", fg=color,
+                           font=("", _fs, "bold"))
+            _l2._no_scale = True
+            _l2.pack(side=tk.LEFT, padx=4)
+            _l3 = tk.Label(head_fr, text=f"命中 {r['hits']}/5 维度 | {r['date']}", bg="#FFF8E1", fg="#555",
+                           font=("", max(9, _fs - 3)))
+            _l3._no_scale = True
+            _l3.pack(side=tk.RIGHT, padx=10)
 
             # 维度表格
             for i, d in enumerate(r["dimensions"], 1):
@@ -4636,11 +4697,12 @@ MA 列表 (6 条):
         tk.Label(scan_fr, text="扫描近:", bg="#FFFFFF").pack(side=tk.LEFT)
         days_var = tk.StringVar(value="60")
         ttk.Combobox(scan_fr, textvariable=days_var, values=["30", "60", "120", "250"], width=5,
-                     state="readonly").pack(side=tk.LEFT, padx=4)
+                     state="readonly", style="Miracle.TCombobox").pack(side=tk.LEFT, padx=4)
         tk.Label(scan_fr, text="天, 找出 score ≥ 45 的日子", bg="#FFFFFF").pack(side=tk.LEFT, padx=2)
         
         cols_s = ("排名", "日期", "评分", "标签", "命中", "高开", "形态", "量能", "全天涨幅")
-        tv_s = ttk.Treeview(t2, columns=cols_s, show="headings", height=15)
+        tv_s = ttk.Treeview(t2, columns=cols_s, show="headings", height=15,
+                            style="Miracle.Treeview")
         for c, w in zip(cols_s, (40, 110, 60, 160, 60, 70, 100, 60, 80)):
             tv_s.heading(c, text=c); tv_s.column(c, width=w, anchor="center")
         vsb_s = ttk.Scrollbar(t2, orient="vertical", command=tv_s.yview)
@@ -4720,6 +4782,9 @@ D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸
         tk.Label(t3, text=help_text, bg="#FFFFFF", fg="#333",
                  font=("", _miracle_font_size[0]), justify=tk.LEFT,
                  wraplength=820, anchor="nw").pack(fill=tk.BOTH, expand=True, padx=12, pady=10)
+
+        # 首次打开即统一按当前字号渲染
+        _miracle_apply_fonts(top, _miracle_font_size[0])
 
         # 窗口关闭时还原按钮状态
         top.protocol("WM_DELETE_WINDOW", lambda: top.destroy())

@@ -16,6 +16,7 @@ hiddenimports = [
     "ui.tutor_helper",
     "ui.tutor_english_lab",
     "ui.tutor_info_search",
+    "ui.tutor_account",
     "ui.exam_db",
     "ui.exam_word",
     "ui.exam_ai",

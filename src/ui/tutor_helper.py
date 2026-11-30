@@ -39,10 +39,17 @@ except Exception:
 
 # 🔎 信息搜索 (B站/抖音/百度/必应/教辅网站 + AI 总结)
 try:
-    from ui.tutor_info_search import build_info_search_tab
+    from ui.tutor_info_search import build_info_search_tab, open_info_search_popup
     HAS_INFO_SEARCH = True
 except Exception:
     HAS_INFO_SEARCH = False
+
+# 👤 用户账号 / 学习档案
+try:
+    from ui.tutor_account import account_label, open_account_center
+    HAS_ACCOUNT = True
+except Exception:
+    HAS_ACCOUNT = False
 
 # 可选依赖 — 缺失时优雅降级
 try:
@@ -1126,6 +1133,31 @@ def _show_tutor_helper(root):
              font=PALETTE["body_font"],
              bg=PALETTE["pink"], fg=PALETTE["pink_dark"]).pack(side=tk.RIGHT, padx=16)
 
+    # 👤 登录 / 账号中心
+    _acct_btn = tk.Button(banner, text=(account_label() if HAS_ACCOUNT else "👤 登录"),
+                          font=("Microsoft YaHei", 15, "bold"),
+                          bg=PALETTE["white"], fg=PALETTE["sky_dark"],
+                          relief="flat", bd=0, padx=12, pady=2, cursor="hand2",
+                          activebackground=PALETTE["sky"], activeforeground="white")
+    _acct_btn.pack(side=tk.RIGHT, padx=(6, 2), pady=8)
+
+    def _open_account():
+        if not HAS_ACCOUNT:
+            messagebox.showinfo("提示", "账号模块未加载")
+            return
+        open_account_center(dlg, lambda: _acct_btn.config(text=account_label()))
+
+    _acct_btn.config(command=_open_account)
+
+    def _poll_acct():
+        try:
+            _acct_btn.config(text=account_label() if HAS_ACCOUNT else "👤 登录")
+        except Exception:
+            pass
+        dlg.after(1500, _poll_acct)
+
+    _poll_acct()
+
     # Notebook Tabs — 用自定义 style 名, 不污染主程序全局样式!
     style = ttk.Style()
     try:
@@ -1603,6 +1635,24 @@ def _show_tutor_helper(root):
 
     _mk_color_button(_kb_btn_row, "🎲 用此知识点出题", PALETTE["pink"], _kb_make_exam, width=18).pack(fill=tk.X, pady=2)
 
+    def _kb_info_search():
+        if not HAS_INFO_SEARCH:
+            messagebox.showinfo("提示", "信息搜索模块未加载")
+            return
+        sel = _kb_tree.selection()
+        topic = _kb_tree.item(sel[0], "text") if sel else _kb_search_var.get().strip()
+        if sel:
+            pid = _kb_tree.parent(sel[0])
+            if pid:
+                topic = f"{_kb_tree.item(pid, 'text')} {topic}"
+        if not topic:
+            messagebox.showinfo("提示", "请先选择知识点, 或在上方搜索框输入关键词")
+            return
+        kw = f"{_kb_grade_var.get()}{_kb_subj_var.get()} {topic}"
+        open_info_search_popup(dlg, kw, title=f"🔎 {kw} — 视频/资料搜索")
+
+    _mk_color_button(_kb_btn_row, "🔎 信息搜索", PALETTE["mint"], _kb_info_search, width=18).pack(fill=tk.X, pady=2)
+
     def _kb_ai_explain():
         if not HAS_AI:
             messagebox.showwarning("AI 不可用", "未配置 deepseek API 或网络不可用。\n请在主程序 config/ai_config.json 中设置。")
@@ -1958,6 +2008,16 @@ def _show_tutor_helper(root):
                              g, s, [t], time_limit, picked)
             except Exception:
                 pass
+            # 👤 登录后归集到个人试卷库
+            if HAS_ACCOUNT:
+                try:
+                    from ui import tutor_account as _acct
+                    _txt = "\n".join(
+                        f"{i}. {q.get('text') or q.get('question') or q.get('stem') or ''}"
+                        for i, q in enumerate(picked, 1))
+                    _acct.record_exam(f"{g} · {s} · {'/'.join(t)} 试卷", _txt)
+                except Exception:
+                    pass
 
     def _export_word():
         """导出 Word 格式试卷 (学生版+答案页), 直接唤起 Word 打印"""
@@ -4267,7 +4327,7 @@ def _show_tutor_helper(root):
     tab_cn = tk.Frame(nb, bg=PALETTE["bg"])
     nb.add(tab_cn, text="📖 语文")
 
-    def _build_knowledge_tab(parent, db, title_color):
+    def _build_knowledge_tab(parent, db, title_color, subject_name=""):
         body = tk.Frame(parent, bg=PALETTE["bg"]); body.pack(fill=tk.BOTH, expand=True, padx=10, pady=6)
         btn_frame = tk.Frame(body, bg=PALETTE["bg"]); btn_frame.pack(side=tk.LEFT, fill=tk.Y, padx=(0, 10))
         txt = scrolledtext.ScrolledText(body, font=PALETTE["body_font"],
@@ -4277,25 +4337,38 @@ def _show_tutor_helper(root):
         _reg_font(txt, PALETTE["body_font"])
         txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
+        _cur = {"key": list(db.keys())[0]}
+
+        def _pick(k):
+            _cur["key"] = k
+            _show_knowledge(txt, db, k)
+
         for i, key in enumerate(db.keys()):
             btn = _mk_color_button(btn_frame, key, PALETTE["white"],
-                                   lambda k=key: _show_knowledge(txt, db, k), width=16)
+                                   lambda k=key: _pick(k), width=16)
             btn.pack(anchor="w", pady=3)
 
-        _show_knowledge(txt, db, list(db.keys())[0])
+        _show_knowledge(txt, db, _cur["key"])
+
+        if HAS_INFO_SEARCH:
+            def _search_cur():
+                kw = f"{subject_name} {_cur['key']}".strip()
+                open_info_search_popup(dlg, kw, title=f"🔎 {kw} — 视频/资料搜索")
+            _mk_color_button(btn_frame, "🔎 搜索资料", PALETTE["mint"],
+                             _search_cur, width=16).pack(anchor="w", pady=(16, 3))
 
     def _show_knowledge(widget, db, key):
         widget.delete("1.0", "end")
         widget.insert("1.0", db[key].strip())
 
-    _build_knowledge_tab(tab_cn, CHINESE_KNOWLEDGE, PALETTE["pink_dark"])
+    _build_knowledge_tab(tab_cn, CHINESE_KNOWLEDGE, PALETTE["pink_dark"], "语文")
 
     # ═══════════════════════════════════════
     # Tab 6: 🧮 数学
     # ═══════════════════════════════════════
     tab_math = tk.Frame(nb, bg=PALETTE["bg"])
     nb.add(tab_math, text="🧮 数学")
-    _build_knowledge_tab(tab_math, MATH_KNOWLEDGE, PALETTE["mint_dark"])
+    _build_knowledge_tab(tab_math, MATH_KNOWLEDGE, PALETTE["mint_dark"], "数学")
 
     # ═══════════════════════════════════════
     # Tab 7: 🔤 英语 — 英语实验室
@@ -4306,7 +4379,7 @@ def _show_tutor_helper(root):
         build_english_lab(tab_en)
     else:
         # 降级: 原来的知识点展示
-        _build_knowledge_tab(tab_en, ENGLISH_KNOWLEDGE, PALETTE["lavender_dark"])
+        _build_knowledge_tab(tab_en, ENGLISH_KNOWLEDGE, PALETTE["lavender_dark"], "英语")
 
     # ═══════════════════════════════════════
     # Tab 8: 🔎 信息搜索 (B站/抖音/百度/必应/教辅网站 + AI 总结)
