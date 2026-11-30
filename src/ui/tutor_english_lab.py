@@ -1770,12 +1770,54 @@ def build_ai_practice_tab(parent):
 
         _win = tk.Toplevel(parent.winfo_toplevel() if hasattr(parent, "winfo_toplevel") else parent)
         _win.title("📝 在线答题 — 做完点「完成并批改」")
-        _win.geometry("880x780")
+        _win.geometry("1000x820")
         _win.configure(bg=PALETTE["bg"])
 
-        tk.Label(_win, text=f"📝 {grade_var.get()} · {type_var.get()} · {len(_clean)} 道 · 在线答题",
-                 bg=PALETTE["bg"], font=("Microsoft YaHei", 15, "bold"),
-                 fg=PALETTE["pink_dark"]).pack(pady=(12, 2))
+        # 字号: 题目 25 号 (正文 22 + 3), 可 A-/A+ 调节
+        _fs = [25]
+
+        def _apply_fonts(_base):
+            from tkinter import font as _tkfont
+
+            def _walk(_w):
+                for _ch in _w.winfo_children():
+                    _d = getattr(_ch, "_fdelta", None)
+                    if _d is not None:
+                        try:
+                            _ff = _tkfont.Font(font=_ch.cget("font"))
+                            _ch.configure(font=(_ff.actual("family"), max(8, _base + _d),
+                                                _ff.actual("weight")))
+                        except Exception:
+                            pass
+                    _walk(_ch)
+
+            _walk(_win)
+
+        _head = tk.Frame(_win, bg=PALETTE["bg"]); _head.pack(fill=tk.X, padx=14, pady=(10, 2))
+        _title = tk.Label(_head, text=f"📝 {grade_var.get()} · {type_var.get()} · {len(_clean)} 道 · 在线答题",
+                          bg=PALETTE["bg"], font=("Microsoft YaHei", 18, "bold"),
+                          fg=PALETTE["pink_dark"])
+        _title.pack(side=tk.LEFT)
+
+        _ctrl = tk.Frame(_head, bg=PALETTE["bg"]); _ctrl.pack(side=tk.RIGHT)
+        tk.Label(_ctrl, text="🔤", bg=PALETTE["bg"],
+                 font=("Microsoft YaHei", 15)).pack(side=tk.LEFT)
+        _size_lbl = tk.Label(_ctrl, text=str(_fs[0]), bg=PALETTE["bg"], fg="#8B6914",
+                             font=("Microsoft YaHei", 15, "bold"), width=3)
+        _size_lbl.pack(side=tk.LEFT)
+
+        def _bump(_delta):
+            _fs[0] = max(12, min(36, _fs[0] + _delta))
+            _size_lbl.config(text=str(_fs[0]))
+            _apply_fonts(_fs[0])
+
+        tk.Button(_ctrl, text="A-", font=("Microsoft YaHei", 14, "bold"), bg=PALETTE["white"],
+                  fg=PALETTE["text_light"], relief="flat", padx=6, cursor="hand2",
+                  command=lambda: _bump(-2)).pack(side=tk.LEFT, padx=2)
+        tk.Button(_ctrl, text="A+", font=("Microsoft YaHei", 14, "bold"), bg=PALETTE["white"],
+                  fg=PALETTE["text_light"], relief="flat", padx=6, cursor="hand2",
+                  command=lambda: _bump(2)).pack(side=tk.LEFT)
+
         tk.Label(_win, text="选择题点选项, 填空题直接输入 → 全部做完点下方「完成并批改」",
                  bg=PALETTE["bg"], fg=PALETTE["text_light"],
                  font=PALETTE["small_font"]).pack(pady=(0, 6))
@@ -1795,25 +1837,39 @@ def build_ai_practice_tab(parent):
 
         _rows = []  # [(q, var, feedback_label)]
         for _i, _q in enumerate(_clean, 1):
-            _card = tk.Frame(_holder, bg=PALETTE["white"]); _card.pack(fill=tk.X, padx=14, pady=6)
-            tk.Label(_card, text=f"{_i}. {_q['question']}", bg=PALETTE["white"], fg=PALETTE["text"],
-                     font=PALETTE["body_font"], wraplength=780, justify="left").pack(anchor="w")
+            _card = tk.Frame(_holder, bg=PALETTE["white"]); _card.pack(fill=tk.X, padx=14, pady=8)
+            _ql = tk.Label(_card, text=f"{_i}. {_q['question']}", bg=PALETTE["white"],
+                           fg=PALETTE["text"], font=("Microsoft YaHei", _fs[0], "bold"),
+                           wraplength=880, justify="left", anchor="w")
+            _ql._fdelta = 0
+            _ql.pack(anchor="w", fill=tk.X)
             _var = tk.StringVar(value="")
             if _q["options"]:
-                _opts = tk.Frame(_card, bg=PALETTE["white"]); _opts.pack(anchor="w", pady=2)
                 for _j, _o in enumerate(_q["options"]):
                     _L = "ABCD"[_j] if _j < 4 else str(_j + 1)
-                    ttk.Radiobutton(_opts, text=f"{_L}. {_o}", value=_L,
-                                    variable=_var).pack(side=tk.LEFT, padx=8)
+                    _rb = tk.Radiobutton(_card, text=f"{_L}. {_o}", value=_L, variable=_var,
+                                         bg=PALETTE["white"], fg=PALETTE["text"],
+                                         anchor="w", justify="left", wraplength=860,
+                                         font=("Microsoft YaHei", _fs[0] - 2),
+                                         activebackground=PALETTE["white"],
+                                         selectcolor=PALETTE["white"])
+                    _rb._fdelta = -2
+                    _rb.pack(anchor="w", padx=(28, 0))
             else:
-                tk.Entry(_card, textvariable=_var, width=36,
-                         font=PALETTE["body_font"]).pack(anchor="w", pady=2)
-            _fb = tk.Label(_card, text="", bg=PALETTE["white"], font=PALETTE["body_bold"])
-            _fb.pack(anchor="w")
+                _en = tk.Entry(_card, textvariable=_var, width=40,
+                               font=("Microsoft YaHei", _fs[0] - 2))
+                _en._fdelta = -2
+                _en.pack(anchor="w", padx=(28, 0), pady=3)
+            _fb = tk.Label(_card, text="", bg=PALETTE["white"],
+                           font=("Microsoft YaHei", _fs[0] - 2, "bold"), justify="left")
+            _fb._fdelta = -2
+            _fb.pack(anchor="w", padx=(28, 0))
             _rows.append((_q, _var, _fb))
+        _apply_fonts(_fs[0])
 
         _summary = tk.Label(_win, text="", bg=PALETTE["bg"],
-                            font=("Microsoft YaHei", 14, "bold"), fg=PALETTE["mint_dark"])
+                            font=("Microsoft YaHei", 18, "bold"), fg=PALETTE["mint_dark"])
+        _summary._fdelta = -1
         _summary.pack(pady=(6, 0))
 
         _btn_row = tk.Frame(_win, bg=PALETTE["bg"]); _btn_row.pack(fill=tk.X, pady=6)
@@ -1821,8 +1877,10 @@ def build_ai_practice_tab(parent):
                   fg=PALETTE["text_light"], relief="flat", padx=14, pady=4,
                   cursor="hand2", command=_win.destroy).pack(side=tk.RIGHT, padx=20)
 
-        _ai_box = scrolledtext.ScrolledText(_win, font=PALETTE["body_font"], bg=PALETTE["white"],
+        _ai_box = scrolledtext.ScrolledText(_win, font=("Microsoft YaHei", _fs[0] - 2),
+                                            bg=PALETTE["white"],
                                             fg=PALETTE["text"], relief="flat", wrap="word", height=8)
+        _ai_box._fdelta = -2
 
         def _submit():
             _correct, _judged, _wrong = 0, 0, []

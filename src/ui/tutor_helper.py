@@ -44,6 +44,13 @@ try:
 except Exception:
     HAS_INFO_SEARCH = False
 
+# 📝 通用在线答题 (语文/数学/英语/其它学科)
+try:
+    from ui.tutor_quiz import open_quiz_setup
+    HAS_TUTOR_QUIZ = True
+except Exception:
+    HAS_TUTOR_QUIZ = False
+
 # 👤 用户账号 / 学习档案
 try:
     from ui.tutor_account import account_label, open_account_center
@@ -1652,6 +1659,21 @@ def _show_tutor_helper(root):
         open_info_search_popup(dlg, kw, title=f"🔎 {kw} — 视频/资料搜索")
 
     _mk_color_button(_kb_btn_row, "🔎 信息搜索", PALETTE["mint"], _kb_info_search, width=18).pack(fill=tk.X, pady=2)
+
+    def _kb_online_quiz():
+        if not HAS_TUTOR_QUIZ:
+            messagebox.showinfo("提示", "在线答题模块未加载")
+            return
+        sel = _kb_tree.selection()
+        topic = _kb_tree.item(sel[0], "text") if sel else _kb_search_var.get().strip()
+        if sel:
+            pid = _kb_tree.parent(sel[0])
+            if pid:
+                topic = f"{_kb_tree.item(pid, 'text')} {topic}"
+        open_quiz_setup(dlg, subject=_kb_subj_var.get(), topic=topic,
+                        grade=_kb_grade_var.get())
+
+    _mk_color_button(_kb_btn_row, "📝 在线答题", PALETTE["sky"], _kb_online_quiz, width=18).pack(fill=tk.X, pady=2)
 
     def _kb_ai_explain():
         if not HAS_AI:
@@ -4356,6 +4378,13 @@ def _show_tutor_helper(root):
                 open_info_search_popup(dlg, kw, title=f"🔎 {kw} — 视频/资料搜索")
             _mk_color_button(btn_frame, "🔎 搜索资料", PALETTE["mint"],
                              _search_cur, width=16).pack(anchor="w", pady=(16, 3))
+
+        if HAS_TUTOR_QUIZ:
+            def _quiz_cur():
+                open_quiz_setup(dlg, subject=subject_name,
+                                topic=_cur["key"])
+            _mk_color_button(btn_frame, "📝 在线答题", PALETTE["sky"],
+                             _quiz_cur, width=16).pack(anchor="w", pady=3)
 
     def _show_knowledge(widget, db, key):
         widget.delete("1.0", "end")
