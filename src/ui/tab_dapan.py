@@ -17890,7 +17890,7 @@ AI 将基于实时市场数据生成深度分析报告
         try:
             root = getattr(self, 'root', None) or getattr(self, '_root', None)
             dlg = tk.Toplevel(root)
-            dlg.title("👁️ 见盘综合 — 7 合一")
+            dlg.title("👁️ 见盘综合 — 9 合一")
             dlg.geometry("1400x900")
             dlg.configure(bg="#121212")
             dlg.transient(root)
@@ -17900,7 +17900,7 @@ AI 将基于实时市场数据生成深度分析报告
                 try: dlg.attributes("-zoomed", True)
                 except Exception: pass
 
-            # ═══════ Notebook 七个 Tab ═══════
+            # ═══════ Notebook 九个 Tab ═══════
             nb = ttk.Notebook(dlg)
             nb.pack(fill=tk.BOTH, expand=True)
 
@@ -17962,7 +17962,25 @@ AI 将基于实时市场数据生成深度分析报告
             except Exception as _e:
                 print(f"[👁️见盘综合] Tab7 有效市场 加载失败: {_e}", flush=True)
 
-            print("[👁️见盘综合] ✅ 7 Tab 组合弹窗已打开 (🦅游资首 + 📊指数统计 + 🔍多股对比 + 💡有效市场)", flush=True)
+            # Tab 8: 🏛️ 沪深指数成分（调入/调出 + 当前成分 + 国家队宽基）
+            tab8 = tk.Frame(nb, bg="#0f1115")
+            nb.add(tab8, text=" 🏛️ 沪深指数 ")
+            try:
+                from ui.tab_wide_base import show_index_constituent_panel as _sic
+                _sic(root, app=self, parent_frame=tab8)
+            except Exception as _e:
+                print(f"[👁️见盘综合] Tab8 沪深指数 加载失败: {_e}", flush=True)
+
+            # Tab 9: 🏛️ 宽基 ETF（低位分位 + K线 + AI 持仓解读）
+            tab9 = tk.Frame(nb, bg="#0f1115")
+            nb.add(tab9, text=" 🏛️ 宽基 ")
+            try:
+                from ui.tab_wide_base import show_wide_base_panel as _swb
+                _swb(root, app=self, parent_frame=tab9)
+            except Exception as _e:
+                print(f"[👁️见盘综合] Tab9 宽基 加载失败: {_e}", flush=True)
+
+            print("[👁️见盘综合] ✅ 9 Tab 组合弹窗已打开 (🦅游资首 + 📊指数统计 + 🏛️沪深指数 + 🏛️宽基)", flush=True)
 
         except Exception as e:
             print(f"[👁️见盘综合] ❌ 异常: {e}", flush=True)

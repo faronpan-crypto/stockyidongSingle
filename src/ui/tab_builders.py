@@ -8225,6 +8225,12 @@ except Exception as e:
                        font=("", 9), bg="#B71C1C", fg="#FFEBEE",
                        selectcolor="#B71C1C", activebackground="#B71C1C",
                        activeforeground="#FFEBEE").pack(side=tk.RIGHT, padx=4)
+        # 🚨 板块整体涨幅 > 3% 时自动弹窗（新闻 + 逻辑 + 个股关系）
+        alert_on = tk.BooleanVar(value=True)
+        tk.Checkbutton(banner, text="🚨 板块>3%弹窗", variable=alert_on,
+                       font=("", 9, "bold"), bg="#B71C1C", fg="#FFE082",
+                       selectcolor="#B71C1C", activebackground="#B71C1C",
+                       activeforeground="#FFE082").pack(side=tk.RIGHT, padx=4)
         tk.Label(banner, textvariable=countdown_var, font=("", 9),
                  bg="#B71C1C", fg="#FFCCBC").pack(side=tk.RIGHT, padx=2)
         tk.Button(banner, text="❓", width=2, relief=tk.FLAT,
@@ -8540,6 +8546,14 @@ except Exception as e:
                     print(f"[🔥主线] ✅ 扫描完成, 已缓存 agg={len(agg)} raw={len(raw)} mainlines={[m[0] for m in mainlines]}")
                 except Exception as _e:
                     print(f"[🔥主线] 缓存失败 (不影响渲染): {_e}")
+
+                # 🚨 板块整体涨幅 > 3% → 实时预警弹窗（新闻/逻辑/个股关系）
+                try:
+                    from ui.mainline_alert import maybe_alert_mainlines
+                    self.root.after(0, lambda: maybe_alert_mainlines(
+                        self, win, alert_on, threshold=3.0))
+                except Exception as _e_alert:
+                    print(f"[🔥主线] 预警调度失败: {_e_alert}")
 
                 _set_prog(55, "渲染资金总览...")
                 self.root.after(0, lambda: _render_overview(agg, mainlines))
