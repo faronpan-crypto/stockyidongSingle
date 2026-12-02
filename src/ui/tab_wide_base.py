@@ -825,10 +825,10 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
     tk.Label(bar, text="口径：价格/涨跌幅=新浪实时；分位=近250交易日收盘价分位",
              font=("", 9), bg=PANEL, fg=DIM).pack(side=tk.LEFT, padx=10)
 
-    font_var = tk.IntVar(value=11)
+    font_var = tk.IntVar(value=14)
 
     def _set_font(delta):
-        font_var.set(max(9, min(20, font_var.get() + delta)))
+        font_var.set(max(11, min(22, font_var.get() + delta)))
         try:
             st = ttk.Style()
             st.configure(_TREE_STYLE, font=("", font_var.get(), "bold"),
