@@ -17900,11 +17900,6 @@ AI 将基于实时市场数据生成深度分析报告
                 try: dlg.attributes("-zoomed", True)
                 except Exception: pass
 
-            # 字体调节工具条（统一作用于下面所有 Tab）
-            font_bar = tk.Frame(dlg, bg="#1b1b1b", height=40)
-            font_bar.pack(fill=tk.X, side=tk.TOP)
-            font_bar.pack_propagate(False)
-
             # ═══════ Notebook 九个 Tab ═══════
             nb = ttk.Notebook(dlg)
             nb.pack(fill=tk.BOTH, expand=True)
@@ -17984,13 +17979,6 @@ AI 将基于实时市场数据生成深度分析报告
                 _swb(root, app=self, parent_frame=tab9)
             except Exception as _e:
                 print(f"[👁️见盘综合] Tab9 宽基 加载失败: {_e}", flush=True)
-
-            # 安装全局字体缩放：小字默认 +3，支持 A-/A+ 调节
-            try:
-                from ui.font_scaler import install_font_scaler as _ifs
-                _ifs(dlg, bar=font_bar, initial_bump=3)
-            except Exception as _e:
-                print(f"[👁️见盘综合] 字体缩放器加载失败: {_e}", flush=True)
 
             print("[👁️见盘综合] ✅ 9 Tab 组合弹窗已打开 (🦅游资首 + 📊指数统计 + 🏛️沪深指数 + 🏛️宽基)", flush=True)
 

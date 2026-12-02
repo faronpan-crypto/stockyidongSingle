@@ -1214,23 +1214,6 @@ class MartinMixin:
         analysis_host.pack(fill=tk.X, pady=(6, 0))
         analysis_host.pack_propagate(False)
 
-        # ── Tab 9: 🀄 资源主线板块库（华为昇腾/商业航天/芯片半导体/CPO）──
-        try:
-            from ui.theme_library import build_theme_library_tab as _build_theme_tab
-            _build_theme_tab(
-                nb, app=self,
-                open_kline=lambda c, n: self._show_martin_kline(
-                    c, n, kline_host, analysis_host,
-                    float(acc_var.get()) if acc_var.get() else 100000,
-                    float(risk_var.get()) if risk_var.get() else 0.5))
-        except Exception as _e_theme:
-            import traceback as _tb_theme
-            _tb_theme.print_exc()
-            _err_theme = tk.Frame(nb, bg="#1a1a3e")
-            nb.add(_err_theme, text="🀄 主线库(异常)")
-            tk.Label(_err_theme, text=f"❌ 主线板块库加载失败: {_e_theme}",
-                     bg="#1a1a3e", fg="#EF5350").pack(padx=10, pady=10)
-
         # ═══ 统一点击处理: 所有 tab 的点击 → 右边 Martin K 线 ═══
         def _build_args():
             return (kline_host, analysis_host,
