@@ -49,6 +49,13 @@ except ImportError:
 
 from utils.config import *
 from utils.network import safe_call
+# 指数日线直连东财: akshare 的 index_zh_a_hist 依赖 push2/clist 映射接口,
+# 部分网络下会被断开, 这里全局替换为直连实现 (失败自动回退腾讯/原生 akshare)
+try:
+    from utils.em_index import install_patch as _install_em_patch
+    _install_em_patch()
+except Exception:
+    pass
 from data.db import init_database, save_judgment_cache_snapshot, load_fresh_judgment_cache, save_stock_to_db, save_kelly_record_to_db
 from data.snapshot import *
 from logic.crawlers import *

@@ -103,12 +103,12 @@ def _fetch_us_daily(symbol, days=5):
     except Exception as e: return None
 
 def _fetch_cn_index(code, days):
-    """A股指数日线"""
-    import akshare as ak
+    """A股指数日线 (直连东方财富, 绕开 akshare 的 push2/clist 映射接口)"""
+    from utils.em_index import fetch_index_hist
     key = ("cn_idx", code, days)
     if key in _cache: return _cache[key]
     try:
-        df = ak.index_zh_a_hist(
+        df = fetch_index_hist(
             symbol=code, period="daily",
             start_date=(datetime.now()-timedelta(days=days+30)).strftime("%Y%m%d"),
             end_date=datetime.now().strftime("%Y%m%d"))
@@ -155,9 +155,9 @@ def _dark_ax(a, title=None, fs=12):
 
 # ═══════ ❓帮助弹窗 ═══════
 _HELP_TEXTS = {
-    "估值走势": "估值/点位走势\n\n归一化值 = 当日收盘 / 起始日收盘 × 100\n\n把不同绝对价位的指数拉到同一起点, 看区间涨跌强弱。\n>100 区间上涨, <100 区间下跌。\n\n数据源: AKShare → 东方财富 index_zh_a_hist",
-    "资金变化": "资金变化\n\n成交额 = 当日记单总金额 (亿元)\n成交量 = 当日记单总股数 (万手)\n换手率 = 成交量 / 流通股本 × 100%\n\n红柱=收盘高于开盘, 绿柱=收盘低于开盘。\n数据源: AKShare index_zh_a_hist",
-    "市场点位": "市场点位 · 增量/减量资金\n\n增量资金估算 (简化模型):\n增量 ≈ 日涨跌幅 × 板块估算市值\n⚠️ 简化模型, 非真实资金流\n\n真实增量来源:\n✅ 上市公司回购 / 北向外资 / 融资余额 / 新基金\n真实减量来源:\n❌ 限售股解禁 / IPO 抽走存量 / 大小非减持 / 融资偿还\n数据源: AKShare index_zh_a_hist",
+    "估值走势": "估值/点位走势\n\n归一化值 = 当日收盘 / 起始日收盘 × 100\n\n把不同绝对价位的指数拉到同一起点, 看区间涨跌强弱。\n>100 区间上涨, <100 区间下跌。\n\n数据源: 雪球 → 东方财富 → 腾讯 (多源自动降级)",
+    "资金变化": "资金变化\n\n成交额 = 当日记单总金额 (亿元)\n成交量 = 当日记单总股数 (万手)\n换手率 = 成交量 / 流通股本 × 100%\n\n红柱=收盘高于开盘, 绿柱=收盘低于开盘。\n数据源: 雪球 → 东方财富 → 腾讯 (多源自动降级)",
+    "市场点位": "市场点位 · 增量/减量资金\n\n增量资金估算 (简化模型):\n增量 ≈ 日涨跌幅 × 板块估算市值\n⚠️ 简化模型, 非真实资金流\n\n真实增量来源:\n✅ 上市公司回购 / 北向外资 / 融资余额 / 新基金\n真实减量来源:\n❌ 限售股解禁 / IPO 抽走存量 / 大小非减持 / 融资偿还\n数据源: 雪球 → 东方财富 → 腾讯 (多源自动降级)",
     "环球洞察": "📈 环球洞察 — 昨夜美股 → 今日A股传导\n\n【核心逻辑】\n美股 (T-1 晚收盘) → A股 (T 日开盘) 的传导链条:\n  纳指 ↓ → A股科技成长承压 (半导体/新能源)\n  道指 ↓ → A股周期价值承压 (消费/金融)\n  NVDA 大涨 → A股 AI 算力链高开\n  TSLA 大涨 → A股 新能源链高开\n\n数据源:\n  • index_us_stock_sina (纳指/道指/标普500)\n  • stock_board_industry_name_em (A股行业排行)\n  • stock_hsgt_hist_em (北向资金)",
 }
 

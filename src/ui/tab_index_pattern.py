@@ -2020,6 +2020,458 @@ def predict_today_from_yesterday(df, code="000001", app=None):
     }
 
 
+# ═══════════════════════════════════════════════════════════════
+# 🌍 外围大涨 → 当日A股走势统计
+#   隔夜美股大涨 / 早上日经高开 → A股当日涨跌、盘中最高点及出现时段
+# ═══════════════════════════════════════════════════════════════
+_OVERSEAS_CACHE = {}          # (kind, symbol) → (df, ts)
+_OVERSEAS_TTL = 1800          # 30 分钟
+
+# 60分钟K线 → 最高点所属时段
+_OS_TIME_LABEL = {
+    "10:30": "10:30前", "11:30": "10:30-11:30",
+    "14:00": "13:00-14:00", "15:00": "14:00后",
+}
+
+
+def _fetch_us_index_daily(symbol=".IXIC"):
+    """美股指数日线 (新浪, 20年+)。symbol: .IXIC 纳指 / .DJI 道指 / .INX 标普500"""
+    import pandas as _pd
+    key = ("us", symbol)
+    now = _time.time()
+    if key in _OVERSEAS_CACHE and now - _OVERSEAS_CACHE[key][1] < _OVERSEAS_TTL:
+        return _OVERSEAS_CACHE[key][0].copy()
+    try:
+        import akshare as ak
+        df = ak.index_us_stock_sina(symbol=symbol)
+        df = df[["date", "open", "high", "low", "close"]].copy()
+        df["date"] = _pd.to_datetime(df["date"])
+        for c in ["open", "high", "low", "close"]:
+            df[c] = _pd.to_numeric(df[c], errors="coerce")
+        df = df.dropna(subset=["close"]).sort_values("date").reset_index(drop=True)
+        df["pct"] = df["close"].pct_change() * 100
+    except Exception as e:
+        print(f"[外围大涨] 美股 {symbol} 获取失败: {e}", flush=True)
+        return None
+    _OVERSEAS_CACHE[key] = (df, now)
+    return df.copy()
+
+
+def _fetch_nikkei_daily():
+    """日经225期货日线 (新浪 GlobalFutures) — 含开盘价, 可算东京早盘高开幅度"""
+    import pandas as _pd
+    key = ("nk",)
+    now = _time.time()
+    if key in _OVERSEAS_CACHE and now - _OVERSEAS_CACHE[key][1] < _OVERSEAS_TTL:
+        return _OVERSEAS_CACHE[key][0].copy()
+    try:
+        import requests as _rq
+        import json as _json
+        url = ("https://stock2.finance.sina.com.cn/futures/api/jsonp.php/"
+               "var%20_NK=/GlobalFuturesService.getGlobalFuturesDailyKLine?symbol=NK")
+        resp = _rq.get(url, timeout=15, headers={
+            "User-Agent": "Mozilla/5.0", "Referer": "https://finance.sina.com.cn"})
+        m = re.search(r"=\((.*)\);", resp.text, re.S)
+        if not m or m.group(1).strip() in ("", "null"):
+            return None
+        rows = _json.loads(m.group(1))
+        df = _pd.DataFrame(rows)[["date", "open", "high", "low", "close"]].copy()
+        df["date"] = _pd.to_datetime(df["date"])
+        for c in ["open", "high", "low", "close"]:
+            df[c] = _pd.to_numeric(df[c], errors="coerce")
+        df = df.dropna(subset=["close"]).sort_values("date").reset_index(drop=True)
+        df["gap"] = (df["open"] - df["close"].shift(1)) / df["close"].shift(1) * 100
+        df["pct"] = df["close"].pct_change() * 100
+    except Exception as e:
+        print(f"[外围大涨] 日经获取失败: {e}", flush=True)
+        return None
+    _OVERSEAS_CACHE[key] = (df, now)
+    return df.copy()
+
+
+def _intraday_high_map(code, kind):
+    """60分钟K线 → {日期: (当日最高价, 最高点时段)}，新浪上限约 1 年"""
+    out = {}
+    try:
+        m60 = fetch_minute_data_sina(code, kind, 60, 1023)
+    except Exception:
+        return out
+    if m60 is None or len(m60) == 0:
+        return out
+    for d, g in m60.groupby("date"):
+        if len(g) == 0 or g["high"].isna().all():
+            continue
+        i = g["high"].idxmax()
+        t = str(g.loc[i, "time"])
+        out[d] = (float(g.loc[i, "high"]), _OS_TIME_LABEL.get(t, t))
+    return out
+
+
+def _os_group_stats(rows):
+    """对一组事件日做统计"""
+    import numpy as _np
+    n = len(rows)
+    if n == 0:
+        return {"n": 0}
+    chg = _np.array([r["chg"] for r in rows], dtype=float)
+    hi = _np.array([r["high_chg"] for r in rows], dtype=float)
+    gap = _np.array([r["gap"] for r in rows], dtype=float)
+    retr = hi - chg
+    times = Counter(r["time"] for r in rows if r.get("time"))
+    top_time, top_cnt = (times.most_common(1)[0] if times else ("—", 0))
+    n_t = sum(times.values())
+    return {
+        "n": n,
+        "up_prob": float((chg > 0).mean() * 100),
+        "avg_chg": float(_np.nanmean(chg)),
+        "med_chg": float(_np.nanmedian(chg)),
+        "avg_high": float(_np.nanmean(hi)),
+        "avg_gap": float(_np.nanmean(gap)),
+        "avg_retrace": float(_np.nanmean(retr)),
+        "gap_up_prob": float((gap > 0).mean() * 100),
+        # 高开低走比例: 高开且收盘下跌
+        "gap_up_fade": float((((gap > 0) & (chg < 0)).sum()) / n * 100),
+        "time_dist": times,
+        "time_n": n_t,
+        "top_time": top_time,
+        "top_time_share": (top_cnt / n_t * 100) if n_t else 0.0,
+        "before_1030": (times.get("10:30前", 0) / n_t * 100) if n_t else 0.0,
+    }
+
+
+def analyze_overseas_rally(a_code="000001", a_kind="index", days=730,
+                           us_th=1.0, jp_th=1.0, us_symbol=".IXIC"):
+    """核心分析: 外围大涨日 → A股当日走势
+
+    Returns:
+        dict: {"events": [...], "groups": {...}, "baseline": {...},
+               "us_name": str, "narrative": [str], "conclusion": [str]}
+    """
+    import pandas as _pd
+    import numpy as _np
+    import bisect
+
+    a = fetch_kline(a_code, a_kind, days)
+    if a is None or len(a) == 0:
+        return {"error": "A股K线获取失败"}
+    us = _fetch_us_index_daily(us_symbol)
+    if us is None or len(us) == 0:
+        return {"error": "美股数据获取失败"}
+    nk = _fetch_nikkei_daily()
+
+    a = a.copy()
+    a["_d"] = _pd.to_datetime(a["date"]).dt.date
+    a = a.dropna(subset=["prev_close"]).reset_index(drop=True)
+    a = a[a["prev_close"] > 0]
+    a["chg"] = (a["close"] / a["prev_close"] - 1) * 100
+    a["high_chg"] = (a["high"] / a["prev_close"] - 1) * 100
+    a["gap"] = (a["open"] / a["prev_close"] - 1) * 100
+
+    hi_map = _intraday_high_map(a_code, a_kind)
+
+    us_dates = [d.date() for d in us["date"]]
+    nk_dates = [d.date() for d in nk["date"]] if nk is not None and len(nk) else []
+
+    events = []
+    for _, r in a.iterrows():
+        d = r["_d"]
+        j = bisect.bisect_left(us_dates, d) - 1      # 昨夜美股 = 最近一个 < 当日 的美股交易日
+        if j < 0:
+            continue
+        u = float(us["pct"].iloc[j]) if not _pd.isna(us["pct"].iloc[j]) else None
+        if u is None:
+            continue
+
+        nk_gap = nk_pct = float("nan")
+        if nk_dates:
+            k = bisect.bisect_left(nk_dates, d)
+            if k < len(nk_dates) and nk_dates[k] == d:
+                nk_gap = float(nk["gap"].iloc[k]); nk_pct = float(nk["pct"].iloc[k])
+
+        us_up = u >= us_th
+        jp_up = (not _np.isnan(nk_gap)) and nk_gap >= jp_th
+        if not (us_up or jp_up):
+            continue
+
+        hi = hi_map.get(d)
+        events.append({
+            "date": d.strftime("%Y-%m-%d"),
+            "us": round(u, 2),
+            "nk_gap": None if _np.isnan(nk_gap) else round(nk_gap, 2),
+            "nk_pct": None if _np.isnan(nk_pct) else round(nk_pct, 2),
+            "gap": round(float(r["gap"]), 2),
+            "chg": round(float(r["chg"]), 2),
+            "high_chg": round(float(r["high_chg"]), 2),
+            "retrace": round(float(r["high_chg"] - r["chg"]), 2),
+            "time": hi[1] if hi else "",
+            "us_only": us_up and not jp_up,
+            "jp_only": jp_up and not us_up,
+            "both": us_up and jp_up,
+        })
+
+    groups = {
+        "all": _os_group_stats(events),
+        "both": _os_group_stats([e for e in events if e["both"]]),
+        "us_only": _os_group_stats([e for e in events if e["us_only"]]),
+        "jp_only": _os_group_stats([e for e in events if e["jp_only"]]),
+    }
+    baseline = _os_group_stats([{
+        "chg": float(r["chg"]), "high_chg": float(r["high_chg"]), "gap": float(r["gap"]),
+        "time": "",
+    } for _, r in a.iterrows()])
+
+    # ── 逻辑推测 + 结论 (基于实际算出的数字生成, 非模板套话) ──
+    narrative, conclusion = [], []
+    g = groups["all"]
+    us_name = {".IXIC": "纳指", ".DJI": "道指", ".INX": "标普500"}.get(us_symbol, us_symbol)
+
+    if g.get("n", 0) == 0:
+        narrative.append(f"区间内没有出现「{us_name}隔夜≥{us_th}% 或 日经早盘高开≥{jp_th}%」的样本。")
+    else:
+        narrative.append(
+            f"① 隔夜{us_name}≥{us_th}% 或 日经早盘高开≥{jp_th}% 的日子共 {g['n']} 天，"
+            f"A股当日上涨概率 {g['up_prob']:.0f}%，平均涨幅 {g['avg_chg']:+.2f}%"
+            f"（全样本基准 {baseline['avg_chg']:+.2f}%，超额 {g['avg_chg']-baseline['avg_chg']:+.2f}pp）。")
+        narrative.append(
+            f"② 开盘高开概率 {g['gap_up_prob']:.0f}%（平均高开 {g['avg_gap']:+.2f}%），"
+            f"但「高开低走」占 {g['gap_up_fade']:.0f}% —— 外围利好更可能被用来兑现，而不是持续拉升。")
+        narrative.append(
+            f"③ 盘中平均最高涨幅 {g['avg_high']:+.2f}%，收盘较最高点平均回落 {g['avg_retrace']:.2f}pp，"
+            f"说明日内冲高后普遍有回吐。")
+        if g.get("time_n", 0) >= 5:
+            dist = "、".join(f"{k}{v}次" for k, v in g["time_dist"].most_common())
+            narrative.append(
+                f"④ 最高点出现时段（近1年60分钟数据，{g['time_n']}个样本）：{dist}；"
+                f"其中 10:30 前见高占 {g['before_1030']:.0f}%，最常见于「{g['top_time']}」。")
+
+        if groups["both"].get("n", 0) >= 5:
+            b = groups["both"]; uo = groups["us_only"]; jo = groups["jp_only"]
+            narrative.append(
+                f"⑤ 美股+日经共振（{b['n']}天）平均 {b['avg_chg']:+.2f}%、胜率 {b['up_prob']:.0f}%；"
+                f"仅美股（{uo.get('n',0)}天）{uo.get('avg_chg', 0):+.2f}% / {uo.get('up_prob', 0):.0f}%；"
+                f"仅日经（{jo.get('n',0)}天）{jo.get('avg_chg', 0):+.2f}% / {jo.get('up_prob', 0):.0f}%。"
+                f"共振日可信度{'更高' if b['avg_chg'] >= max(uo.get('avg_chg', 0), jo.get('avg_chg', 0)) else '并无优势'}。")
+        elif groups["us_only"].get("n", 0) >= 5:
+            uo = groups["us_only"]
+            narrative.append(
+                f"⑤ 仅美股大涨（日经未跟）{uo['n']}天：平均 {uo['avg_chg']:+.2f}%、"
+                f"高开低走 {uo['gap_up_fade']:.0f}% —— 外围单边利好对A股拉动有限，注意冲高乏力。")
+
+        conclusion.append(f"📌 历史胜率：{g['up_prob']:.0f}%（样本 {g['n']} 天），平均收盘 {g['avg_chg']:+.2f}%。")
+        conclusion.append(f"📌 日内空间：平均最高 {g['avg_high']:+.2f}%，收盘回落 {g['avg_retrace']:.2f}pp。")
+        if g.get("time_n", 0) >= 5:
+            if g["before_1030"] >= 45:
+                conclusion.append(
+                    f"📌 节奏结论：{g['before_1030']:.0f}% 的样本在 10:30 前就见到日内最高点 → "
+                    f"外围大涨日应「早盘冲高减仓/T出」，不宜等下午。")
+            elif g["top_time"] == "14:00后":
+                conclusion.append(
+                    f"📌 节奏结论：最高点多在「14:00后」出现（占 {g['top_time_share']:.0f}%）→ "
+                    f"日内多为先抑后扬，可等午后确认再动手。")
+            else:
+                conclusion.append(
+                    f"📌 节奏结论：最高点较分散（10:30前 {g['before_1030']:.0f}%、"
+                    f"最常见「{g['top_time']}」{g['top_time_share']:.0f}%）→ 宜分段止盈，不赌单一时点。")
+        conclusion.append(
+            "⚠️ 以上为历史统计规律，非预测；外围大涨≠必涨，需结合当日量能与消息面确认。")
+
+    return {
+        "events": events, "groups": groups, "baseline": baseline,
+        "us_name": us_name, "us_th": us_th, "jp_th": jp_th,
+        "narrative": narrative, "conclusion": conclusion,
+    }
+
+
+def _build_overseas_rally_tab(tab, win):
+    """🌍 外围大涨 Tab — 隔夜美股/日经早盘大涨 → A股当日走势统计"""
+    OSR_TARGETS = [("上证指数", "000001"), ("深证成指", "399001"), ("创业板指", "399006")]
+    OSR_PERIODS = {"近1年": 365, "近2年": 730, "近3年": 1095}
+    OSR_US = {"纳指 (.IXIC)": ".IXIC", "道指 (.DJI)": ".DJI", "标普500 (.INX)": ".INX"}
+
+    ctrl = tk.Frame(tab, bg="#C8E6C9")
+    ctrl.pack(fill=tk.X, padx=6, pady=(6, 4))
+
+    tk.Label(ctrl, text="🌍 外围大涨 → A股当日走势", bg="#C8E6C9", fg="#1B5E20",
+             font=("", 10, "bold")).pack(side=tk.LEFT, padx=(6, 12))
+
+    tk.Label(ctrl, text="A股标的:", bg="#C8E6C9").pack(side=tk.LEFT)
+    osr_tgt = ttk.Combobox(ctrl, values=[n for n, _ in OSR_TARGETS], width=9,
+                           state="readonly")
+    osr_tgt.current(0); osr_tgt.pack(side=tk.LEFT, padx=(2, 10))
+
+    tk.Label(ctrl, text="隔夜美股:", bg="#C8E6C9").pack(side=tk.LEFT)
+    osr_us = ttk.Combobox(ctrl, values=list(OSR_US), width=12, state="readonly")
+    osr_us.current(0); osr_us.pack(side=tk.LEFT, padx=(2, 10))
+
+    tk.Label(ctrl, text="区间:", bg="#C8E6C9").pack(side=tk.LEFT)
+    osr_per = ttk.Combobox(ctrl, values=list(OSR_PERIODS), width=6, state="readonly")
+    osr_per.current(1); osr_per.pack(side=tk.LEFT, padx=(2, 10))
+
+    tk.Label(ctrl, text="美股阈值:", bg="#C8E6C9").pack(side=tk.LEFT)
+    osr_uth = ttk.Combobox(ctrl, values=["0.8", "1.0", "1.5", "2.0"], width=5,
+                           state="readonly")
+    osr_uth.current(1); osr_uth.pack(side=tk.LEFT, padx=(2, 2))
+    tk.Label(ctrl, text="%", bg="#C8E6C9").pack(side=tk.LEFT)
+
+    tk.Label(ctrl, text=" 日经阈值:", bg="#C8E6C9").pack(side=tk.LEFT)
+    osr_jth = ttk.Combobox(ctrl, values=["0.5", "1.0", "1.5", "2.0"], width=5,
+                           state="readonly")
+    osr_jth.current(1); osr_jth.pack(side=tk.LEFT, padx=(2, 2))
+    tk.Label(ctrl, text="%", bg="#C8E6C9").pack(side=tk.LEFT)
+
+    osr_status = tk.StringVar(value="💡 选好参数后点「开始统计」")
+    tk.Label(ctrl, textvariable=osr_status, bg="#C8E6C9", fg="#4E342E",
+             font=("", 9)).pack(side=tk.RIGHT, padx=8)
+
+    osr_btn = tk.Button(ctrl, text="🔄 开始统计", bg="#1B5E20", fg="white",
+                        activebackground="#2E7D32", font=("", 9, "bold"), cursor="hand2")
+    osr_btn.pack(side=tk.RIGHT, padx=4)
+
+    # ── 可滚动正文 ──
+    wrap = tk.Frame(tab, bg="#F1F8E9")
+    wrap.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+    canvas = tk.Canvas(wrap, bg="#F1F8E9", highlightthickness=0)
+    vsb = ttk.Scrollbar(wrap, orient="vertical", command=canvas.yview)
+    canvas.configure(yscrollcommand=vsb.set)
+    vsb.pack(side=tk.RIGHT, fill=tk.Y)
+    canvas.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    body = tk.Frame(canvas, bg="#F1F8E9")
+    body_id = canvas.create_window((0, 0), window=body, anchor="nw")
+    body.bind("<Configure>",
+              lambda e: canvas.configure(scrollregion=canvas.bbox("all")))
+    canvas.bind("<Configure>",
+                lambda e: canvas.itemconfigure(body_id, width=e.width))
+
+    def _bind_wheel(w):
+        w.bind("<MouseWheel>", lambda e: canvas.yview_scroll(int(-1 * e.delta), "units"))
+        for c in w.winfo_children():
+            _bind_wheel(c)
+
+    def _render(res):
+        for w in body.winfo_children():
+            w.destroy()
+        if res.get("error"):
+            tk.Label(body, text=f"❌ {res['error']}", bg="#F1F8E9", fg="#C62828",
+                     font=("", 11, "bold")).pack(pady=20)
+            return
+
+        g = res["groups"]["all"]
+        base = res["baseline"]
+        us_name = res["us_name"]
+
+        # ── ① 统计卡片 ──
+        cards = tk.Frame(body, bg="#F1F8E9")
+        cards.pack(fill=tk.X, padx=6, pady=(6, 2))
+        card_defs = [
+            ("样本天数", f"{g.get('n', 0)}", "#1B5E20"),
+            ("当日上涨概率", f"{g.get('up_prob', 0):.0f}%", "#C62828" if g.get("up_prob", 0) >= 50 else "#2E7D32"),
+            ("平均收盘涨幅", f"{g.get('avg_chg', 0):+.2f}%", "#C62828" if g.get("avg_chg", 0) >= 0 else "#2E7D32"),
+            ("平均盘中最高", f"{g.get('avg_high', 0):+.2f}%", "#C62828" if g.get("avg_high", 0) >= 0 else "#2E7D32"),
+            ("收盘回落", f"{g.get('avg_retrace', 0):.2f}pp", "#6D4C41"),
+            ("最高点常见时段", f"{g.get('top_time', '—')}", "#1565C0"),
+        ]
+        for i, (t, v, col) in enumerate(card_defs):
+            c = tk.Frame(cards, bg="white", relief="solid", bd=1)
+            c.grid(row=0, column=i, padx=3, pady=2, sticky="nsew")
+            cards.grid_columnconfigure(i, weight=1)
+            tk.Label(c, text=t, bg="white", fg="#616161", font=("", 8)).pack(pady=(4, 0))
+            tk.Label(c, text=v, bg="white", fg=col, font=("", 13, "bold")).pack(pady=(0, 4))
+
+        tk.Label(body, text=f"（对比基准：全样本平均 {base.get('avg_chg', 0):+.2f}%、"
+                            f"上涨概率 {base.get('up_prob', 0):.0f}%）",
+                 bg="#F1F8E9", fg="#757575", font=("", 8)).pack(anchor="w", padx=10)
+
+        # ── ② 事件明细表 ──
+        tk.Label(body, text="📋 事件明细（外围大涨日 → A股当日表现）", bg="#F1F8E9",
+                 fg="#1B5E20", font=("", 10, "bold")).pack(anchor="w", padx=8, pady=(8, 2))
+        cols = [("date", "日期", 88), ("us", f"{us_name}%", 68),
+                ("nk_gap", "日经开盘%", 76), ("nk_pct", "日经收盘%", 76),
+                ("gap", "A股高开%", 72), ("chg", "A股涨跌%", 72),
+                ("high_chg", "盘中最高%", 76), ("time", "最高点时段", 92),
+                ("retrace", "收盘回落", 68), ("mark", "类型", 66)]
+        tv_fr = tk.Frame(body, bg="#F1F8E9")
+        tv_fr.pack(fill=tk.X, padx=8)
+        tv = ttk.Treeview(tv_fr, columns=[c[0] for c in cols], show="headings",
+                          height=min(max(len(res["events"]), 3), 14))
+        for k, txt, w in cols:
+            tv.heading(k, text=txt)
+            tv.column(k, width=w, anchor="center")
+        tv.tag_configure("up", foreground="#C62828")
+        tv.tag_configure("dn", foreground="#2E7D32")
+        vsb2 = ttk.Scrollbar(tv_fr, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=vsb2.set)
+        vsb2.pack(side=tk.RIGHT, fill=tk.Y)
+        tv.pack(side=tk.LEFT, fill=tk.X, expand=True)
+        for e in res["events"]:
+            mark = "共振" if e["both"] else ("仅美股" if e["us_only"] else "仅日经")
+            tv.insert("", "end", values=(
+                e["date"], f"{e['us']:+.2f}",
+                "—" if e["nk_gap"] is None else f"{e['nk_gap']:+.2f}",
+                "—" if e["nk_pct"] is None else f"{e['nk_pct']:+.2f}",
+                f"{e['gap']:+.2f}", f"{e['chg']:+.2f}",
+                f"{e['high_chg']:+.2f}", e["time"] or "—",
+                f"{e['retrace']:.2f}", mark,
+            ), tags=("up" if e["chg"] >= 0 else "dn",))
+
+        # ── ③ 逻辑推测 ──
+        tk.Label(body, text="🧠 逻辑推测", bg="#F1F8E9", fg="#1B5E20",
+                 font=("", 10, "bold")).pack(anchor="w", padx=8, pady=(10, 2))
+        txt1 = tk.Text(body, height=8, wrap=tk.WORD, bg="white", fg="#263238",
+                       font=("", 9), relief="solid", bd=1, padx=8, pady=6)
+        txt1.pack(fill=tk.X, padx=8)
+        txt1.insert("1.0", "\n".join(res["narrative"]) or "（无数据）")
+        txt1.config(state=tk.DISABLED)
+
+        # ── ④ 结论 ──
+        tk.Label(body, text="✅ 结果与操作含义", bg="#F1F8E9", fg="#1B5E20",
+                 font=("", 10, "bold")).pack(anchor="w", padx=8, pady=(10, 2))
+        txt2 = tk.Text(body, height=6, wrap=tk.WORD, bg="#FFFDE7", fg="#33691E",
+                       font=("", 9), relief="solid", bd=1, padx=8, pady=6)
+        txt2.pack(fill=tk.X, padx=8, pady=(0, 10))
+        txt2.insert("1.0", "\n".join(res["conclusion"]) or "（无数据）")
+        txt2.config(state=tk.DISABLED)
+
+        _bind_wheel(body)
+        canvas.yview_moveto(0)
+
+    def _run():
+        osr_btn.config(state=tk.DISABLED)
+        osr_status.set("⏳ 拉取美股/日经/A股数据中...")
+        code = dict(OSR_TARGETS)[osr_tgt.get()]
+        params = dict(
+            a_code=code, a_kind="index", days=OSR_PERIODS[osr_per.get()],
+            us_th=float(osr_uth.get()), jp_th=float(osr_jth.get()),
+            us_symbol=OSR_US[osr_us.get()],
+        )
+
+        def _work():
+            try:
+                res = analyze_overseas_rally(**params)
+            except Exception as exc:
+                import traceback
+                traceback.print_exc()
+                res = {"error": f"统计异常: {exc}"}
+
+            def _done():
+                _render(res)
+                if res.get("error"):
+                    osr_status.set(f"❌ {res['error']}")
+                else:
+                    osr_status.set(f"✅ 完成：{res['groups']['all'].get('n', 0)} 个样本")
+                osr_btn.config(state=tk.NORMAL)
+            try:
+                win.after(0, _done)
+            except Exception:
+                pass
+
+        threading.Thread(target=_work, daemon=True).start()
+
+    osr_btn.config(command=_run)
+    tk.Label(body, text="点击右上角「🔄 开始统计」，统计历史上外围大涨后 A股当日走势、"
+                        "盘中最高涨幅及最高点出现时段。",
+             bg="#F1F8E9", fg="#6D4C41", font=("", 10)).pack(pady=40)
+
+
 def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
                                 default_code=None, default_name=None):
     """📈 指数日走势形态统计 — 独立弹窗 或 嵌入 parent_frame
@@ -2214,6 +2666,14 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     # 🆕 Tab 6: 🦅 大奇迹日预警 (早盘特征扫描 + 历史奇迹日图谱)
     tab6 = tk.Frame(nb, bg="#FFF3E0")
     nb.add(tab6, text="🦅 奇迹日预警")
+
+    # 🆕 Tab 7: 🌍 外围大涨 (隔夜美股/日经早盘大涨 → A股当日走势统计)
+    tab7 = tk.Frame(nb, bg="#F1F8E9")
+    nb.add(tab7, text="🌍 外围大涨")
+    try:
+        _build_overseas_rally_tab(tab7, win)
+    except Exception as _e_osr:
+        print(f"[📊index_pattern] ❌ Tab7 外围大涨构建失败: {_e_osr}", flush=True)
 
     # ── Tab5 配置控件 ──
     t5_ctrl = tk.Frame(tab5, bg="#E0F2F1")
