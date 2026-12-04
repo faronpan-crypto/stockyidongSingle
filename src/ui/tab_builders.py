@@ -8221,7 +8221,7 @@ except Exception as e:
         # 🆕 自动刷新倒计时 + ❓帮助
         auto_refresh_on = tk.BooleanVar(value=True)
         countdown_var = tk.StringVar(value="")
-        tk.Checkbutton(banner, text="⏱ 5分钟自动监测", variable=auto_refresh_on,
+        tk.Checkbutton(banner, text="⏱ 3分钟自动监测", variable=auto_refresh_on,
                        font=("", 9), bg="#B71C1C", fg="#FFEBEE",
                        selectcolor="#B71C1C", activebackground="#B71C1C",
                        activeforeground="#FFEBEE").pack(side=tk.RIGHT, padx=4)
@@ -8231,6 +8231,12 @@ except Exception as e:
                        font=("", 9, "bold"), bg="#B71C1C", fg="#FFE082",
                        selectcolor="#B71C1C", activebackground="#B71C1C",
                        activeforeground="#FFE082").pack(side=tk.RIGHT, padx=4)
+        # 💥 板块跌幅≤-3% 或 红盘个股<1500 → 暴跌预警
+        crash_on = tk.BooleanVar(value=True)
+        tk.Checkbutton(banner, text="💥 暴跌预警", variable=crash_on,
+                       font=("", 9, "bold"), bg="#B71C1C", fg="#FF8A80",
+                       selectcolor="#B71C1C", activebackground="#B71C1C",
+                       activeforeground="#FF8A80").pack(side=tk.RIGHT, padx=4)
         tk.Label(banner, textvariable=countdown_var, font=("", 9),
                  bg="#B71C1C", fg="#FFCCBC").pack(side=tk.RIGHT, padx=2)
         tk.Button(banner, text="❓", width=2, relief=tk.FLAT,
@@ -8555,6 +8561,14 @@ except Exception as e:
                 except Exception as _e_alert:
                     print(f"[🔥主线] 预警调度失败: {_e_alert}")
 
+                # 💥 暴跌预警：板块≤-3% 或 红盘个股<1500 → 减仓/清仓提示
+                try:
+                    from ui.mainline_alert import maybe_alert_crash
+                    self.root.after(0, lambda: maybe_alert_crash(
+                        self, win, crash_on, threshold=3.0))
+                except Exception as _e_crash:
+                    print(f"[🔥主线] 暴跌预警调度失败: {_e_crash}")
+
                 _set_prog(55, "渲染资金总览...")
                 self.root.after(0, lambda: _render_overview(agg, mainlines))
                 _set_prog(65, "渲染主线看板...")
@@ -8814,10 +8828,10 @@ except Exception as e:
         scan_btn.config(command=lambda: threading.Thread(target=_run, daemon=True).start())
 
         # ══════════════════════════════════════════════════════
-        # 🆕 自动刷新逻辑 (5分钟) + 倒计时 + 交易时段判断
+        # 🆕 自动刷新逻辑 (3分钟) + 倒计时 + 交易时段判断
         # ══════════════════════════════════════════════════════
         _auto_timer_id = [None]  # 用 list 包装, 方便闭包内修改
-        _countdown_sec = [300]   # 5分钟 = 300秒
+        _countdown_sec = [180]   # 3分钟 = 180秒
 
         def _is_trading_time():
             """判断当前是否A股交易时段"""
@@ -8852,7 +8866,7 @@ except Exception as e:
                     # 触发刷新
                     countdown_var.set(f"{_mode_label()} · 🔄 刷新中...")
                     threading.Thread(target=_run, daemon=True).start()
-                    _countdown_sec[0] = 300
+                    _countdown_sec[0] = 180
                 else:
                     m, s = divmod(_countdown_sec[0], 60)
                     countdown_var.set(f"{_mode_label()} · ⏱ {m:02d}:{s:02d}")
@@ -8871,12 +8885,24 @@ except Exception as e:
                 win.destroy()
             except Exception:
                 pass
-        win.protocol("WM_DELETE_WINDOW", _on_close)
+        # 仅独立弹窗绑定关闭事件；嵌入 Tab 时由外层弹窗统一管理
+        try:
+            if isinstance(win, tk.Toplevel):
+                win.protocol("WM_DELETE_WINDOW", _on_close)
+        except Exception:
+            pass
 
         # 启动倒计时 + 首次扫描
-        countdown_var.set(f"{_mode_label()} · ⏱ 05:00")
+        countdown_var.set(f"{_mode_label()} · ⏱ 03:00")
         _auto_timer_id[0] = win.after(1000, _tick_countdown)
         win.after(250, lambda: threading.Thread(target=_run, daemon=True).start())
+
+        # 📜 交易日每 15 分钟检查并保存预警数据（与弹窗独立）
+        try:
+            from ui.market_anomaly import start_alert_15m_scheduler as _s15m
+            _s15m(self, win)
+        except Exception as _e_s15:
+            print(f"[🔥主线] 15分钟预警调度失败: {_e_s15}", flush=True)
 
         # ══════════════════════════════════════════════════════
         # 🆕 ❓帮助弹窗 —— 推演逻辑说明
@@ -8885,7 +8911,7 @@ except Exception as e:
             # 使用增强版工厂函数 —— 字号默认 13 (比原版 10 大 3 号)
             content_lines = [
                 ("h1", "═══ 一、数据来源 ═══"),
-                ("bullet", "交易时段：每 5 分钟调用 Tushare / AKShare 拉取申万 31 行业实时快照"),
+                ("bullet", "交易时段：每 3 分钟调用 Tushare / AKShare 拉取申万 31 行业实时快照"),
                 ("text", "   板块成交额（亿元）、成分股数量、平均涨跌幅、平均换手率、量比、主力净流入"),
                 ("text", "   板块内涨停股数量、连板高度"),
                 ("bullet", "非交易时段：使用最近一个交易日收盘数据推算"),
@@ -8938,7 +8964,7 @@ except Exception as e:
                 ("blank",),
 
                 ("h1", "═══ 六、使用提示 ═══", "#EF6C00"),
-                ("bullet", "每 5 分钟自动刷新一次，可关闭"),
+                ("bullet", "每 3 分钟自动刷新一次，可关闭"),
                 ("bullet", "双击主线看板里的龙头股 → 打开日 K 线"),
                 ("bullet", "瀑布图显示所有板块资金流入流出对比"),
                 ("bullet", "板块状态矩阵识别: 启动 / 吸筹 / 震荡 / 出货 / 下跌"),

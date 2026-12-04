@@ -8590,6 +8590,8 @@ class DapanMixin:
     def _build_sentiment_zone_tabs(self, parent):
         """右上区域:情绪区间标签页(所有指标集中在第1页,数据来源问财)。"""
         try:
+            # 🆕 子 Tab 刷新按钮注册表（顶部「刷新」批量执行）
+            self._sentiment_zone_refresh_buttons = []
             top_bar = ttk.Frame(parent)
             top_bar.pack(fill=tk.X, padx=4, pady=(2, 4))
             ttk.Label(top_bar, text="情绪区间指标(全部来自问财)", font=("TkDefaultFont", 10), foreground="#666666").pack(
@@ -9675,6 +9677,11 @@ class DapanMixin:
                 # 🆕 绑定周K Tab 刷新按钮 (类方法)
                 _rb_week.configure(command=lambda i=_inner_week, s=_status_week, t=_ts_week, p=_pb_week:
                                            self._run_week_resonance(i, s, t, p))
+
+                # 🆕 注册全部子 Tab 刷新按钮 → 顶部「刷新」批量同步执行
+                self._sentiment_zone_refresh_buttons = [
+                    _rb60, _rb15, _rb_daily, _rb_stk, _rb_stk15, _rb_week,
+                ]
 
             except Exception as _e_cli:
                 import traceback; traceback.print_exc()
@@ -11372,6 +11379,28 @@ class DapanMixin:
             self.sentiment_zone_status_var.set("刷新中...")
         except Exception:
             pass
+
+        # 🆕 同步批量刷新下方全部子 Tab（ETF 60/15、日线、自持股 60/15、周K）
+        _sub_btns = list(getattr(self, "_sentiment_zone_refresh_buttons", []))
+        if _sub_btns and not getattr(self, "_zone_batch_refreshing", False):
+            self._zone_batch_refreshing = True
+            self.root.after(8000, lambda: setattr(
+                self, "_zone_batch_refreshing", False))
+            try:
+                self.sentiment_zone_status_var.set(
+                    f"刷新中…（含下方 {len(_sub_btns)} 个Tab）")
+            except Exception:
+                pass
+            # 错峰 400ms，避免一次性打满数据源
+            for _i, _btn in enumerate(_sub_btns):
+                try:
+                    if _btn.winfo_exists():
+                        self.root.after(
+                            _i * 400,
+                            lambda b=_btn: self._invoke_zone_tab_refresh(b))
+                except Exception:
+                    pass
+
         def work():
             try:
                 snap = self._collect_sentiment_zone_snapshot()
@@ -11404,6 +11433,17 @@ class DapanMixin:
                         w.config(state=tk.DISABLED)
                 self.root.after(0, ui_err)
         threading.Thread(target=work, daemon=True).start()
+
+
+    def _invoke_zone_tab_refresh(self, btn):
+        """安全触发情绪区间下方子 Tab 的刷新按钮。"""
+        try:
+            if btn.winfo_exists():
+                btn.invoke()
+                print(f"[情绪区间] ✅ 已触发子Tab刷新: {btn.cget('text')}",
+                      flush=True)
+        except Exception as e:
+            print(f"[情绪区间] ❌ 子Tab刷新失败: {e}", flush=True)
 
 
     def _draw_sentiment_index_chart(self, parent, index_data):
@@ -16700,6 +16740,16 @@ class DapanMixin:
         except Exception as e:
             print(f"[📈指数形态❌] {e}", flush=True); _tb.print_exc()
 
+    def _show_ene_dialog(self):
+        """📐 ENE 轨道交易工作台 — 观察池 + ENE K线"""
+        import traceback as _tb
+        print("[📐ENE] 按钮被点击!", flush=True)
+        try:
+            from ui.ene_watch import show_ene_dialog as _sed
+            _sed(getattr(self, 'root', None) or getattr(self, '_root', None), app=self)
+        except Exception as e:
+            print(f"[📐ENE❌] {e}", flush=True); _tb.print_exc()
+
     def _show_consulting_analysis(self):
         """💼 麦肯锡/波士顿/埃森哲 咨询框架分析"""
         import traceback as _tb
@@ -17890,7 +17940,7 @@ AI 将基于实时市场数据生成深度分析报告
         try:
             root = getattr(self, 'root', None) or getattr(self, '_root', None)
             dlg = tk.Toplevel(root)
-            dlg.title("👁️ 见盘综合 — 9 合一")
+            dlg.title("👁️ 见盘综合 — 12 合一")
             dlg.geometry("1400x900")
             dlg.configure(bg="#121212")
             dlg.transient(root)
@@ -17900,7 +17950,7 @@ AI 将基于实时市场数据生成深度分析报告
                 try: dlg.attributes("-zoomed", True)
                 except Exception: pass
 
-            # ═══════ Notebook 九个 Tab ═══════
+            # ═══════ Notebook 十二个 Tab ═══════
             nb = ttk.Notebook(dlg)
             nb.pack(fill=tk.BOTH, expand=True)
 
@@ -17980,7 +18030,41 @@ AI 将基于实时市场数据生成深度分析报告
             except Exception as _e:
                 print(f"[👁️见盘综合] Tab9 宽基 加载失败: {_e}", flush=True)
 
-            print("[👁️见盘综合] ✅ 9 Tab 组合弹窗已打开 (🦅游资首 + 📊指数统计 + 🏛️沪深指数 + 🏛️宽基)", flush=True)
+            # Tab 10: ⚡ 指数异动（当日每半小时统计 + 异动时间标注）
+            tab10 = tk.Frame(nb, bg="#0f1115")
+            nb.add(tab10, text=" ⚡ 指数异动 ")
+            try:
+                from ui.market_anomaly import show_index_anomaly_panel as _sia
+                _sia(root, app=self, parent_frame=tab10)
+            except Exception as _e:
+                print(f"[👁️见盘综合] Tab10 指数异动 加载失败: {_e}", flush=True)
+
+            # Tab 11: 🚀 大涨大跌（板块统计 + 历史异动 + 预警历史）
+            tab11 = tk.Frame(nb, bg="#0f1115")
+            nb.add(tab11, text=" 🚀 大涨大跌 ")
+            try:
+                from ui.market_anomaly import show_big_move_panel as _sbm
+                _sbm(root, app=self, parent_frame=tab11)
+            except Exception as _e:
+                print(f"[👁️见盘综合] Tab11 大涨大跌 加载失败: {_e}", flush=True)
+
+            # Tab 12: 🕯️ 6060（60分钟 × 60均线 ≈ 日线15日线 · 上穿/下穿广度）
+            tab12 = tk.Frame(nb, bg="#0f1115")
+            nb.add(tab12, text=" 🕯️ 6060 ")
+            try:
+                from ui.tab_6060 import show_6060_panel as _s6060
+                _s6060(root, app=self, parent_frame=tab12)
+            except Exception as _e:
+                print(f"[👁️见盘综合] Tab12 6060 加载失败: {_e}", flush=True)
+
+            # 交易日 9:30-15:00 每 15 分钟自动检查并保存预警数据
+            try:
+                from ui.market_anomaly import start_alert_15m_scheduler as _s15
+                _s15(self, dlg)
+            except Exception as _e:
+                print(f"[👁️见盘综合] 15分钟预警调度失败: {_e}", flush=True)
+
+            print("[👁️见盘综合] ✅ 12 Tab 组合弹窗已打开 (含 🕯️6060)", flush=True)
 
         except Exception as e:
             print(f"[👁️见盘综合] ❌ 异常: {e}", flush=True)

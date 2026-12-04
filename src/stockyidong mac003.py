@@ -4989,6 +4989,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("🎯Martin操盘", 9, self._show_martin_dialog),
                 ("🎯高抛低吸", 8, self._show_high_low_swing),
                 ("📈指数形态", 9, self._show_index_pattern),
+                ("📐ENE", 7, self._show_ene_dialog),
                 ("📊操盘阶段", 9, self._show_tech_stage_dialog),
                 ("🎯超跌", 7, self._show_oversold_dialog),
                 ("🎯机会K", 8, self._show_jianlou),

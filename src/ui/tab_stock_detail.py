@@ -1839,6 +1839,18 @@ class StockDetailMixin:
                     import traceback; traceback.print_exc()
                     messagebox.showerror("错误", f"指数形态打开失败: {e}", parent=win)
             ttk.Button(top2, text="📈 指数形态", command=open_index_pattern).pack(side=tk.LEFT, padx=(10, 4))
+            # 🆕 📐 ENE 轨道交易工作台
+            def open_ene_watch():
+                try:
+                    from ui.ene_watch import show_ene_dialog as _sed
+                    _root = getattr(self, 'root', None) or getattr(self, '_root', None)
+                    _sed(_root, app=self,
+                         default_code=current_stock_data.get('stock_code', ''),
+                         default_name=current_stock_data.get('stock_name', ''))
+                except Exception as e:
+                    import traceback; traceback.print_exc()
+                    messagebox.showerror("错误", f"ENE 打开失败: {e}", parent=win)
+            ttk.Button(top2, text="📐 ENE", command=open_ene_watch).pack(side=tk.LEFT, padx=(10, 4))
             # 添加股票输入下拉框和查询按钮
             stock_frame = ttk.Frame(top2, padding=2)
             stock_frame.pack(side=tk.LEFT, padx=(20, 0))

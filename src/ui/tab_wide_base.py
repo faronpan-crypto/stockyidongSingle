@@ -265,27 +265,76 @@ def fetch_index_spot(force: bool = False) -> dict:
     return out
 
 
+def _fetch_sina_market_center() -> dict:
+    """新浪行情中心全 A 快照 → {6位代码: {name, price, pct, amount, nmc}}。
+
+    比 hq.sinajs.cn 多出 nmc（流通市值，万元），且一次分页拿全市场（约 5 秒）。
+    """
+    import requests
+    url = ("http://vip.stock.finance.sina.com.cn/quotes_service/api/"
+           "json_v2.php/Market_Center.getHQNodeData")
+    out = {}
+    page = 1
+    while page <= 80:
+        r = requests.get(url, params={
+            "page": page, "num": 100, "sort": "symbol", "asc": 1,
+            "node": "hs_a", "symbol": "", "_s_r_a": "page",
+        }, timeout=10)
+        r.raise_for_status()
+        txt = r.text.strip()
+        if not txt.startswith("["):
+            break
+        data = r.json()
+        if not data:
+            break
+        for d in data:
+            c6 = _norm_code(d.get("code") or d.get("symbol"))
+            if not c6:
+                continue
+            out[c6] = {
+                "name": _norm_name(d.get("name")),
+                "price": _to_float(d.get("trade")),
+                "pct": _to_float(d.get("changepercent")),
+                "amount": _to_float(d.get("amount")),
+                "nmc": _to_float(d.get("nmc")),  # 流通市值（万元）
+            }
+        if len(data) < 100:
+            break
+        page += 1
+    return out
+
+
 def fetch_stock_spot(force: bool = False) -> dict:
-    """新浪全 A 实时行情 → {6位代码: {name, price, pct, amount}}（约 10 秒）"""
+    """全 A 实时行情 → {6位代码: {name, price, pct, amount, nmc}}。
+
+    主路径：新浪行情中心（含流通市值，约 5 秒）；
+    兜底：akshare stock_zh_a_spot（无流通市值，nmc=0）。
+    """
     with _LOCK:
         if not force and _STOCK_SPOT_CACHE["data"] and time.time() - _STOCK_SPOT_CACHE["ts"] < 90:
             return _STOCK_SPOT_CACHE["data"]
     out = {}
     try:
-        import akshare as ak
-        df = ak.stock_zh_a_spot()
-        for _, r in df.iterrows():
-            c6 = _norm_code(r.get("代码", ""))
-            if not c6:
-                continue
-            out[c6] = {
-                "name": _norm_name(r.get("名称", "")),
-                "price": _to_float(r.get("最新价")),
-                "pct": _to_float(r.get("涨跌幅")),
-                "amount": _to_float(r.get("成交额")),
-            }
+        out = _fetch_sina_market_center()
     except Exception as e:
-        print(f"[宽基面板] 个股行情失败: {str(e)[:100]}")
+        print(f"[宽基面板] 新浪行情中心失败: {str(e)[:100]}")
+    if not out:
+        try:
+            import akshare as ak
+            df = ak.stock_zh_a_spot()
+            for _, r in df.iterrows():
+                c6 = _norm_code(r.get("代码", ""))
+                if not c6:
+                    continue
+                out[c6] = {
+                    "name": _norm_name(r.get("名称", "")),
+                    "price": _to_float(r.get("最新价")),
+                    "pct": _to_float(r.get("涨跌幅")),
+                    "amount": _to_float(r.get("成交额")),
+                    "nmc": 0.0,
+                }
+        except Exception as e:
+            print(f"[宽基面板] 个股行情失败: {str(e)[:100]}")
     with _LOCK:
         if out:
             _STOCK_SPOT_CACHE.update(ts=time.time(), data=out)
@@ -405,6 +454,50 @@ def etf_metrics(code: str) -> dict | None:
     return {"pctile": pctile, "drawdown": drawdown, "ret20": ret20,
             "ret60": ret60, "label": label, "hi": hi, "lo": lo,
             "last": last, "n": len(win)}
+
+
+def fetch_etf_holdings(code: str):
+    """ETF/基金股票持仓（东财基金档案，取最新季度）。
+
+    返回 (rows, 季度标签)，rows=[{code,name,weight,shares,value}]，
+    weight=占净值比例(%)，shares=持股数(万股)，value=持仓市值(万元)。
+    """
+    try:
+        import akshare as ak
+    except Exception:
+        return [], ""
+    year = datetime.date.today().year
+    df = None
+    for y in (year, year - 1, year - 2):
+        try:
+            d = ak.fund_portfolio_hold_em(symbol=code, date=str(y))
+            if d is not None and len(d):
+                df = d
+                break
+        except Exception as e:
+            print(f"[宽基面板] 持仓失败 {code}/{y}: {str(e)[:80]}")
+    if df is None or len(df) == 0:
+        return [], ""
+    try:
+        quarters = sorted({str(x) for x in df["季度"].tolist() if str(x).strip()})
+        q = quarters[-1] if quarters else ""
+        sub = df[df["季度"].astype(str) == q]
+        rows = []
+        for _, r in sub.iterrows():
+            c = _norm_code(r.get("股票代码", ""))
+            n = _norm_name(r.get("股票名称", ""))
+            if not c or not n:
+                continue
+            rows.append({
+                "code": c, "name": n,
+                "weight": _to_float(r.get("占净值比例")),
+                "shares": _to_float(r.get("持股数")),
+                "value": _to_float(r.get("持仓市值")),
+            })
+        rows.sort(key=lambda x: x["weight"], reverse=True)
+        return rows, q.replace("股票投资明细", "").strip()
+    except Exception:
+        return [], ""
 
 
 def _load_name_map() -> dict:
@@ -557,10 +650,10 @@ def show_index_constituent_panel(root, app=None, parent_frame=None):
     tab_logic = tk.Frame(right, bg=BG)
     right.add(tab_logic, text=" ℹ️ 指数与托底逻辑 ")
     logic_txt = scrolledtext.ScrolledText(
-        tab_logic, wrap="word", bg="#101820", fg=FG, font=("", 11),
+        tab_logic, wrap="word", bg="#101820", fg=FG, font=("", 13),
         relief="flat", padx=12, pady=10)
     logic_txt.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
-    logic_txt.tag_configure("h", foreground=GOLD, font=("", 12, "bold"))
+    logic_txt.tag_configure("h", foreground=GOLD, font=("", 14, "bold"))
     logic_txt.tag_configure("hi", foreground=UP, font=("", 11, "bold"))
     logic_txt.tag_configure("lo", foreground=DN, font=("", 11, "bold"))
     logic_txt.insert("end", "一、沪深指数调整规则\n", "h")
@@ -820,33 +913,41 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
     bar = tk.Frame(frame, bg=PANEL, height=40)
     bar.pack(fill=tk.X, padx=6, pady=(6, 2))
     bar.pack_propagate(False)
-    tk.Label(bar, text="国家队常买宽基（双击看K线）", font=("", 12, "bold"),
+    tk.Label(bar, text="国家队常买宽基（双击看K线+成分股）", font=("", 12, "bold"),
              bg=PANEL, fg=BLUE).pack(side=tk.LEFT, padx=10)
-    tk.Label(bar, text="口径：价格/涨跌幅=新浪实时；分位=近250交易日收盘价分位",
-             font=("", 9), bg=PANEL, fg=DIM).pack(side=tk.LEFT, padx=10)
 
     font_var = tk.IntVar(value=11)
 
     def _set_font(delta):
         font_var.set(max(9, min(20, font_var.get() + delta)))
+        fs = font_var.get()
         try:
             st = ttk.Style()
-            st.configure(_TREE_STYLE, font=("", font_var.get(), "bold"),
-                         rowheight=font_var.get() + 17)
-            st.configure(_HEAD_STYLE, font=("", font_var.get(), "bold"))
+            st.configure(_TREE_STYLE, font=("", fs, "bold"), rowheight=fs + 17)
+            st.configure(_HEAD_STYLE, font=("", fs, "bold"))
+        except Exception:
+            pass
+        # 底部说明与 AI 文本同步调节
+        try:
+            logic_txt.configure(font=("", fs + 1))
+            ai_txt.configure(font=("", fs + 1))
+            logic_txt.tag_configure("h", foreground=GOLD, font=("", fs + 2, "bold"))
+            ai_txt.tag_configure("h", foreground=GOLD, font=("", fs + 2, "bold"))
         except Exception:
             pass
 
     tk.Button(bar, text="A-", font=("", 10, "bold"), bg="#37474F", fg=FG,
-              relief=tk.FLAT, padx=6,
+              relief=tk.FLAT, padx=7,
               command=lambda: _set_font(-1)).pack(side=tk.RIGHT, padx=2, pady=5)
     tk.Button(bar, text="A+", font=("", 10, "bold"), bg="#37474F", fg=FG,
-              relief=tk.FLAT, padx=6,
+              relief=tk.FLAT, padx=7,
               command=lambda: _set_font(1)).pack(side=tk.RIGHT, padx=2, pady=5)
+    tk.Label(bar, text="字体", font=("", 9), bg=PANEL, fg=DIM).pack(
+        side=tk.RIGHT, padx=(4, 0))
     tk.Button(bar, text="🧠 AI解读", font=("", 10, "bold"), bg="#6A1B9A",
               fg="white", relief=tk.FLAT, padx=10,
               command=lambda: _ai_analyze()).pack(side=tk.RIGHT, padx=4, pady=5)
-    tk.Button(bar, text="📉 计算选中分位", font=("", 10, "bold"), bg="#00695C",
+    tk.Button(bar, text="📉 分位", font=("", 10, "bold"), bg="#00695C",
               fg="white", relief=tk.FLAT, padx=10,
               command=lambda: _calc_selected()).pack(side=tk.RIGHT, padx=4, pady=5)
     tk.Button(bar, text="📈 K线", font=("", 10, "bold"), bg="#1565C0",
@@ -862,8 +963,60 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
             ("ret20", "近20日"), ("ret60", "近60日"),
             ("pctile", "1年分位"), ("pos", "位置")]
     tree = _make_tree(frame, cols,
-                      [72, 190, 88, 72, 72, 88, 72, 72, 72, 62], height=15)
+                      [76, 190, 90, 76, 78, 90, 76, 76, 82, 72], height=15)
     tree.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+
+    # ── 列头排序（含涨跌幅） ──
+    etf_sort = {"col": "", "desc": True}
+
+    def _etf_key(r, col):
+        m = r.get("metrics") or {}
+        if col == "code":
+            return r.get("code", "")
+        if col == "name":
+            return r.get("name", "")
+        if col == "track":
+            return r.get("track", "")
+        if col == "price":
+            return r.get("price") or 0.0
+        if col == "pct":
+            return r.get("pct") or 0.0
+        if col == "amount":
+            return r.get("amount") or 0.0
+        if col == "ret20":
+            return m.get("ret20") if m.get("ret20") is not None else -999.0
+        if col == "ret60":
+            return m.get("ret60") if m.get("ret60") is not None else -999.0
+        if col == "pctile":
+            return m.get("pctile") if m.get("pctile") is not None else -1.0
+        if col == "pos":
+            return {"低位": 0, "偏低": 1, "中位": 2,
+                    "偏高": 3, "高位": 4}.get(r.get("pos"), 2)
+        return 0.0
+
+    def _sort_etf(col):
+        if etf_sort["col"] == col:
+            etf_sort["desc"] = not etf_sort["desc"]
+        else:
+            etf_sort["col"] = col
+            etf_sort["desc"] = col not in ("code", "name", "track")
+        rows = sorted(state["rows"], key=lambda r: _etf_key(r, col),
+                      reverse=etf_sort["desc"])
+        for c, t in cols:
+            arrow = ""
+            if etf_sort["col"] == c:
+                arrow = " ▼" if etf_sort["desc"] else " ▲"
+            tree.heading(c, text=t + arrow,
+                         command=lambda c=c: _sort_etf(c))
+        _fill(rows)
+
+    for _c, _t in cols:
+        tree.heading(_c, text=_t, command=lambda c=_c: _sort_etf(c))
+
+    # 数据口径（从工具条移出，避免挤压右侧按钮）
+    tk.Label(frame, text="口径：价格/涨跌幅=新浪实时；分位=近250交易日收盘价分位；"
+                         "点击表头可排序；双击底部说明/AI文字可放大查看",
+             font=("", 9), bg=BG, fg=DIM).pack(fill=tk.X, padx=10)
 
     # ── 底部：逻辑 + AI ──
     bottom = ttk.PanedWindow(frame, orient=tk.HORIZONTAL)
@@ -871,12 +1024,20 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
 
     logic_frame = tk.Frame(bottom, bg=PANEL)
     bottom.add(logic_frame, weight=2)
-    tk.Label(logic_frame, text="📚 国家队宽基托底逻辑（7000亿宽基）",
-             font=("", 12, "bold"), bg=PANEL, fg=GOLD).pack(
-        anchor="w", padx=8, pady=(6, 2))
+    lh = tk.Frame(logic_frame, bg=PANEL)
+    lh.pack(fill=tk.X, padx=8, pady=(6, 2))
+    tk.Label(lh, text="📚 国家队宽基托底逻辑（7000亿宽基）",
+             font=("", 12, "bold"), bg=PANEL, fg=GOLD).pack(side=tk.LEFT)
+    tk.Label(lh, text="双击放大", font=("", 9), bg=PANEL, fg=DIM).pack(
+        side=tk.RIGHT, padx=(4, 0))
+    tk.Button(lh, text="🔍 放大", font=("", 9, "bold"), bg="#37474F", fg=FG,
+              relief=tk.FLAT, padx=8,
+              command=lambda: _open_detail("📚 国家队宽基托底逻辑（7000亿宽基）",
+                                           logic_txt.get("1.0", "end"))).pack(
+        side=tk.RIGHT, padx=4)
     logic_txt = scrolledtext.ScrolledText(
-        logic_frame, wrap="word", bg="#101820", fg=FG, font=("", 10),
-        relief="flat", padx=8, pady=6)
+        logic_frame, wrap="word", bg="#101820", fg=FG, font=("", 12),
+        relief="flat", padx=10, pady=8)
     logic_txt.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
     logic_txt.insert("end", "核心结论\n", "h")
     logic_txt.insert("end",
@@ -895,29 +1056,86 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
         "· 分位>80%（高位）：分批止盈，警惕大资金派发（份额下降）。\n"
         "· 重点跟踪：510300 份额、科创50/创业板 ETF 份额、宽基成交额是否放大。\n"
         "· 托底≠立刻反转，更可能是“下有底、上需催化”的震荡修复，等待战略级利好。\n")
-    logic_txt.tag_configure("h", foreground=GOLD, font=("", 11, "bold"))
+    logic_txt.tag_configure("h", foreground=GOLD, font=("", 13, "bold"))
     logic_txt.config(state=tk.DISABLED)
 
     ai_frame = tk.Frame(bottom, bg=PANEL)
     bottom.add(ai_frame, weight=3)
-    tk.Label(ai_frame, text="🧠 AI 持仓 / 买卖解读",
-             font=("", 12, "bold"), bg=PANEL, fg=PURPLE).pack(
-        anchor="w", padx=8, pady=(6, 2))
+    ah = tk.Frame(ai_frame, bg=PANEL)
+    ah.pack(fill=tk.X, padx=8, pady=(6, 2))
+    tk.Label(ah, text="🧠 AI 持仓 / 买卖解读", font=("", 12, "bold"),
+             bg=PANEL, fg=PURPLE).pack(side=tk.LEFT)
+    tk.Label(ah, text="双击放大", font=("", 9), bg=PANEL, fg=DIM).pack(
+        side=tk.RIGHT, padx=(4, 0))
+    tk.Button(ah, text="🔍 放大", font=("", 9, "bold"), bg="#37474F", fg=FG,
+              relief=tk.FLAT, padx=8,
+              command=lambda: _open_detail("🧠 AI 持仓 / 买卖解读",
+                                           ai_txt.get("1.0", "end"))).pack(
+        side=tk.RIGHT, padx=4)
     ai_txt = scrolledtext.ScrolledText(
-        ai_frame, wrap="word", bg="#101820", fg=FG, font=("", 10),
-        relief="flat", padx=8, pady=6)
+        ai_frame, wrap="word", bg="#101820", fg=FG, font=("", 12),
+        relief="flat", padx=10, pady=8)
     ai_txt.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 6))
-    ai_txt.tag_configure("h", foreground=GOLD, font=("", 11, "bold"))
+    ai_txt.tag_configure("h", foreground=GOLD, font=("", 13, "bold"))
     ai_txt.insert("end", "点击「🧠 AI解读」结合托底逻辑生成操作建议。\n", "h")
     ai_txt.config(state=tk.DISABLED)
 
+    # ── 底部文字双击 / 按钮放大 ──
+    def _open_detail(title, text):
+        win = tk.Toplevel(frame)
+        win.title(title)
+        win.geometry("1000x720")
+        win.configure(bg=BG)
+        try:
+            win.attributes("-topmost", True)
+        except Exception:
+            pass
+        hd = tk.Frame(win, bg="#101820")
+        hd.pack(fill=tk.X)
+        tk.Label(hd, text=title, font=("", 15, "bold"),
+                 bg="#101820", fg=GOLD).pack(side=tk.LEFT, padx=12, pady=8)
+        size = [16]
+
+        def _f(d):
+            size[0] = max(11, min(26, size[0] + d))
+            body.configure(font=("", size[0]))
+
+        tk.Button(hd, text="关闭", font=("", 10, "bold"), bg="#455A64",
+                  fg="white", relief=tk.FLAT, padx=12,
+                  command=win.destroy).pack(side=tk.RIGHT, padx=10, pady=6)
+        tk.Button(hd, text="A+", font=("", 10, "bold"), bg="#37474F", fg=FG,
+                  relief=tk.FLAT, padx=7,
+                  command=lambda: _f(1)).pack(side=tk.RIGHT, padx=3, pady=6)
+        tk.Button(hd, text="A-", font=("", 10, "bold"), bg="#37474F", fg=FG,
+                  relief=tk.FLAT, padx=7,
+                  command=lambda: _f(-1)).pack(side=tk.RIGHT, padx=3, pady=6)
+        body = scrolledtext.ScrolledText(
+            win, wrap="word", bg="#0f1115", fg=FG, font=("", size[0]),
+            relief="flat", padx=14, pady=12)
+        body.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        body.insert("1.0", (text or "").strip() or "（暂无内容）")
+        body.focus_set()
+        return win
+
+    logic_txt.bind("<Double-Button-1>",
+                   lambda _e: _open_detail("📚 国家队宽基托底逻辑（7000亿宽基）",
+                                           logic_txt.get("1.0", "end")))
+    ai_txt.bind("<Double-Button-1>",
+                lambda _e: _open_detail("🧠 AI 持仓 / 买卖解读",
+                                        ai_txt.get("1.0", "end")))
+
     # ═══════════ 渲染 ═══════════
-    def _pos_tag(label):
-        if label in ("低位", "偏低"):
-            return "low"
-        if label in ("高位", "偏高"):
-            return "high"
-        return "mid"
+    def _pct_tag(pct):
+        """按当日涨跌幅给整行上色：涨=红、跌=绿。"""
+        try:
+            p = float(pct)
+        except Exception:
+            return ""
+        if p > 0:
+            return "up"
+        if p < 0:
+            return "dn"
+        return ""
 
     def _fill(rows):
         state["rows"] = rows
@@ -932,7 +1150,7 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
                 r.get("ret60_txt", "—"),
                 r.get("pctile_txt", "—"),
                 r.get("pos", "—"),
-            ), tags=(_pos_tag(r.get("pos", "")),))
+            ), tags=(_pct_tag(r.get("pct")),))
 
     def _update_metrics(code, m):
         for r in state["rows"]:
@@ -953,7 +1171,7 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
                     _fmt_yi(r.get("amount")) if r.get("amount") else "—",
                     r.get("ret20_txt", "—"), r.get("ret60_txt", "—"),
                     r.get("pctile_txt", "—"), r.get("pos", "—"),
-                ), tags=(_pos_tag(r.get("pos", "")),))
+                ), tags=(_pct_tag(r.get("pct")),))
 
     def _load(force=False):
         status_var.set("⏳ 拉取宽基ETF实时行情...")
@@ -999,7 +1217,7 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
     def _open_selected():
         r = _selected_row()
         if r:
-            _open_kline(frame, r["code"], r["name"])
+            show_etf_detail(root, app, r["code"], r["name"])
 
     def _on_dbl(_evt=None):
         _open_selected()
@@ -1105,4 +1323,243 @@ def show_wide_base_panel(root, app=None, parent_frame=None):
     return frame
 
 
-__all__ = ["show_index_constituent_panel", "show_wide_base_panel"]
+# ═══════════════════════════════════════════════════════════════
+# ③ ETF 明细窗：左侧持仓 + 右侧 K 线
+# ═══════════════════════════════════════════════════════════════
+def show_etf_detail(root, app=None, code: str = "", name: str = ""):
+    """ETF 双击明细：左侧基金持仓，单击持股 → 右侧切换该股票 K 线。
+
+    右侧复用 high_low_swing._quick_open_daily_kline(embed_frame=...)，
+    与主程序 K 线功能保持一致（周期切换/指标/支撑线/买卖点）。
+    """
+    import tkinter as tk
+    from tkinter import ttk
+
+    code = _norm_code(code)
+    if not code:
+        return None
+
+    dlg = tk.Toplevel(root)
+    dlg.title(f"📊 {name}({code}) · ETF成分与K线")
+    dlg.geometry("1440x880")
+    dlg.configure(bg=BG)
+    try:
+        dlg.attributes("-topmost", True)
+    except Exception:
+        pass
+    q = _install_pump(dlg)
+    post = q.put
+    state = {"cur": code, "rows": []}
+
+    # ── 顶栏 ──
+    head = tk.Frame(dlg, bg="#101820", height=46)
+    head.pack(fill=tk.X)
+    head.pack_propagate(False)
+    tk.Label(head, text=f"📊 {name}（{code}） · ETF成分与K线",
+             font=("", 15, "bold"), bg="#101820", fg=GOLD).pack(
+        side=tk.LEFT, padx=14, pady=8)
+    tk.Button(head, text="关闭", font=("", 10, "bold"), bg="#455A64",
+              fg="white", relief=tk.FLAT, padx=12,
+              command=dlg.destroy).pack(side=tk.RIGHT, padx=10, pady=6)
+    status_var = tk.StringVar(value="⏳ 加载持仓与K线...")
+    tk.Label(head, textvariable=status_var, font=("", 10),
+             bg="#101820", fg=DIM).pack(side=tk.RIGHT, padx=10)
+
+    # ── 主体 ──
+    body = ttk.PanedWindow(dlg, orient=tk.HORIZONTAL)
+    body.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+    # 左侧：基金持仓
+    left = tk.Frame(body, bg=PANEL, width=660)
+    body.add(left, weight=1)
+
+    lh = tk.Frame(left, bg=PANEL)
+    lh.pack(fill=tk.X, padx=8, pady=(8, 2))
+    tk.Label(lh, text="📦 基金持仓", font=("", 12, "bold"),
+             bg=PANEL, fg=BLUE).pack(side=tk.LEFT)
+    tk.Button(lh, text="🔄 刷新", font=("", 9, "bold"), bg="#455A64",
+              fg="white", relief=tk.FLAT, padx=8,
+              command=lambda: _load_holdings()).pack(side=tk.RIGHT, padx=3)
+    tk.Button(lh, text="📈 只看ETF", font=("", 9, "bold"), bg="#1565C0",
+              fg="white", relief=tk.FLAT, padx=8,
+              command=lambda: _render(code, name)).pack(side=tk.RIGHT, padx=3)
+
+    tk.Label(left, text="单击持股 → 右侧切换K线；点击列头排序（涨跌幅/流通市值）；双击 → 独立K线窗",
+             font=("", 9), bg=PANEL, fg=DIM).pack(anchor="w", padx=8)
+
+    HOLD_COLS = [("i", "#"), ("code", "代码"), ("name", "名称"),
+                 ("weight", "占ETF%"), ("pct", "涨跌幅"),
+                 ("nmc", "流通市值"), ("value", "持仓市值")]
+    hold_tree = _make_tree(
+        left, HOLD_COLS, [40, 66, 110, 68, 66, 86, 86], height=26)
+    vsb = ttk.Scrollbar(left, orient="vertical", command=hold_tree.yview)
+    hold_tree.configure(yscrollcommand=vsb.set)
+    hold_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=(2, 8))
+    vsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=(2, 8))
+
+    state["sort"] = {"col": "weight", "desc": True}
+    _HOLD_TITLES = {c: t for c, t in HOLD_COLS}
+
+    def _sort_hold(col):
+        ss = state["sort"]
+        if ss["col"] == col:
+            ss["desc"] = not ss["desc"]
+        else:
+            ss["col"] = col
+            ss["desc"] = col not in ("code", "name")
+        _render_rows()
+
+    for _c, _t in HOLD_COLS:
+        hold_tree.heading(_c, text=_t, command=lambda c=_c: _sort_hold(c))
+
+    # 右侧：K 线宿主
+    right = tk.Frame(body, bg=BG)
+    body.add(right, weight=4)
+    kline_host = tk.Frame(right, bg=BG)
+    kline_host.pack(fill=tk.BOTH, expand=True)
+
+    # ── K 线渲染 ──
+    def _render(c, n):
+        try:
+            try:
+                from ui.high_low_swing import _quick_open_daily_kline
+            except Exception:
+                from src.ui.high_low_swing import _quick_open_daily_kline
+            _quick_open_daily_kline(dlg, str(c), str(n), embed_frame=kline_host)
+            state["cur"] = str(c)
+        except Exception as e:
+            traceback.print_exc()
+            status_var.set(f"❌ K线加载失败: {e}")
+
+    # ── 持仓渲染 / 排序 ──
+    def _fmt_mv(wan):
+        """流通市值（万元）→ 亿/万亿。"""
+        yi = wan / 1e4
+        if yi >= 10000:
+            return f"{yi / 10000:.2f}万亿"
+        if yi >= 100:
+            return f"{yi:.0f}亿"
+        return f"{yi:.1f}亿"
+
+    def _render_rows():
+        ss = state["sort"]
+        col, desc = ss["col"], ss["desc"]
+        rows = list(state["rows"])
+
+        def _key(r):
+            if col == "code":
+                return r.get("code", "")
+            if col == "name":
+                return r.get("name", "")
+            if col == "pct":
+                v = r.get("pct")
+                return v if v is not None else -999.0
+            if col == "nmc":
+                return r.get("nmc") or 0.0
+            if col == "value":
+                return r.get("value") or 0.0
+            return r.get("weight") or 0.0
+
+        rows.sort(key=_key, reverse=desc)
+
+        for c, t in HOLD_COLS:
+            arrow = ""
+            if ss["col"] == c:
+                arrow = " ▼" if ss["desc"] else " ▲"
+            hold_tree.heading(c, text=t + arrow,
+                              command=lambda c=c: _sort_hold(c))
+
+        hold_tree.delete(*hold_tree.get_children())
+        for i, r in enumerate(rows, 1):
+            pct = r.get("pct")
+            pct_txt = _fmt_pct(pct) if pct is not None else "—"
+            nmc = r.get("nmc") or 0.0
+            nmc_txt = _fmt_mv(nmc) if nmc else "—"
+            val = r.get("value") or 0.0
+            val_txt = f"{val / 1e4:.2f}亿" if val else "—"
+            tags = []
+            if pct is not None and pct > 0:
+                tags.append("up")
+            elif pct is not None and pct < 0:
+                tags.append("dn")
+            hold_tree.insert("", "end", iid=f"h{i}", values=(
+                i, r["code"], r["name"], f"{r.get('weight', 0):.2f}%",
+                pct_txt, nmc_txt, val_txt), tags=tuple(tags))
+
+    def _fill(rows, quarter):
+        state["rows"] = rows
+        top10 = sum(x.get("weight", 0) for x in sorted(
+            rows, key=lambda r: r.get("weight") or 0, reverse=True)[:10])
+        _render_rows()
+        status_var.set(
+            f"✅ {quarter or '最新季度'} · 持仓 {len(rows)} 只 · "
+            f"前十大合计 {top10:.1f}% · 正在补涨跌幅/流通市值...")
+        if not rows:
+            status_var.set("⚠️ 未获取到持仓数据（部分ETF不披露或接口暂不可用）")
+
+    def _enrich(spot):
+        hit = 0
+        for r in state["rows"]:
+            s = spot.get(r["code"])
+            if not s:
+                continue
+            r["pct"] = s.get("pct")
+            r["nmc"] = s.get("nmc") or 0.0
+            hit += 1
+        _render_rows()
+        status_var.set(
+            f"✅ 实时行情已更新 {hit}/{len(state['rows'])} 只 · "
+            f"点击列头可按涨跌幅/流通市值排序")
+
+    def _load_holdings():
+        status_var.set(f"⏳ 拉取 {name}({code}) 基金持仓...")
+
+        def worker():
+            try:
+                rows, quarter = fetch_etf_holdings(code)
+                post(lambda: _fill(rows, quarter))
+                if rows:
+                    post(lambda: status_var.set("⏳ 补全持股涨跌幅/流通市值..."))
+                    spot = fetch_stock_spot()
+                    post(lambda: _enrich(spot))
+            except Exception as e:
+                traceback.print_exc()
+                post(lambda: status_var.set(f"❌ 持仓加载失败: {e}"))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ── 交互 ──
+    def _on_select(_evt=None):
+        sel = hold_tree.selection()
+        if not sel:
+            return
+        v = hold_tree.item(sel[0], "values")
+        if len(v) < 3:
+            return
+        c, n = str(v[1]), str(v[2])
+        if c == state["cur"]:
+            return
+        status_var.set(f"⏳ 切换K线 → {n}({c}) ...")
+        dlg.update_idletasks()
+        _render(c, n)
+        status_var.set(f"✅ 当前K线：{n}({c})　（点击「📈 只看ETF」返回）")
+
+    def _on_dbl(_evt=None):
+        sel = hold_tree.selection()
+        if not sel:
+            return
+        v = hold_tree.item(sel[0], "values")
+        if len(v) >= 3:
+            _open_kline(dlg, v[1], v[2])
+
+    hold_tree.bind("<<TreeviewSelect>>", _on_select)
+    hold_tree.bind("<Double-Button-1>", _on_dbl)
+
+    # ── 初始加载 ──
+    dlg.update_idletasks()
+    _render(code, name)
+    _load_holdings()
+    return dlg
+
+
+__all__ = ["show_index_constituent_panel", "show_wide_base_panel", "show_etf_detail"]

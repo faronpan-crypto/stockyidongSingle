@@ -2188,6 +2188,88 @@ def _os_group_stats(rows):
 _OS_SLOTS = ["10:00", "10:30", "11:00", "11:30", "13:30", "14:00", "14:30", "15:00"]
 
 
+def _system_operation_advice(inf: dict) -> list[tuple[str, str]]:
+    """把走势推断翻译成「操作工」式动作清单：何时减/清/买回/做T。"""
+    if not inf:
+        return [("暂无推断，无法给出操作建议。", "dim")]
+
+    out: list[tuple[str, str]] = []
+    conf = inf.get("conf", 0) or 0
+    exp = inf.get("exp_close", 0.0) or 0.0
+    hi = inf.get("pred_hi", 0.0) or 0.0
+    lo = inf.get("pred_lo", 0.0) or 0.0
+    q25 = inf.get("q25", 0.0) or 0.0
+    q75 = inf.get("q75", 0.0) or 0.0
+    hi_win = inf.get("hi_win", "") or "10:30-11:00"
+    lo_win = inf.get("lo_win", "") or "13:30-14:00"
+    cur = inf.get("cur_pct")
+    done = inf.get("done") or []
+    n = len(done)
+    now_t = done[-1] if done else "10:00 前"
+    pctile = inf.get("pctile", 50) or 50
+    cur_hi = inf.get("cur_hi", 0.0) or 0.0
+    stop_line = min(lo, -0.3)
+
+    out.append(("🎯 操作建议（按表执行，不用猜）", "act"))
+    if conf < 45:
+        out.append((f"⚠️ 匹配度 {conf}% 偏低：只做减仓，不进攻，动作减半", "warn"))
+
+    if n == 0 or cur is None:
+        if exp >= 0.3 and q25 >= -0.2:
+            out.append((f"【现在 {now_t}】开盘初期：不追高，等 10:00 第一根半小时确认", "k"))
+            out.append((f"【卖】{hi_win} 冲高到 {hi:+.2f}% 附近：先卖一半锁利", "hi"))
+            out.append((f"【防守】跌破开盘价或 {stop_line:+.2f}%：清仓", "lo"))
+            out.append((f"【买回】14:40 仍在 {exp:+.2f}% 上方：可买回 3 成", "k"))
+            out.append(("【做T】只做正T（先卖后买），不追涨", "k"))
+        elif exp <= -0.3 or q75 <= 0:
+            out.append((f"【现在 {now_t}】开盘初期：以卖出为主，不抄底", "k"))
+            out.append((f"【卖】反抽到 {max(q75, 0):+.2f}% 附近：清仓或留 1 成", "hi"))
+            out.append((f"【防守】跌破 {lo:+.2f}%：无条件清", "lo"))
+            out.append(("【买回】尾盘不买，等次日确认", "k"))
+            out.append(("【做T】只卖不做T", "warn"))
+        else:
+            out.append((f"【现在 {now_t}】开盘初期：先观察，不重仓", "k"))
+            out.append((f"【卖】冲高 {hi:+.2f}% 减半；跌破 {stop_line:+.2f}% 清", "hi"))
+            out.append(("【做T】不做T，等方向明确", "warn"))
+        return out
+
+    if cur >= hi - 0.15 and pctile >= 70:
+        out.append((f"【现在 {now_t} {cur:+.2f}%】已到预期最高区（{hi:+.2f}%）", "hi"))
+        out.append(("【动作】先清一半；个股放量滞涨/冲高乏力 → 直接清仓", "hi"))
+        out.append((f"【剩余】跌破 {max(cur_hi - 0.4, 0):+.2f}% 清掉", "lo"))
+    elif exp < 0 and cur > 0:
+        out.append((f"【现在 {now_t} {cur:+.2f}%】预期收盘 {exp:+.2f}%：冲高是减仓窗口", "warn"))
+        out.append(("【动作】卖一半；剩余跌破 0% 全部清掉", "hi"))
+    elif cur <= lo + 0.1 and pctile <= 30:
+        out.append((f"【现在 {now_t} {cur:+.2f}%】已到预期最低区（{lo:+.2f}%）", "lo"))
+        out.append((f"【动作】不恐慌割；等反抽到 {max(q25, 0):+.2f}% 减仓", "k"))
+        out.append((f"【防守】跌破 {lo - 0.3:+.2f}% 清仓", "lo"))
+    elif exp >= 0.3 and cur < exp - 0.3:
+        out.append((f"【现在 {now_t} {cur:+.2f}%】低于预期收盘 {exp:+.2f}%：回踩机会", "k"))
+        out.append((f"【买】回踩不破 {max(lo, -0.6):+.2f}% 可买/加", "hi"))
+        out.append((f"【卖】{hi_win} 冲高 {hi:+.2f}% 减半", "k"))
+    else:
+        out.append((f"【现在 {now_t} {cur:+.2f}%】持有，按关键位执行", "k"))
+        out.append((f"【卖】{hi_win} 触及 {hi:+.2f}% 减半；"
+                    f"{lo_win} 跌破 {lo:+.2f}% 清", "hi"))
+
+    if n >= 5:
+        if cur > exp + 0.5:
+            out.append((f"【尾盘】冲高到 {cur:+.2f}%，先卖一半，14:50 不破均线留一半", "hi"))
+        elif cur < q25:
+            out.append((f"【尾盘】弱于四分位下沿 {q25:+.2f}%：减至 2 成，不买", "lo"))
+        else:
+            out.append((f"【尾盘】14:50 按预期收盘 {exp:+.2f}% 决定：强留弱减", "k"))
+    else:
+        can_t = exp > 0.2 and cur < hi - 0.3
+        out.append((f"【做T】{'可做正T：先卖后买，回踩不破 0% 接回' if can_t else '只卖不做T'}",
+                    "k" if can_t else "warn"))
+
+    out.append(("【个股】个股弱于指数、跌破 5 日线 → 优先减；不因指数红盘死扛", "dim"))
+    out.append(("【纪律】14:50 前必须执行完，不把减仓拖到明天", "dim"))
+    return out
+
+
 def _infer_path(events, today, g, mode, today_evt=None, k=10):
     """类比法推断当日走势
 
@@ -2268,6 +2350,12 @@ def _infer_path(events, today, g, mode, today_evt=None, k=10):
         conf -= 10
     conf = int(max(30, min(92, conf)))
 
+    def _wd(d):
+        try:
+            return "一二三四五六日"[_time.strptime(d, "%Y-%m-%d").tm_wday]
+        except Exception:
+            return ""
+
     return {
         "date": (today or {}).get("date", ""),
         "n_cand": len(cands),
@@ -2285,7 +2373,11 @@ def _infer_path(events, today, g, mode, today_evt=None, k=10):
         "exp_close": exp_close,
         "pctile": pctile,
         "conf": conf,
-        "analog_dates": [e["date"] for e in ranked[:5]],
+        "analog_dates": [f"{e['date'][5:]}({_wd(e['date'])})"
+                         for e in ranked[:5]],
+        "analog_rows": [{"date": e["date"], "wd": _wd(e["date"]),
+                         "hh": e.get("hh") or {}}
+                        for e in ranked[:10]],
         "today_evt": today_evt,
         "hist_hi": g.get("avg_high", 0),
         "hist_lo": g.get("avg_low", 0),
@@ -2658,8 +2750,9 @@ def _build_overseas_tab(tab, win, mode="up"):
                  bg=BG_BODY, fg="#757575", font=("", 8)).pack(anchor="w", padx=10)
 
         # ── ② 事件明细表 ──
-        tk.Label(body, text=f"📋 事件明细（外围{WORD}日 → A股当日表现）", bg=BG_BODY,
-                 fg=FG_CTRL, font=("", 10, "bold")).pack(anchor="w", padx=8, pady=(8, 2))
+        evt_title = tk.Label(body, text=f"📋 事件明细（外围{WORD}日 → A股当日表现）", bg=BG_BODY,
+                             fg=FG_CTRL, font=("", 10, "bold"))
+        evt_title.pack(anchor="w", padx=8, pady=(8, 2))
         cols = [("date", "日期", 84), ("us", f"{us_name}%", 62),
                 ("nk_gap", "日经开盘%", 72), ("gap", "A股高开%", 66),
                 ("chg", "A股涨跌%", 66),
@@ -2693,18 +2786,27 @@ def _build_overseas_tab(tab, win, mode="up"):
         # ── ②b 半小时收盘涨跌幅（与最高/最低点对照） ──
         hh_events = [e for e in res["events"] if e.get("hh")]
         if hh_events:
-            tk.Label(body, text=f"⏱️ 每半小时收盘涨跌幅（{len(hh_events)} 天有分时数据，"
+            hh_title = tk.Label(body, text=f"⏱️ 每半小时收盘涨跌幅（{len(hh_events)} 天有分时数据，"
                                 f"右侧与当日最高/最低点对照）",
                      bg=BG_BODY, fg="#1565C0",
-                     font=("", 10, "bold")).pack(anchor="w", padx=8, pady=(10, 2))
+                     font=("", 10, "bold"))
+            hh_title.pack(anchor="w", padx=8, pady=(10, 2))
             slots = ["10:00", "10:30", "11:00", "11:30",
                      "13:30", "14:00", "14:30", "15:00"]
-            tk.Label(body, text="🔴 靠近当日最高点 → 红色大字 ｜ 🟢 靠近当日最低点 → 绿色大字 ｜ "
+            hh_hint = tk.Label(body, text="🔴 靠近当日最高点 → 红色大字 ｜ 🟢 靠近当日最低点 → 绿色大字 ｜ "
                                 "灰色小字 = 中间位置 ｜ 右两列为当日最高/最低点",
-                     bg=BG_BODY, fg="#78909C", font=("", 8)).pack(anchor="w", padx=10)
+                     bg=BG_BODY, fg="#78909C", font=("", 8))
+            hh_hint.pack(anchor="w", padx=10)
 
             hh_row = tk.Frame(body, bg=BG_BODY)
             hh_row.pack(fill=tk.X, padx=8)
+            # 把「半小时 + 当日走势推断」整体上移到事件明细之前
+            try:
+                hh_title.pack(before=evt_title)
+                hh_hint.pack(before=evt_title)
+                hh_row.pack(before=evt_title)
+            except Exception:
+                pass
             txt_hh = tk.Text(hh_row, height=min(len(hh_events), 60) + 1, wrap="none",
                              bg="white", fg="#37474F", font=("", 10), relief="solid",
                              bd=1, padx=6, pady=4)
@@ -2761,19 +2863,192 @@ def _build_overseas_tab(tab, win, mode="up"):
             # ── 右侧: 当日走势推断 ──
             pnl = tk.Frame(hh_row, bg="#FFFDE7", relief="solid", bd=1)
             pnl.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), anchor="n")
-            tk.Label(pnl, text="🎯 当日走势推断", bg="#FFFDE7", fg="#00695C",
-                     font=("", 11, "bold")).pack(anchor="w", padx=8, pady=(6, 0))
-            pt = tk.Text(pnl, height=min(max(len(hh_events) + 1, 20), 30), width=36,
-                         wrap="word", bg="#FFFDE7", relief="flat", font=("", 9),
+
+            ph = tk.Frame(pnl, bg="#FFFDE7")
+            ph.pack(fill=tk.X, padx=8, pady=(6, 0))
+            tk.Label(ph, text="🎯 当日走势推断", bg="#FFFDE7", fg="#00695C",
+                     font=("", 16, "bold")).pack(side=tk.LEFT)
+
+            inf_fs = [14]
+
+            def _apply_inf_font(delta):
+                inf_fs[0] = max(10, min(24, inf_fs[0] + delta))
+                fs = inf_fs[0]
+                try:
+                    pt.configure(font=("", fs))
+                    pt.tag_configure("t", foreground="#00695C",
+                                     font=("", fs + 1, "bold"))
+                    pt.tag_configure("s", foreground="#1565C0",
+                                     font=("", fs, "bold"))
+                    pt.tag_configure("hi", foreground="#C62828",
+                                     font=("", fs, "bold"))
+                    pt.tag_configure("lo", foreground="#2E7D32",
+                                     font=("", fs, "bold"))
+                    pt.tag_configure("warn", foreground="#E65100",
+                                     font=("", fs))
+                    pt.tag_configure("dim", foreground="#757575",
+                                     font=("", max(9, fs - 1)))
+                    pt.tag_configure("k", foreground="#37474F", font=("", fs))
+                    adv_txt.configure(font=("", max(10, fs - 1)))
+                    adv_txt.tag_configure("act", foreground="#B71C1C",
+                                          font=("", fs + 1, "bold"))
+                    adv_txt.tag_configure("hi", foreground="#C62828",
+                                          font=("", max(10, fs - 1), "bold"))
+                    adv_txt.tag_configure("lo", foreground="#2E7D32",
+                                          font=("", max(10, fs - 1), "bold"))
+                    adv_txt.tag_configure("k", foreground="#263238",
+                                          font=("", max(10, fs - 1)))
+                    adv_txt.tag_configure("warn", foreground="#E65100",
+                                          font=("", max(10, fs - 1), "bold"))
+                    adv_txt.tag_configure("dim", foreground="#757575",
+                                          font=("", max(9, fs - 2)))
+                except Exception:
+                    pass
+
+            def _open_infer_detail():
+                w = tk.Toplevel(pnl)
+                w.title("🎯 当日走势推断 — 放大查看")
+                w.geometry("980x780")
+                w.configure(bg="#FFFDE7")
+                try:
+                    w.attributes("-topmost", True)
+                except Exception:
+                    pass
+                hd = tk.Frame(w, bg="#00695C")
+                hd.pack(fill=tk.X)
+                tk.Label(hd, text="🎯 当日走势推断", font=("", 16, "bold"),
+                         bg="#00695C", fg="white").pack(side=tk.LEFT, padx=12, pady=8)
+                size = [17]
+
+                def _fs(d):
+                    size[0] = max(11, min(28, size[0] + d))
+                    body.configure(font=("", size[0]))
+
+                tk.Button(hd, text="关闭", font=("", 10, "bold"), bg="#455A64",
+                          fg="white", relief=tk.FLAT, padx=12,
+                          command=w.destroy).pack(side=tk.RIGHT, padx=8, pady=6)
+                tk.Button(hd, text="A+", font=("", 10, "bold"), bg="#37474F",
+                          fg="white", relief=tk.FLAT, padx=8,
+                          command=lambda: _fs(1)).pack(side=tk.RIGHT, padx=3, pady=6)
+                tk.Button(hd, text="A-", font=("", 10, "bold"), bg="#37474F",
+                          fg="white", relief=tk.FLAT, padx=8,
+                          command=lambda: _fs(-1)).pack(side=tk.RIGHT, padx=3, pady=6)
+                body = scrolledtext.ScrolledText(
+                    w, wrap="word", bg="#FFFDE7", fg="#263238",
+                    font=("", size[0]), relief="flat", padx=14, pady=12)
+                body.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+                _lt = pt.get("1.0", "end").strip() or "（暂无推断）"
+                _rt = adv_txt.get("1.0", "end").strip()
+                body.insert("1.0", _lt)
+                if _rt:
+                    body.insert("end", "\n\n" + "━" * 24 + " 🎯 操作建议 "
+                                + "━" * 24 + "\n\n")
+                    body.insert("end", _rt)
+                body.focus_set()
+
+            def _mk_inf_btn(text, bg_, cmd):
+                return tk.Button(ph, text=text, font=("", 9, "bold"), bg=bg_,
+                                 fg="white", relief=tk.FLAT, padx=6, command=cmd)
+
+            _mk_inf_btn("A-", "#607D8B",
+                        lambda: _apply_inf_font(-1)).pack(side=tk.RIGHT, padx=2)
+            _mk_inf_btn("A+", "#607D8B",
+                        lambda: _apply_inf_font(1)).pack(side=tk.RIGHT, padx=2)
+            _mk_inf_btn("🔍 放大", "#00695C",
+                        _open_infer_detail).pack(side=tk.RIGHT, padx=2)
+
+            # 📅 类比日半小时走势（与左表同格式，逐格红绿）
+            _an_rows = (res.get("infer") or {}).get("analog_rows") or []
+            if _an_rows:
+                tk.Label(pnl,
+                         text=f"📅 类比日半小时走势（{len(_an_rows)} 个，格式同左表）",
+                         bg="#FFFDE7", fg="#00695C",
+                         font=("", 12, "bold")).pack(anchor="w", padx=8,
+                                                     pady=(6, 0))
+                an_txt = tk.Text(pnl, height=min(len(_an_rows), 6) + 1,
+                                 wrap="none", bg="white", fg="#37474F",
+                                 font=("", 10), relief="solid", bd=1,
+                                 padx=4, pady=2)
+                an_txt.pack(fill=tk.X, padx=8)
+                _an_stops = [80 + 32 * i for i in range(9)]
+                _an_tabs = " ".join(
+                    f"{s} {'left' if i == 0 else 'right'}"
+                    for i, s in enumerate(_an_stops))
+                an_txt.tag_configure("hdr", tabs=_an_tabs,
+                                     font=("", 9, "bold"),
+                                     foreground="#455A64")
+                an_txt.tag_configure("row", tabs=_an_tabs, font=("", 9),
+                                     foreground="#37474F")
+                an_txt.tag_configure("up", foreground="#C62828",
+                                     font=("", 9, "bold"))
+                an_txt.tag_configure("dn", foreground="#2E7D32",
+                                     font=("", 9, "bold"))
+                an_txt.insert("end", "日期", "hdr")
+                for s in slots:
+                    an_txt.insert("end", "\t" + s, "hdr")
+                an_txt.insert("end", "\n", "hdr")
+                for r in _an_rows[:6]:
+                    an_txt.insert(
+                        "end",
+                        f"{str(r.get('date', ''))[5:]}({r.get('wd', '')})",
+                        "row")
+                    for s in slots:
+                        v = (r.get("hh") or {}).get(s)
+                        if v is None:
+                            an_txt.insert("end", "\t—", "row")
+                        else:
+                            an_txt.insert("end", f"\t{v:+.2f}",
+                                          "up" if v >= 0 else "dn")
+                    an_txt.insert("end", "\n")
+                if len(_an_rows) > 6:
+                    an_txt.insert(
+                        "end",
+                        f"… 另有 {len(_an_rows) - 6} 个类比日见下方文字\n", "row")
+                an_txt.config(state=tk.DISABLED)
+
+            pbox = tk.Frame(pnl, bg="#FFFDE7")
+            pbox.pack(fill=tk.BOTH, expand=True, padx=6, pady=(2, 6))
+            pw2 = tk.PanedWindow(pbox, orient=tk.HORIZONTAL, bg="#B0BEC5",
+                                 sashwidth=6, bd=0, relief=tk.FLAT)
+            pw2.pack(fill=tk.BOTH, expand=True)
+            left_f = tk.Frame(pw2, bg="#FFFDE7")
+            right_f = tk.Frame(pw2, bg="#FFFDE7")
+            pw2.add(left_f, minsize=170)
+            pw2.add(right_f, minsize=170)
+
+            pt = tk.Text(left_f, height=16, width=26,
+                         wrap="word", bg="#FFFDE7", relief="flat", font=("", 14),
                          padx=6, pady=2, highlightthickness=0, bd=0)
-            pt.pack(fill=tk.BOTH, expand=True, padx=6, pady=(2, 6))
-            pt.tag_configure("t", foreground="#00695C", font=("", 10, "bold"))
-            pt.tag_configure("s", foreground="#1565C0", font=("", 9, "bold"))
-            pt.tag_configure("hi", foreground="#C62828", font=("", 9, "bold"))
-            pt.tag_configure("lo", foreground="#2E7D32", font=("", 9, "bold"))
-            pt.tag_configure("warn", foreground="#E65100")
-            pt.tag_configure("dim", foreground="#757575", font=("", 8))
-            pt.tag_configure("k", foreground="#37474F")
+            pvsb = ttk.Scrollbar(left_f, orient="vertical", command=pt.yview)
+            pt.configure(yscrollcommand=pvsb.set)
+            pt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            pvsb.pack(side=tk.RIGHT, fill=tk.Y)
+            pt.tag_configure("t", foreground="#00695C", font=("", 15, "bold"))
+            pt.tag_configure("s", foreground="#1565C0", font=("", 14, "bold"))
+            pt.tag_configure("hi", foreground="#C62828", font=("", 14, "bold"))
+            pt.tag_configure("lo", foreground="#2E7D32", font=("", 14, "bold"))
+            pt.tag_configure("warn", foreground="#E65100", font=("", 14))
+            pt.tag_configure("dim", foreground="#757575", font=("", 13))
+            pt.tag_configure("k", foreground="#37474F", font=("", 14))
+
+            adv_txt = tk.Text(right_f, height=16, width=26,
+                              wrap="word", bg="#FFFDE7", relief="flat",
+                              font=("", 13), padx=6, pady=2,
+                              highlightthickness=0, bd=0)
+            avsb = ttk.Scrollbar(right_f, orient="vertical", command=adv_txt.yview)
+            adv_txt.configure(yscrollcommand=avsb.set)
+            adv_txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            avsb.pack(side=tk.RIGHT, fill=tk.Y)
+            adv_txt.tag_configure("act", foreground="#B71C1C", font=("", 15, "bold"))
+            adv_txt.tag_configure("hi", foreground="#C62828", font=("", 13, "bold"))
+            adv_txt.tag_configure("lo", foreground="#2E7D32", font=("", 13, "bold"))
+            adv_txt.tag_configure("k", foreground="#263238", font=("", 13))
+            adv_txt.tag_configure("warn", foreground="#E65100", font=("", 13, "bold"))
+            adv_txt.tag_configure("dim", foreground="#757575", font=("", 12))
+            adv_txt.insert("1.0", "⏳ 等待推断...", "dim")
+            adv_txt.config(state=tk.DISABLED)
+            for _w in (pt, adv_txt):
+                _w.bind("<Double-Button-1>", lambda _e: _open_infer_detail())
 
             def _ins(text, tag="k"):
                 pt.insert("end", text + "\n", tag)
@@ -2781,6 +3056,10 @@ def _build_overseas_tab(tab, win, mode="up"):
             inf = res.get("infer")
             if not inf:
                 _ins("历史分时样本不足，暂无推断。", "dim")
+                adv_txt.config(state=tk.NORMAL)
+                adv_txt.delete("1.0", "end")
+                adv_txt.insert("1.0", "暂无推断，无法给出操作建议。", "dim")
+                adv_txt.config(state=tk.DISABLED)
             else:
                 n_done = len(inf["done"])
                 _ins(f"📅 {inf['date']}  已完成 {n_done}/8 个半小时", "dim")
@@ -2824,6 +3103,12 @@ def _build_overseas_tab(tab, win, mode="up"):
                              f"日经开 {te.get('nk_gap')}%），仅供参考", "warn")
                 else:
                     _ins("⚠️ 未取到今日外围数据，仅供参考", "warn")
+                # 🎯 右侧：操作工式建议
+                adv_txt.config(state=tk.NORMAL)
+                adv_txt.delete("1.0", "end")
+                for _adv_txt, _adv_tag in _system_operation_advice(inf):
+                    adv_txt.insert("end", _adv_txt + "\n", _adv_tag)
+                adv_txt.config(state=tk.DISABLED)
             pt.config(state=tk.DISABLED)
 
         # ── ③ 逻辑推测 ──
@@ -2880,6 +3165,39 @@ def _build_overseas_tab(tab, win, mode="up"):
         threading.Thread(target=_work, daemon=True).start()
 
     osr_btn.config(command=_run)
+
+    # ── ⏰ 每 3 分钟自动刷新（仅当前可见的外围 Tab，右下推断同步更新） ──
+    _ov_auto = [None]
+
+    def _schedule_ov_auto():
+        try:
+            if _ov_auto[0]:
+                win.after_cancel(_ov_auto[0])
+        except Exception:
+            pass
+        try:
+            if win.winfo_exists():
+                _ov_auto[0] = win.after(180000, _ov_auto_tick)
+        except Exception:
+            pass
+
+    def _ov_auto_tick():
+        _ov_auto[0] = None
+        try:
+            if not win.winfo_exists():
+                return
+            if not tab.winfo_ismapped():
+                _schedule_ov_auto()
+                return
+            if osr_btn.cget("state") != "disabled":
+                print(f"[📊index_pattern] ⏰ 外围{WORD}Tab 3分钟自动刷新...",
+                      flush=True)
+                _run()
+        except Exception:
+            pass
+        _schedule_ov_auto()
+
+    _schedule_ov_auto()
     tk.Label(body, text=f"点击右上角「🔄 开始统计」，统计历史上外围{WORD}后 A股当日走势、"
                         f"盘中最高点/最低点及各自出现的时间点。",
              bg=BG_BODY, fg="#6D4C41", font=("", 10)).pack(pady=40)
@@ -3855,7 +4173,11 @@ MA 列表 (6 条):
             else:
                 tv2.heading("net_mf", text="💰主力净流入(个股亿)")
                 tv2.heading("big_net", text="💵大单净额(个股亿)")
-            win.title(f"📈 指数日走势统计 — {label_text}")
+            # 嵌入 Tab 时 win 是 Frame，没有 title()；仅独立弹窗才改标题
+            try:
+                win.title(f"📈 指数日走势统计 — {label_text}")
+            except Exception:
+                pass
             status_var.set(f"✅ 完成: {label_text} · {stats['total_days']} 天有效数据")
             analyze_btn.config(state="normal")
 
@@ -6464,5 +6786,35 @@ D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸
             win.after(1000, _on_analyze)
         except Exception:
             pass
+
+    # ── ⏰ 每 3 分钟自动统计最新数据（窗口/标签仍打开时） ──
+    _auto_id = [None]
+
+    def _schedule_auto():
+        try:
+            if _auto_id[0]:
+                win.after_cancel(_auto_id[0])
+        except Exception:
+            pass
+        try:
+            if win.winfo_exists():
+                _auto_id[0] = win.after(180000, _auto_tick)
+        except Exception:
+            pass
+
+    def _auto_tick():
+        _auto_id[0] = None
+        try:
+            if not win.winfo_exists():
+                return
+            if analyze_btn.cget("state") != "disabled":
+                print("[📊index_pattern] ⏰ 指数统计 3分钟自动刷新最新数据...",
+                      flush=True)
+                _on_analyze()
+        except Exception:
+            pass
+        _schedule_auto()
+
+    _schedule_auto()
 
     return win
