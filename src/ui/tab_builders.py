@@ -7119,6 +7119,14 @@ except Exception as e:
             threading.Thread(target=work, daemon=True).start()
         scan_btn.config(command=_run_scan)
 
+    def _show_mainline_themes_dialog(self):
+        """🧭 主线题材: 华为/半导体/商业航天等八大主线 Tab + 个股基本面/新闻/产业文章 + K线附图"""
+        try:
+            from ui.mainline_themes import show_mainline_themes_dialog
+        except Exception:
+            from src.ui.mainline_themes import show_mainline_themes_dialog
+        show_mainline_themes_dialog(self.root, self)
+
     def _show_mainline_dialog(self):
         """🔥 主线雷达: 选出 2-3 周内最强主线板块,多维评分 + AI 策略建议"""
         import datetime

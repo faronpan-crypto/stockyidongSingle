@@ -94,18 +94,22 @@ _UNIV_LOCK = threading.Lock()
 # 回溯对象：指数成分池 → 成分指数代码；自身历史用代表指数
 _POOL_CONSTITUENTS = {
     "沪深300": ["000300"],
+    "上证50": ["000016"],
     "中证500": ["000905"],
     "中证1000": ["000852"],
     "中证2000": ["932000"],
     "科创": ["000688", "000698"],
+    "创业板指": ["399006"],
     "沪深300+中证500": ["000300", "000905"],
 }
 _POOL_INDEX = {
     "沪深300": ("沪深300", "sh000300"),
+    "上证50": ("上证50", "sh000016"),
     "中证500": ("中证500", "sh000905"),
     "中证1000": ("中证1000", "sh000852"),
     "中证2000": ("国证2000(参考)", "sz399303"),
     "科创": ("科创50", "sh000688"),
+    "创业板指": ("创业板指", "sz399006"),
     "沪深300+中证500": ("沪深300", "sh000300"),
     "全市场抽样800": ("上证指数", "sh000001"),
 }
@@ -435,21 +439,43 @@ _POOL_DAILY_CACHE: dict = {}
 _POOL_DAILY_LOCK = threading.Lock()
 _POOL_DAILY_BUSY: set = set()
 
+# 宽基 ETF 直接映射到对应指数成分，保证广度覆盖完整
+_ETF_POOL_MAP = {
+    "510300": "沪深300", "510050": "上证50", "510500": "中证500",
+    "512100": "中证1000", "563300": "中证2000",
+    "588000": "科创", "159915": "创业板指",
+}
 
-def get_pool_daily(pool: str = "沪深300", max_age: int = 900) -> list[dict]:
-    """指定指数池的成分股按日 6060 广度 + 平均乖离（供 ENE 附图复用，带缓存）。"""
-    cached = _POOL_DAILY_CACHE.get(pool) or {}
+
+def get_pool_daily(spec: str = "沪深300", max_age: int = 900) -> list[dict]:
+    """指定指数池/ETF 的成分股按日 6060 广度 + 平均乖离（供 ENE 附图复用，带缓存）。
+
+    spec 支持指数池名称，或 "ETF:510300" 形式。
+    """
+    if spec.startswith("ETF:"):
+        mapped = _ETF_POOL_MAP.get(spec[4:])
+        if mapped:
+            return get_pool_daily(mapped, max_age)
+    cached = _POOL_DAILY_CACHE.get(spec) or {}
     rows = cached.get("rows") or []
     if rows and time.time() - cached.get("ts", 0) < max_age:
         return rows
     with _POOL_DAILY_LOCK:
-        if pool in _POOL_DAILY_BUSY:
+        if spec in _POOL_DAILY_BUSY:
             return rows
-        _POOL_DAILY_BUSY.add(pool)
+        _POOL_DAILY_BUSY.add(spec)
     try:
-        universe = _load_universe(pool)
+        if spec.startswith("ETF:"):
+            try:
+                from ui.tab_wide_base import fetch_etf_holdings
+            except Exception:
+                from src.ui.tab_wide_base import fetch_etf_holdings
+            hold, _q = fetch_etf_holdings(spec[4:])
+            universe = [(r["code"], r["name"]) for r in hold[:60]]
+        else:
+            universe = _load_universe(spec)
         # 中证2000 全量 2000 只过重，均匀抽样 800 只，保证速度与代表性
-        if pool == "中证2000" and len(universe) > 800:
+        if spec == "中证2000" and len(universe) > 800:
             step = len(universe) / 800
             universe = [universe[int(i * step)] for i in range(800)]
         daily = []
@@ -468,15 +494,110 @@ def get_pool_daily(pool: str = "沪深300", max_age: int = 900) -> list[dict]:
             list(ex.map(work, universe))
         rows = _aggregate_daily(daily)
         if rows:
-            _POOL_DAILY_CACHE[pool] = {"ts": time.time(), "rows": rows}
+            _POOL_DAILY_CACHE[spec] = {"ts": time.time(), "rows": rows}
         return rows
     finally:
         with _POOL_DAILY_LOCK:
-            _POOL_DAILY_BUSY.discard(pool)
+            _POOL_DAILY_BUSY.discard(spec)
 
 
 def get_hs300_daily(max_age: int = 900) -> list[dict]:
     return get_pool_daily("沪深300", max_age)
+
+
+_VAL_CACHE: dict = {}
+
+
+def get_market_valuation(max_age: int = 3600) -> list[dict]:
+    """全A估值：中位 PE-TTM + 近10年分位（乐咕）。"""
+    cached = _VAL_CACHE
+    if cached.get("rows") and time.time() - cached.get("ts", 0) < max_age:
+        return cached["rows"]
+    rows = []
+    try:
+        import akshare as ak
+        d = ak.stock_a_ttm_lyr()
+        for _, r in d.tail(300).iterrows():
+            q = r.get("quantileInRecent10YearsMiddlePeTtm")
+            try:
+                q = float(q or 0)
+                if q > 1:
+                    q /= 100.0
+            except Exception:
+                q = 0.0
+            rows.append({"date": str(r["date"])[:10],
+                         "pe": float(r["middlePETTM"]),
+                         "q10": q})
+        _VAL_CACHE.update({"ts": time.time(), "rows": rows})
+    except Exception as e:
+        print(f"[估值] 获取失败: {str(e)[:80]}")
+    return rows
+
+
+_MACRO_CACHE: dict = {}
+
+
+def get_macro_series(key: str, max_age: int = 1800) -> list[dict]:
+    """宏观资金序列：amount=全A成交量, north=北向, margin=沪市融资净买入, national=宽基ETF成交额。"""
+    cached = _MACRO_CACHE.get(key) or {}
+    if cached.get("rows") and time.time() - cached.get("ts", 0) < max_age:
+        return cached["rows"]
+    rows = []
+    try:
+        import pandas as pd
+        import akshare as ak
+        if key == "amount":
+            frames = []
+            for sym in ("sh000001", "sz399001"):
+                d = ak.stock_zh_index_daily(symbol=sym)[["date", "volume"]]
+                frames.append(d)
+            m = pd.concat(frames).groupby("date", as_index=False)["volume"].sum()
+            for _, r in m.tail(260).iterrows():
+                rows.append({"date": str(r["date"])[:10],
+                             "value": float(r["volume"]) / 1e8,
+                             "unit": "亿股", "label": "全A成交量"})
+        elif key == "north":
+            d = ak.stock_hsgt_hist_em(symbol="北向资金")
+            d = d.dropna(subset=["当日成交净买额"]).tail(260)
+            for _, r in d.iterrows():
+                rows.append({"date": str(r["日期"])[:10],
+                             "value": float(r["当日成交净买额"]),
+                             "unit": "亿元", "label": "北向净买入"})
+        elif key == "margin":
+            end = datetime.date.today().strftime("%Y%m%d")
+            d = ak.stock_margin_sse(start_date="20240101", end_date=end)
+            d = d.sort_values("信用交易日期")
+            bal = d["融资余额"].astype(float) / 1e8
+            diff = bal.diff()
+            for dt, v in zip(d["信用交易日期"].astype(str), diff):
+                if pd.isna(v):
+                    continue
+                rows.append({"date": dt[:4] + "-" + dt[4:6] + "-" + dt[6:8],
+                             "value": float(v),
+                             "unit": "亿元", "label": "沪市融资净买入"})
+            rows = rows[-260:]
+        elif key == "national":
+            from collections import defaultdict
+            agg = defaultdict(float)
+            for etf in ("sh510300", "sh510050", "sh510500", "sh588000"):
+                try:
+                    d = ak.fund_etf_hist_sina(symbol=etf)
+                except Exception:
+                    continue
+                for _, r in d.tail(260).iterrows():
+                    try:
+                        agg[str(r["date"])[:10]] += float(r.get("amount", 0) or 0) / 1e8
+                    except Exception:
+                        pass
+            for dt in sorted(agg)[-260:]:
+                rows.append({"date": dt, "value": agg[dt],
+                             "unit": "亿元", "label": "宽基ETF成交额(国家队参考)"})
+    except Exception as e:
+        print(f"[宏观资金] {key} 获取失败: {str(e)[:80]}")
+        rows = []
+    if rows:
+        _MACRO_CACHE[key] = {"ts": time.time(), "rows": rows}
+    return rows
 
 
 def _day_risk(r: dict) -> str:

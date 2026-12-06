@@ -18,6 +18,7 @@ import json
 import os
 import queue
 import threading
+import time
 import traceback
 
 import tkinter as tk
@@ -35,8 +36,38 @@ _GREEN = "#26a69a"
 _PURPLE = "#ab47bc"
 
 _ENE_N, _ENE_M1, _ENE_M2 = 25, 6, 6
-_INDICATORS = ("KDJ", "MACD", "RSI", "300乖离", "300广度",
-               "2000乖离", "2000广度", "科创乖离", "科创广度")
+_INDICATORS = ("KDJ", "MACD", "RSI")
+
+# 下拉框：指数池 / 主流ETF（宽基ETF映射指数成分，行业ETF取前60大持仓）
+_POOL_OPTIONS = {
+    "沪深300": ("300", "沪深300"),
+    "上证50": ("上证50", "上证50"),
+    "中证500": ("中证500", "中证500"),
+    "中证1000": ("中证1000", "中证1000"),
+    "中证2000": ("2000", "中证2000"),
+    "科创50": ("科创", "科创"),
+    "创业板指": ("创业板指", "创业板指"),
+    "510300 沪深300ETF": ("510300", "ETF:510300"),
+    "510050 上证50ETF": ("510050", "ETF:510050"),
+    "510500 中证500ETF": ("510500", "ETF:510500"),
+    "512100 中证1000ETF": ("512100", "ETF:512100"),
+    "563300 中证2000ETF": ("563300", "ETF:563300"),
+    "588000 科创50ETF": ("588000", "ETF:588000"),
+    "159915 创业板ETF": ("159915", "ETF:159915"),
+    "512880 证券ETF": ("512880", "ETF:512880"),
+    "512480 半导体ETF": ("512480", "ETF:512480"),
+    "515790 光伏ETF": ("515790", "ETF:515790"),
+    "512690 酒ETF": ("512690", "ETF:512690"),
+    "516160 新能源ETF": ("516160", "ETF:516160"),
+    "513050 中概互联网ETF": ("513050", "ETF:513050"),
+    "512010 医药ETF": ("512010", "ETF:512010"),
+    "512660 军工ETF": ("512660", "ETF:512660"),
+    "512800 银行ETF": ("512800", "ETF:512800"),
+    "全A成交量": ("全A成交量", "MACRO:amount"),
+    "北向资金": ("北向资金", "MACRO:north"),
+    "融资资金": ("融资资金", "MACRO:margin"),
+    "国家队净流入": ("国家队净流入", "MACRO:national"),
+}
 
 _PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))))
@@ -221,7 +252,7 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
     fig.patch.set_facecolor(_BG)
     ratios = [3.0, 0.8] + [1.15] * len(inds)
     gs = fig.add_gridspec(2 + len(inds), 1, height_ratios=ratios,
-                          hspace=0.07)
+                          hspace=0.15)
     ax = fig.add_subplot(gs[0])
     axv = fig.add_subplot(gs[1], sharex=ax)
     ind_axes = [fig.add_subplot(gs[2 + i], sharex=ax)
@@ -283,10 +314,35 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
 
     # 附图指标（可同时显示 1~5 个）
     for axi, ind in zip(ind_axes, inds):
-        pool_key = {"300乖离": "沪深300", "300广度": "沪深300",
-                    "2000乖离": "中证2000", "2000广度": "中证2000",
-                    "科创乖离": "科创", "科创广度": "科创"}.get(ind)
-        if pool_key:
+        if ind.endswith("走势"):
+            key = ind[:-2]
+            rows = (pool_data or {}).get(key) or []
+            dmap = {str(r["date"])[:10]: r for r in rows}
+            xs, vs = [], []
+            for i in range(len(d)):
+                r = dmap.get(str(d["date"].iloc[i])[:10])
+                if r:
+                    xs.append(i)
+                    vs.append(r)
+            if not xs:
+                msg = ("北向日度净流入自2024-08起停止披露" if key == "北向资金"
+                       else f"{key} 数据加载中…")
+                axi.text(.5, .5, msg, transform=axi.transAxes, ha="center",
+                         va="center", color=_DIM, fontsize=8)
+            else:
+                unit = vs[0].get("unit", "")
+                vals = np.array([v["value"] for v in vs], dtype=float)
+                xi = np.array(xs)
+                axi.plot(xi, vals, color=_GOLD, lw=1.1)
+                axi.axhline(0, color=_DIM, lw=.5)
+                if unit == "亿元":
+                    axi.fill_between(xi, 0, vals, where=vals >= 0,
+                                     color=_RED, alpha=.18)
+                    axi.fill_between(xi, 0, vals, where=vals < 0,
+                                     color=_GREEN, alpha=.18)
+                axi.set_ylabel(unit, color=_DIM, fontsize=7)
+        elif ind.endswith(("乖离", "广度")):
+            pool_key = ind[:-2]
             rows = (pool_data or {}).get(pool_key) or []
             dmap = {str(r["date"])[:10]: r for r in rows}
             xs, vs = [], []
@@ -389,7 +445,14 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
             axi.axhline(20, color=_DIM, lw=0.5, ls="--")
             axi.legend(loc="upper left", fontsize=6, ncol=3, framealpha=0.2,
                        facecolor=_PANEL, edgecolor="#30363d", labelcolor=_FG)
-        axi.tick_params(labelbottom=False)
+        axi.set_title(ind + ("（ETF成交额参考）" if ind.startswith("国家队") else ""),
+                      loc="left", fontsize=9, color=_FG, pad=2)
+        _tk = np.linspace(0, max(len(d) - 1, 0), min(8, len(d))).astype(int)
+        axi.set_xticks(_tk)
+        axi.set_xticklabels([str(d["date"].iloc[i])[5:10] for i in _tk],
+                            fontsize=7, color=_DIM)
+        axi.tick_params(axis="x", labelbottom=True, labelsize=7,
+                        labelcolor=_DIM, pad=1)
 
     # 样式
     for a in fig.axes:
@@ -438,11 +501,13 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         "cache": {},
         "df": None,
         "indicators": ["KDJ"],
+        "extras": [],
         "loading": False,
         "fig": None,
         "canvas": None,
         "pool_data": {},
         "pool_busy": set(),
+        "sel_name": None,
     }
 
     # ── 顶栏 ──
@@ -504,12 +569,22 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         st.configure("ENE.Treeview.Heading", background="#21262d",
                      foreground=_GOLD, font=("", 11, "bold"))
         st.map("ENE.Treeview", background=[("selected", "#1f6feb")])
+        st.configure("ENE.TNotebook.Tab", background="#21262d",
+                     foreground=_DIM, padding=(4, 2), font=("", 8))
+        st.map("ENE.TNotebook.Tab",
+               background=[("selected", "#1f6feb")],
+               foreground=[("selected", "white")])
     except Exception:
         pass
 
+    nb = ttk.Notebook(left, style="ENE.TNotebook")
+    nb.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 6))
+    tab_watch = tk.Frame(nb, bg=_PANEL)
+    nb.add(tab_watch, text="📋 观察池")
+
     cols = [("code", "代码"), ("name", "名称"), ("price", "现价"),
             ("pct", "涨跌幅"), ("signal", "ENE信号"), ("score", "评分")]
-    tree = ttk.Treeview(left, columns=[c for c, _ in cols], show="headings",
+    tree = ttk.Treeview(tab_watch, columns=[c for c, _ in cols], show="headings",
                         style="ENE.Treeview", height=22)
     for (c, t), w in zip(cols, [66, 110, 70, 74, 104, 56]):
         tree.heading(c, text=t)
@@ -517,16 +592,73 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     tree.column("name", anchor="w")
     tree.tag_configure("up", foreground=_RED)
     tree.tag_configure("dn", foreground=_GREEN)
-    vsb = ttk.Scrollbar(left, orient="vertical", command=tree.yview)
+    vsb = ttk.Scrollbar(tab_watch, orient="vertical", command=tree.yview)
     tree.configure(yscrollcommand=vsb.set)
     tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(8, 0), pady=(2, 8))
     vsb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=(2, 8))
+
+    # ── 左侧股票来源 Tab（复用 Martin 的数据源，免去 Martin 选股 Tab）──
+    src_trees = {}
+
+    def _make_src_tab(title, default_src):
+        f = tk.Frame(nb, bg=_PANEL)
+        nb.add(f, text=title)
+        tv = ttk.Treeview(f, columns=("code", "name", "src"), show="headings",
+                          style="ENE.Treeview", height=22)
+        for c, t, w in [("code", "代码", 78), ("name", "名称", 150),
+                        ("src", "来源", 90)]:
+            tv.heading(c, text=t)
+            tv.column(c, width=w, anchor="center")
+        tv.column("name", anchor="w")
+        sv = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
+        tv.configure(yscrollcommand=sv.set)
+        tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(6, 0), pady=4)
+        sv.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 6), pady=4)
+
+        def on_pick(_e=None, w=tv):
+            sel = w.selection()
+            if not sel:
+                return
+            vals = w.item(sel[0], "values")
+            if len(vals) < 2:
+                return
+            code = "".join(ch for ch in str(vals[0]) if ch.isdigit())[-6:]
+            if len(code) != 6:
+                code = str(vals[0])
+            _show_chart(code, str(vals[1]))
+
+        tv.bind("<<TreeviewSelect>>", on_pick)
+        tv.bind("<Double-1>", on_pick)
+        src_trees[title] = (tv, default_src)
+        return tv
+
+    _make_src_tab("🎯 机会K", "机会K")
+    _make_src_tab("📊 主流板块", "主流板块")
+    _make_src_tab("📯 淘股吧", "淘股吧")
+    _make_src_tab("🧭 韭研公社", "韭研公社")
+    _make_src_tab("👤 持仓自选", "持仓自选")
+    _make_src_tab("🔥 涨停热门", "涨停热门")
+    _make_src_tab("⭐ 经典票", "经典票")
 
     # ═══ 右侧：K线 ═══
     right = tk.Frame(body, bg=_BG)
     body.add(right, weight=4)
 
-    info = tk.Frame(right, bg="#0f1620")
+    right_nb = ttk.Notebook(right, style="ENE.TNotebook")
+    right_nb.pack(fill=tk.BOTH, expand=True)
+    tab_kline = tk.Frame(right_nb, bg=_BG)
+    right_nb.add(tab_kline, text="📐 ENE K线")
+    tab_judge = tk.Frame(right_nb, bg=_BG)
+    right_nb.add(tab_judge, text="🧭 综判")
+    tab_margin = tk.Frame(right_nb, bg=_BG)
+    right_nb.add(tab_margin, text="💰 融资融券")
+    try:
+        from ui.margin_tab import MarginTab
+    except Exception:
+        from src.ui.margin_tab import MarginTab
+    margin_tab = MarginTab(tab_margin, dlg, app)
+
+    info = tk.Frame(tab_kline, bg="#0f1620")
     info.pack(fill=tk.X)
     name_var = tk.StringVar(value="—")
     price_var = tk.StringVar(value="—")
@@ -544,7 +676,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     tk.Label(info, textvariable=sig_var, font=("", 11, "bold"),
              bg="#0f1620", fg=_FG).pack(side=tk.LEFT, padx=8)
 
-    ind_bar = tk.Frame(right, bg=_BG)
+    ind_bar = tk.Frame(tab_kline, bg=_BG)
     ind_bar.pack(fill=tk.X, padx=8, pady=(2, 0))
     tk.Label(ind_bar, text="附图(可多选):", font=("", 9), bg=_BG, fg=_DIM).pack(
         side=tk.LEFT)
@@ -557,6 +689,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             inds.remove(name)
         else:
             if len(inds) >= 5:
+                status_var.set("附图已满(最多5个)，请先移除")
                 return
             inds.append(name)
         for b in ind_btns:
@@ -566,12 +699,6 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                      fg="#000000",
                      font=("", 9, "bold" if sel else "normal"),
                      relief=tk.SUNKEN if sel else tk.RAISED)
-        need = {"300乖离": "沪深300", "300广度": "沪深300",
-                "2000乖离": "中证2000", "2000广度": "中证2000",
-                "科创乖离": "科创", "科创广度": "科创"}
-        for n in inds:
-            if n in need:
-                _ensure_pool(need[n])
         _redraw()
 
     ind_btns = []
@@ -581,14 +708,435 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                       font=("", 9, "bold" if sel else "normal"),
                       bg="#E0E0E0", fg="#000000", activeforeground="#000000",
                       activebackground="#B0BEC5", relief=tk.SUNKEN,
-                      padx=10, command=lambda n=nm: _toggle_indicator(n))
-        b.pack(side=tk.LEFT, padx=3)
+                      padx=8, command=lambda n=nm: _toggle_indicator(n))
+        b.pack(side=tk.LEFT, padx=2)
         ind_btns.append(b)
+
+    tk.Label(ind_bar, text="指数/ETF:", font=("", 9),
+             bg=_BG, fg=_DIM).pack(side=tk.LEFT, padx=(10, 2))
+    opt_var = tk.StringVar(value=list(_POOL_OPTIONS)[0])
+    opt_cb = ttk.Combobox(ind_bar, textvariable=opt_var,
+                          values=list(_POOL_OPTIONS), state="readonly",
+                          width=20, font=("", 9))
+    opt_cb.pack(side=tk.LEFT, padx=2)
+    chips_var = tk.StringVar(value="已加: 无")
+
+    def _add_extra():
+        item = _POOL_OPTIONS.get(opt_var.get())
+        if not item:
+            return
+        label, spec = item
+        is_macro = spec.startswith("MACRO:")
+        tags = [label + "走势"] if is_macro else [label + "乖离", label + "广度"]
+        if all(t in state["indicators"] for t in tags):
+            for t in tags:
+                state["indicators"].remove(t)
+            state["extras"] = [e for e in state["extras"] if e[0] != label]
+            status_var.set(f"已移除 {label}")
+        else:
+            if len(state["indicators"]) + len(tags) > 5:
+                status_var.set("附图已满(最多5个)，请先移除")
+                return
+            for t in tags:
+                if t not in state["indicators"]:
+                    state["indicators"].append(t)
+            if label not in [e[0] for e in state["extras"]]:
+                state["extras"].append((label, spec))
+            _ensure_pool(label, spec)
+            status_var.set(f"已添加 {label}")
+        chips_var.set("已加: " + ("、".join(l for l, _ in state["extras"]) or "无"))
+        _redraw()
+
+    tk.Button(ind_bar, text="＋ 添加/移除", font=("", 9, "bold"),
+              bg="#E0E0E0", fg="#000000", activeforeground="#000000",
+              relief=tk.RAISED, padx=6,
+              command=_add_extra).pack(side=tk.LEFT, padx=3)
+    tk.Label(ind_bar, textvariable=chips_var, font=("", 9),
+             bg=_BG, fg=_GOLD).pack(side=tk.LEFT, padx=8)
     tk.Label(ind_bar, text="B=触下轨反弹  S=触上轨回落",
              font=("", 9), bg=_BG, fg=_DIM).pack(side=tk.RIGHT, padx=6)
 
-    chart_host = tk.Frame(right, bg=_BG)
+    chart_host = tk.Frame(tab_kline, bg=_BG)
     chart_host.pack(fill=tk.BOTH, expand=True, padx=6, pady=4)
+
+    # ═══════════════════════════════════════════════════════════
+    # 🧭 综判 Tab — 指数/ETF 6060 + 资金 + 估值 + AI
+    # ═══════════════════════════════════════════════════════════
+    jt_top = tk.Frame(tab_judge, bg="#0f1620")
+    jt_top.pack(fill=tk.X)
+    tk.Label(jt_top, text="🧭 大盘综判", font=("", 13, "bold"),
+             bg="#0f1620", fg=_GOLD).pack(side=tk.LEFT, padx=10, pady=6)
+    jt_status = tk.StringVar(value="点「刷新综判」加载数据（首次约 20 秒）")
+    tk.Label(jt_top, textvariable=jt_status, font=("", 9),
+             bg="#0f1620", fg=_DIM).pack(side=tk.LEFT, padx=8)
+
+    _JT_NAMES = ["上证50", "沪深300", "创业板指", "科创50", "证券ETF", "半导体ETF"]
+    jt_sel = {n: tk.BooleanVar(value=(n == "上证50")) for n in _JT_NAMES}
+    sel_row = tk.Frame(tab_judge, bg=_BG)
+    sel_row.pack(fill=tk.X, padx=10, pady=(2, 2))
+    tk.Label(sel_row, text="显示:", font=("", 10, "bold"),
+             bg=_BG, fg=_GOLD).pack(side=tk.LEFT, padx=(0, 6))
+    for _n in _JT_NAMES:
+        tk.Checkbutton(sel_row, text=_n, variable=jt_sel[_n],
+                       font=("", 10), bg=_BG, fg=_FG,
+                       selectcolor="#21262d", activebackground=_BG,
+                       activeforeground=_GOLD,
+                       command=lambda: _jt_selection_changed()).pack(
+            side=tk.LEFT, padx=4)
+
+    ai_head = tk.Frame(tab_judge, bg="#0f1620")
+    ai_head.pack(fill=tk.X, padx=4, pady=(2, 0))
+    tk.Label(ai_head, text="🧠 AI 综判 / 规则结论", font=("", 12, "bold"),
+             bg="#0f1620", fg=_GOLD).pack(side=tk.LEFT, padx=8, pady=4)
+    tk.Button(ai_head, text="🔍 放大说明", font=("", 10, "bold"),
+              bg="#37474F", fg="white", relief=tk.FLAT, padx=8,
+              command=lambda: _open_ai_popup()).pack(side=tk.RIGHT, padx=6)
+
+    ai_box = scrolledtext.ScrolledText(tab_judge, height=7, wrap=tk.WORD,
+                                       font=("", 13), bg="#0f1620", fg=_FG,
+                                       insertbackground=_FG, borderwidth=0)
+    ai_box.pack(fill=tk.X, padx=6, pady=(0, 4))
+    ai_box.insert("1.0", "AI 综判：点击右上角「🔄 刷新综判」后生成。")
+
+    jt_host = tk.Frame(tab_judge, bg=_BG)
+    jt_host.pack(fill=tk.BOTH, expand=True, padx=4, pady=(0, 4))
+
+    jt_state = {"busy": False, "loaded": False, "fig": None,
+                "canvas": None, "ai_text": "", "last": None,
+                "q": queue.Queue()}
+
+    def _open_ai_popup():
+        try:
+            from ui.text_popup import show_text_popup
+        except Exception:
+            from src.ui.text_popup import show_text_popup
+        show_text_popup(dlg, "🧭 AI 综判说明",
+                        jt_state.get("ai_text") or ai_box.get("1.0", "end"),
+                        initial_size=16)
+
+    _JT_POOLS = [
+        ("上证50", "上证50"), ("沪深300", "沪深300"),
+        ("创业板指", "创业板指"), ("科创50", "科创"),
+        ("证券ETF", "ETF:512880"), ("半导体ETF", "ETF:512480"),
+    ]
+
+    def _jt_latest(rows, descending=False):
+        if not rows:
+            return {}
+        return rows[0] if descending else rows[-1]
+
+    def _rule_text(snap, pools, macro, val):
+        lines = ["【盘面判断】"]
+        hs = _jt_latest(pools.get("沪深300") or [], True)
+        if hs:
+            above = hs.get("above_pct", 0)
+            bias = hs.get("avg_bias", 0)
+            tone = "强势" if above >= 65 else ("弱势" if above < 35 else "中性")
+            lines.append(f"沪深300 站上MA60 {above:.0f}%（{tone}），"
+                         f"平均乖离 {bias:+.2f}%，近5根下穿 {hs.get('dn5',0)} / "
+                         f"上穿 {hs.get('up5',0)} 只。")
+        if snap:
+            s = "；".join(f"{x['name']} {x['pct']:+.2f}%（量{x['vol']:.0f}亿股）"
+                         for x in snap)
+            lines.append("指数快照：" + s)
+        lines.append("\n【广度分析】")
+        for name in ("上证50", "沪深300", "创业板指", "科创50",
+                     "证券ETF", "半导体ETF"):
+            r = _jt_latest(pools.get(name) or [], True)
+            if r:
+                lines.append(f"{name}: 站上 {r.get('above_pct',0):.0f}% · "
+                             f"乖离 {r.get('avg_bias',0):+.2f}% · "
+                             f"下穿{r.get('dn5',0)}/上穿{r.get('up5',0)}")
+        lines.append("\n【资金与估值】")
+        a = _jt_latest(macro.get("amount") or [])
+        n = _jt_latest(macro.get("national") or [])
+        m = _jt_latest(macro.get("margin") or [])
+        v = _jt_latest(val or [])
+        if a:
+            lines.append(f"全A成交量 {a.get('value',0):.0f} 亿股")
+        if n:
+            lines.append(f"宽基ETF成交额（国家队参考）{n.get('value',0):.0f} 亿元")
+        if m:
+            lines.append(f"沪市融资净买入 {m.get('value',0):+.0f} 亿元")
+        if v:
+            q = v.get("q10", 0) * 100
+            lines.append(f"全A中位 PE-TTM {v.get('pe',0):.1f} 倍，"
+                         f"近10年分位 {q:.0f}%")
+        lines.append("\n【板块与持仓建议】")
+        weak = [k for k in ("创业板指", "科创50", "证券ETF", "半导体ETF")
+                if _jt_latest(pools.get(k) or [], True).get("above_pct", 50) < 35]
+        if hs.get("above_pct", 50) >= 65:
+            lines.append("大盘广度健康：可维持 6~7 成仓位，回踩不破 MA60 的强势板块优先。")
+        elif hs.get("above_pct", 50) < 35:
+            lines.append("大盘广度偏弱：建议降至 3 成以下，反弹减仓，等待站上比例回升到 50% 再试。")
+        else:
+            lines.append("多空分歧：建议 4~5 成仓位，只做 6060 上方且资金流入的板块。")
+        if weak:
+            lines.append("弱势方向：" + "、".join(weak) + "，暂避或等企稳。")
+        return "\n".join(lines)
+
+    def _jt_snapshots():
+        import akshare as ak
+        out = []
+        for name, sym in [("上证指数", "sh000001"), ("沪深300", "sh000300"),
+                          ("创业板指", "sz399006"), ("科创50", "sh000688")]:
+            try:
+                d = ak.stock_zh_index_daily(symbol=sym).tail(2)
+                if len(d) >= 2:
+                    last = float(d["close"].iloc[-1])
+                    prev = float(d["close"].iloc[-2])
+                    pct = (last / prev - 1) * 100 if prev else 0
+                    vol = float(d["volume"].iloc[-1]) / 1e8
+                    out.append({"name": name, "pct": pct, "vol": vol})
+            except Exception:
+                pass
+        return out
+
+    def _jt_draw(snap, pools, macro, val, ai_text=None, selected=None):
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+        import numpy as _np
+        show_names = selected if selected else _JT_NAMES
+
+        def _date_ticks(ax, dates, nticks=6):
+            n = len(dates)
+            if not n:
+                return
+            idx = _np.linspace(0, n - 1, min(nticks, n)).astype(int)
+            ax.set_xticks(idx)
+            ax.set_xticklabels([str(dates[i])[5:10] for i in idx],
+                               color=_DIM, fontsize=7)
+            ax.tick_params(axis="x", labelbottom=True, labelsize=7,
+                           labelcolor=_DIM)
+        fig = Figure(figsize=(12, 9.2), dpi=100, facecolor=_BG)
+        gs = fig.add_gridspec(3, 2, hspace=0.42, wspace=0.18)
+        colors = {"上证50": "#FFD54F", "沪深300": "#42A5F5",
+                  "创业板指": "#AB47BC", "科创50": "#26A69A",
+                  "证券ETF": "#FF7043", "半导体ETF": "#EC407A"}
+
+        def style(ax, title):
+            ax.set_facecolor("#0f1620")
+            ax.set_title(title, color=_FG, fontsize=10, loc="left", pad=4)
+            ax.tick_params(colors=_DIM, labelsize=7)
+            ax.grid(alpha=.2, ls=":", color="#37474F")
+            for s in ax.spines.values():
+                s.set_color("#30363d")
+
+        # 1 乖离
+        ax1 = fig.add_subplot(gs[0, 0]); style(ax1, "① 指数/ETF 6060 平均乖离%")
+        for name in show_names:
+            rows = list(reversed((pools.get(name) or [])[:60]))
+            if rows:
+                ax1.plot(range(len(rows)), [r["avg_bias"] for r in rows],
+                         color=colors.get(name, "#90A4AE"), lw=1.1, label=name)
+        ax1.axhline(0, color="#90A4AE", lw=.6)
+        ax1.legend(fontsize=6, ncol=2, facecolor="#0f1620",
+                   edgecolor="#30363d", labelcolor=_FG, loc="upper left")
+        _ref = list(reversed(next((pools.get(n) or [] for n in show_names
+                                  if pools.get(n)), [])[:60]))
+        _date_ticks(ax1, [r["date"] for r in _ref])
+        # 2 广度
+        ax2 = fig.add_subplot(gs[0, 1]); style(ax2, "② 站上 MA60 广度%")
+        for name in show_names:
+            rows = list(reversed((pools.get(name) or [])[:60]))
+            if rows:
+                ax2.plot(range(len(rows)), [r["above_pct"] for r in rows],
+                         color=colors.get(name, "#90A4AE"), lw=1.1, label=name)
+        ax2.axhline(50, color="#FFD54F", lw=.7, ls="--")
+        ax2.axhline(35, color="#26A69A", lw=.5, ls=":")
+        ax2.set_ylim(0, 100)
+        ax2.legend(fontsize=6, ncol=2, facecolor="#0f1620",
+                   edgecolor="#30363d", labelcolor=_FG, loc="upper left")
+        _date_ticks(ax2, [r["date"] for r in _ref])
+        # 3 成交量 + 国家队
+        ax3 = fig.add_subplot(gs[1, 0]); style(ax3, "③ 全A成交量 与 宽基ETF成交额")
+        a = macro.get("amount") or []
+        n = macro.get("national") or []
+        if a:
+            ax3.bar(range(len(a[-60:])), [r["value"] for r in a[-60:]],
+                    color="#42A5F5", alpha=.65, width=.7)
+            ax3.set_ylabel("全A成交量(亿股)", color=_DIM, fontsize=7)
+        ax3b = ax3.twinx()
+        nmap = {r["date"]: r["value"] for r in n}
+        if a:
+            xs = [i for i, r in enumerate(a[-60:]) if r["date"] in nmap]
+            ax3b.plot(xs, [nmap[a[-60:][i]["date"]] for i in xs],
+                      color="#FFD54F", lw=1.2)
+            ax3b.set_ylabel("宽基ETF成交额(亿元)", color=_DIM, fontsize=7)
+            ax3b.tick_params(colors=_DIM, labelsize=7)
+        _date_ticks(ax3, [r["date"] for r in a[-60:]])
+        # 4 融资
+        ax4 = fig.add_subplot(gs[1, 1]); style(ax4, "④ 沪市融资净买入(亿元)")
+        m = (macro.get("margin") or [])[-60:]
+        if m:
+            vals = [r["value"] for r in m]
+            ax4.bar(range(len(vals)), vals,
+                    color=["#EF5350" if v >= 0 else "#26A69A" for v in vals],
+                    width=.7)
+            ax4.axhline(0, color="#90A4AE", lw=.6)
+        _date_ticks(ax4, [r["date"] for r in m])
+        # 5 估值
+        ax5 = fig.add_subplot(gs[2, 0]); style(ax5, "⑤ 全A中位 PE-TTM 与近10年分位")
+        v = (val or [])[-90:]
+        if v:
+            pes = [r["pe"] for r in v]
+            ax5.plot(range(len(pes)), pes, color="#AB47BC", lw=1.3)
+            ax5.fill_between(range(len(pes)), min(pes), pes,
+                             color="#AB47BC", alpha=.15)
+            last = v[-1]
+            ax5.set_title(f"⑤ 全A中位 PE-TTM {last['pe']:.1f} 倍 · "
+                          f"近10年分位 {last['q10']*100:.0f}%",
+                          color=_FG, fontsize=10, loc="left", pad=4)
+        _date_ticks(ax5, [r["date"] for r in v])
+        # 6 快照 + 结论
+        ax6 = fig.add_subplot(gs[2, 1]); ax6.axis("off")
+        ax6.set_title("⑥ 最新快照", color=_FG, fontsize=10, loc="left", pad=4)
+        lines = []
+        for s in snap:
+            lines.append(f"{s['name']}  {s['pct']:+.2f}%   量 {s['vol']:.0f} 亿股")
+        hs = _jt_latest(pools.get("沪深300") or [], True)
+        if hs:
+            lines.append("")
+            lines.append(f"沪深300 广度 {hs.get('above_pct',0):.0f}% · "
+                         f"乖离 {hs.get('avg_bias',0):+.2f}%")
+            lines.append(f"近5根 下穿 {hs.get('dn5',0)} / 上穿 {hs.get('up5',0)} 只")
+        ax6.text(0.02, 0.92, "\n".join(lines), transform=ax6.transAxes,
+                 va="top", ha="left", color=_FG, fontsize=8, linespacing=1.6)
+
+        if jt_state["fig"] is not None:
+            try:
+                jt_state["fig"].clear()
+            except Exception:
+                pass
+        if jt_state["canvas"] is None:
+            canvas = FigureCanvasTkAgg(fig, jt_host)
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            jt_state["canvas"] = canvas
+        else:
+            jt_state["canvas"].figure = fig
+            jt_state["canvas"].get_tk_widget().destroy()
+            canvas = FigureCanvasTkAgg(fig, jt_host)
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            jt_state["canvas"] = canvas
+        jt_state["fig"] = fig
+        try:
+            canvas.draw()
+        except Exception:
+            pass
+
+        # AI 文本
+        if ai_text:
+            ai_box.delete("1.0", tk.END)
+            ai_box.insert("1.0", ai_text)
+            jt_state["ai_text"] = ai_text
+        jt_state["loaded"] = True
+
+    def _jt_selection_changed():
+        last = jt_state.get("last")
+        if not last:
+            return
+        sel = [n for n in _JT_NAMES if jt_sel[n].get()]
+        if not sel:
+            jt_status.set("⚠️ 至少选择一个指数/ETF")
+            return
+        snap, pools, macro, val = last
+        _jt_draw(snap, pools, macro, val,
+                 jt_state.get("ai_text"), selected=sel)
+
+    def _jt_load():
+        if jt_state["busy"]:
+            return
+        jt_state["busy"] = True
+        jt_status.set("⏳ 加载指数/ETF 6060、资金、估值…")
+
+        def worker():
+            pools, macro, val, snap = {}, {}, [], []
+            try:
+                try:
+                    from ui.tab_6060 import (get_pool_daily, get_macro_series,
+                                             get_market_valuation)
+                except Exception:
+                    from src.ui.tab_6060 import (get_pool_daily, get_macro_series,
+                                                 get_market_valuation)
+                for name, spec in _JT_POOLS:
+                    try:
+                        pools[name] = get_pool_daily(spec) or []
+                    except Exception:
+                        pools[name] = []
+                for key in ("amount", "national", "margin"):
+                    try:
+                        macro[key] = get_macro_series(key) or []
+                    except Exception:
+                        macro[key] = []
+                try:
+                    val = get_market_valuation() or []
+                except Exception:
+                    val = []
+                try:
+                    snap = _jt_snapshots()
+                except Exception:
+                    snap = []
+            except Exception:
+                traceback.print_exc()
+
+            rule = _rule_text(snap, pools, macro, val)
+            ai_text = rule
+            if app is not None and hasattr(app, "call_ai_model"):
+                try:
+                    prompt = (
+                        "你是A股大盘交易员。基于以下真实数据，用中文给出简洁的：\n"
+                        "1) 盘面判断（指数与6060广度）\n2) 板块分析（强弱方向）\n"
+                        "3) 宽广度分析（站上MA60比例、上下穿）\n4) 持仓建议（仓位与应对）\n"
+                        "要求：直接、可执行，不要免责声明。\n\n" + rule)
+                    ai = app.call_ai_model(
+                        prompt,
+                        system_prompt="你是严谨的A股量化交易助手，只依据给定数据回答。",
+                        max_tokens=1200)
+                    if ai and str(ai).strip():
+                        ai_text = str(ai).strip() + "\n\n———— 规则结论 ————\n" + rule
+                except Exception:
+                    traceback.print_exc()
+
+            def done():
+                jt_state["last"] = (snap, pools, macro, val)
+                sel = [n for n in _JT_NAMES if jt_sel[n].get()]
+                _jt_draw(snap, pools, macro, val, ai_text, selected=sel)
+                jt_state["busy"] = False
+                jt_status.set(f"✅ 更新完成 · {time.strftime('%H:%M:%S')}")
+            jt_state["q"].put(done)
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    tk.Button(jt_top, text="🔄 刷新综判", font=("", 10, "bold"),
+              bg="#00695C", fg="white", relief=tk.FLAT, padx=10,
+              command=_jt_load).pack(side=tk.RIGHT, padx=8, pady=5)
+
+    def _jt_on_tab(_e=None):
+        try:
+            idx = right_nb.index(right_nb.select())
+            if idx == 1 and not jt_state["loaded"]:
+                _jt_load()
+            elif idx == 2:
+                margin_tab.on_show()
+        except Exception:
+            pass
+    right_nb.bind("<<NotebookTabChanged>>", _jt_on_tab)
+
+    def _jt_pump():
+        try:
+            while True:
+                fn = jt_state["q"].get_nowait()
+                try:
+                    fn()
+                except Exception:
+                    traceback.print_exc()
+        except queue.Empty:
+            pass
+        try:
+            dlg.after(120, _jt_pump)
+        except Exception:
+            pass
+    dlg.after(120, _jt_pump)
 
     # ═══════════════════════════════════════════════════════════
     # 数据 / UI 逻辑
@@ -737,31 +1285,34 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
         state["fig"], state["canvas"] = fig, canvas
 
-    def _ensure_pool(pool):
-        if state["pool_data"].get(pool) or pool in state["pool_busy"]:
+    def _ensure_pool(label, spec):
+        if state["pool_data"].get(label) or label in state["pool_busy"]:
             return
-        state["pool_busy"].add(pool)
-        status_var.set(f"⏳ 加载{pool} 6060 数据…")
+        state["pool_busy"].add(label)
+        status_var.set(f"⏳ 加载{label} 6060 数据…")
 
         def worker():
             rows = []
             try:
                 try:
-                    from ui.tab_6060 import get_pool_daily
+                    from ui.tab_6060 import get_pool_daily, get_macro_series
                 except Exception:
-                    from src.ui.tab_6060 import get_pool_daily
-                rows = get_pool_daily(pool) or []
+                    from src.ui.tab_6060 import get_pool_daily, get_macro_series
+                if spec.startswith("MACRO:"):
+                    rows = get_macro_series(spec[6:]) or []
+                else:
+                    rows = get_pool_daily(spec) or []
             except Exception:
                 traceback.print_exc()
 
             def done():
-                state["pool_busy"].discard(pool)
+                state["pool_busy"].discard(label)
                 if rows:
-                    state["pool_data"][pool] = rows
-                    status_var.set(f"✅ {pool} 6060 已加载（{len(rows)} 个交易日）")
+                    state["pool_data"][label] = rows
+                    status_var.set(f"✅ {label} 6060 已加载（{len(rows)} 个交易日）")
                     _redraw()
                 else:
-                    status_var.set(f"❌ {pool}数据加载失败，稍后重试")
+                    status_var.set(f"❌ {label}数据加载失败，稍后重试")
             post(done)
 
         threading.Thread(target=worker, daemon=True).start()
@@ -769,26 +1320,32 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     def _redraw():
         if state["df"] is None or state["fig"] is None:
             return
-        need = {"300乖离": "沪深300", "300广度": "沪深300",
-                "2000乖离": "中证2000", "2000广度": "中证2000",
-                "科创乖离": "科创", "科创广度": "科创"}
-        for n in state["indicators"]:
-            if n in need:
-                _ensure_pool(need[n])
+        for label, spec in state["extras"]:
+            _ensure_pool(label, spec)
         it = _find_item(state["sel"] or "")
-        nm = f"{it['name']}({it['code']})" if it else ""
+        if it:
+            nm = f"{it['name']}({it['code']})"
+        elif state.get("sel"):
+            nm = f"{state.get('sel_name') or ''}({state['sel']})"
+        else:
+            nm = ""
         tags = "+".join(state["indicators"])
         draw_ene_chart(state["fig"], state["df"], state["indicators"],
                        f"{nm} · 日K · ENE(25,6,6) · {tags}",
                        pool_data=state.get("pool_data"))
         state["canvas"].draw()
 
-    def _show_chart(code):
+    def _show_chart(code, name=None):
         it = _find_item(code)
-        if not it:
+        if not it and not name:
             return
         state["sel"] = code
-        name_var.set(f"{it['name']}（{code}）")
+        state["sel_name"] = name or (it.get("name") if it else "")
+        name_var.set(f"{state['sel_name']}（{code}）")
+        try:
+            margin_tab.set_stock(code, state["sel_name"])
+        except Exception:
+            traceback.print_exc()
 
         def then(df):
             if state["sel"] != code:
@@ -831,6 +1388,138 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         _show_chart(sel[0])
 
     tree.bind("<<TreeviewSelect>>", _on_select)
+
+    # ── 左侧来源 Tab：数据填充（后台线程 + 主线程 post）──
+    def _fill_src(title, rows):
+        tv, _ = src_trees[title]
+
+        def apply():
+            try:
+                tv.delete(*tv.get_children())
+                for r in rows:
+                    tv.insert("", "end", values=r)
+            except Exception:
+                pass
+        post(apply)
+
+    def _c6(s):
+        import re
+        m = re.search(r"(\d{6})", str(s))
+        return m.group(1) if m else ""
+
+    def _rows_from(raw, label):
+        out, seen = [], set()
+        for it in raw or []:
+            if isinstance(it, dict):
+                code, name = it.get("code", ""), it.get("name", "")
+            elif isinstance(it, (list, tuple)) and len(it) >= 2:
+                code, name = it[0], it[1]
+            else:
+                continue
+            c = _c6(code)
+            if not c or c in seen:
+                continue
+            seen.add(c)
+            out.append((c, str(name or c), label))
+        return out
+
+    _CLASSIC = [
+        ("600519", "贵州茅台", "白酒"), ("000858", "五粮液", "白酒"),
+        ("300750", "宁德时代", "新能源"), ("002594", "比亚迪", "新能源"),
+        ("601318", "中国平安", "保险"), ("600036", "招商银行", "银行"),
+        ("000333", "美的集团", "家电"), ("601888", "中国中免", "消费"),
+        ("600900", "长江电力", "公用事业"), ("300059", "东方财富", "券商"),
+        ("002415", "海康威视", "安防"), ("601012", "隆基绿能", "光伏"),
+        ("600276", "恒瑞医药", "医药"), ("000651", "格力电器", "家电"),
+        ("600030", "中信证券", "券商"), ("601899", "紫金矿业", "有色金属"),
+        ("002230", "科大讯飞", "AI"), ("300760", "迈瑞医疗", "医疗器械"),
+    ]
+    _HOT_FALLBACK = [
+        ("688256", "寒武纪", "半导体"), ("300308", "中际旭创", "CPO"),
+        ("688981", "中芯国际", "半导体"), ("002371", "北方华创", "半导体"),
+        ("300502", "新易盛", "CPO"), ("300394", "天孚通信", "CPO"),
+        ("002050", "三花智控", "机器人"), ("601689", "拓普集团", "机器人"),
+        ("601899", "紫金矿业", "有色"), ("600030", "中信证券", "券商"),
+    ]
+
+    def _load_sources_bg():
+        import re as _re
+        import datetime as _dt
+        app_obj = app
+        # 经典票
+        _fill_src("⭐ 经典票", [(c, n, s) for c, n, s in _CLASSIC])
+        # 机会K
+        try:
+            try:
+                from ui.tab_jianlou import _load_watchlist
+            except Exception:
+                from src.ui.tab_jianlou import _load_watchlist
+            jl = _load_watchlist() or []
+            rows = []
+            for it in jl:
+                c = _c6(it[0] if isinstance(it, (list, tuple)) else it)
+                tag = str(it[2]) if isinstance(it, (list, tuple)) and len(it) > 2 else ""
+                if c:
+                    rows.append((c, c, tag or "机会K"))
+            _fill_src("🎯 机会K", rows)
+        except Exception:
+            traceback.print_exc()
+        # 主流板块
+        try:
+            pool = []
+            if app_obj is not None and hasattr(app_obj, "_get_stock_pool"):
+                pool = app_obj._get_stock_pool("热门板块", dlg) or []
+            rows = _rows_from(pool, "主流板块") or \
+                [(c, n, s) for c, n, s in _HOT_FALLBACK]
+            _fill_src("📊 主流板块", rows)
+        except Exception:
+            _fill_src("📊 主流板块", [(c, n, s) for c, n, s in _HOT_FALLBACK])
+        # 淘股吧 / 韭研公社（self 属性 → 当日缓存 → 兜底）
+        for key, label in (("taoguba", "淘股吧"), ("jiuyan", "韭研公社")):
+            data = getattr(app_obj, f"_{key}_stamp_data", None) or []
+            if not data:
+                try:
+                    cache = os.path.normpath(os.path.join(
+                        os.path.dirname(os.path.abspath(__file__)),
+                        "..", "..", "data",
+                        f"stamp_cache_{key}_{_dt.datetime.now():%Y%m%d}.json"))
+                    if os.path.exists(cache):
+                        with open(cache, "r", encoding="utf-8") as f:
+                            data = json.load(f)
+                except Exception:
+                    pass
+            rows = []
+            for it in data or []:
+                if not isinstance(it, dict):
+                    continue
+                c = _c6(it.get("code", ""))
+                if c:
+                    rows.append((c, str(it.get("name") or c),
+                                 str(it.get("source") or label)))
+            if not rows:
+                rows = [(c, n, label) for c, n, _ in _HOT_FALLBACK[:8]]
+            _fill_src("📯 淘股吧" if key == "taoguba" else "🧭 韭研公社", rows)
+        # 持仓自选
+        try:
+            rows = []
+            if app_obj is not None and hasattr(app_obj, "_get_stock_pool"):
+                rows += _rows_from(app_obj._get_stock_pool("持仓股", dlg), "持仓")
+                rows += _rows_from(app_obj._get_stock_pool("自选股", dlg), "自选")
+            if not rows:
+                hs = getattr(app_obj, "holding_stocks", None) or []
+                rows = _rows_from(hs, "持仓")
+            _fill_src("👤 持仓自选", rows)
+        except Exception:
+            traceback.print_exc()
+        # 涨停热门（网络较慢，最后加载）
+        try:
+            if app_obj is not None and hasattr(app_obj, "_get_stock_pool"):
+                zt = _rows_from(app_obj._get_stock_pool("涨停池", dlg), "涨停")
+                _fill_src("🔥 涨停热门", zt)
+        except Exception:
+            traceback.print_exc()
+
+    threading.Thread(target=_load_sources_bg, daemon=True).start()
 
     def _select_code(code):
         if tree.exists(code):
@@ -1169,11 +1858,19 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         try:
             while True:
                 fn = q.get_nowait()
-                fn()
+                try:
+                    fn()
+                except Exception:
+                    traceback.print_exc()
         except queue.Empty:
             pass
         if dlg.winfo_exists():
-            dlg.after(120, _pump)
+            try:
+                dlg.after(120, _pump)
+            except Exception:
+                traceback.print_exc()
+        else:
+            print("[pump] dlg 不存在，停止", flush=True)
 
     dlg.after(120, _pump)
 

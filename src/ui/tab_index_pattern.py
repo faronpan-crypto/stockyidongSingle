@@ -15,6 +15,7 @@ from collections import Counter
 
 # ── 🆕 快速内存缓存 (避免重复拉 K 线) ──
 _KLINE_CACHE = {}          # (code, kind, days) → (df, timestamp)
+_KLINE_CALL_LOCK = threading.Lock()   # akshare 底层含 V8，K线拉取必须串行
 _KLINE_CACHE_TTL = 300     # 5 分钟过期
 _CN_MARKETDATA_FAIL = False  # 🆕 标记东方财富 index_zh_a_hist 是否已失败(一直挂则跳过)
 
@@ -605,7 +606,7 @@ def fetch_index_baseline(days=300):
     return df
 
 
-def fetch_kline(code, kind="index", days=180):
+def _fetch_kline_unlocked(code, kind="index", days=180):
     """
     拉 K 线数据 (带内存缓存 5 分钟)
 
@@ -934,6 +935,12 @@ def fetch_kline(code, kind="index", days=180):
     _KLINE_CACHE[cache_key] = (_final.copy(), _time.time())
     print(f"[fetch_kline] ✅ 缓存写入 {code}: {len(_final)} 行")
     return _final
+
+
+def fetch_kline(code, kind="index", days=180):
+    """K线拉取统一入口：串行执行，避免多线程并发初始化 V8 导致进程崩溃。"""
+    with _KLINE_CALL_LOCK:
+        return _fetch_kline_unlocked(code, kind=kind, days=days)
 
 
 def analyze_pattern_stats(df, windows=[5, 10, 20, 30, 60], gap_threshold=0.3):
@@ -3387,11 +3394,43 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     tab2 = tk.Frame(nb, bg="#F8FAFC")
     nb.add(tab2, text="📅 每日明细")
 
-    # 🆕 Tab 3: 多维可视化图表
+    # 🆕 Tab 3: 📐 K线 (日K + 附图指标 + 指数/ETF 乖离/6060广度)
+    tab_kline = tk.Frame(nb, bg="#F8FAFC")
+    nb.add(tab_kline, text="📐 K线")
+    try:
+        from ui.kline_tab import KlineTab
+    except Exception:
+        from src.ui.kline_tab import KlineTab
+    kline_tab = KlineTab(tab_kline, win, app)
+
+    # 🆕 Tab 4: ⏱️ 分时 (价格/均价线/量/资金/指数对比 + 做T建议)
+    tab_intra = tk.Frame(nb, bg="#F8FAFC")
+    nb.add(tab_intra, text="⏱️ 分时")
+    try:
+        from ui.intraday_tab import IntradayTab
+    except Exception:
+        from src.ui.intraday_tab import IntradayTab
+    intraday_tab = IntradayTab(tab_intra, win, app)
+
+    # 🆕 Tab: 🧮 量化 (多因子评分 + 大盘联动 + 因子解释)
+    tab_quant = tk.Frame(nb, bg="#F8FAFC")
+    nb.add(tab_quant, text="🧮 量化")
+    try:
+        from ui.quant_tab import QuantTab
+    except Exception:
+        from src.ui.quant_tab import QuantTab
+    quant_tab = QuantTab(tab_quant, win, app)
+    try:
+        kline_tab.open_quant_cb = lambda: nb.select(tab_quant)
+        intraday_tab.open_quant_cb = lambda: nb.select(tab_quant)
+    except Exception:
+        pass
+
+    # 🆕 Tab 4: 多维可视化图表
     tab3 = tk.Frame(nb, bg="#F8FAFC")
     nb.add(tab3, text="🕸️ 多维可视化")
 
-    # 🆕 Tab 4: 明日走势
+    # 🆕 Tab 5: 明日走势
     tab4 = tk.Frame(nb, bg="#F8FAFC")
     nb.add(tab4, text="🎯 明日走势")
 
@@ -5340,6 +5379,70 @@ MA 列表 (6 条):
 
         # 3) 纯名字 → 需要 AKShare 查询
         return sel, None, type_var.get(), True
+
+    def _refresh_kline(force=False):
+        try:
+            name, code, kind, _need = _parse_selection(combo_var.get())
+            if code:
+                kline_tab.show_stock(name or code, code, kind, force=force)
+            else:
+                kline_tab.set_status("请在标的框输入6位代码后刷新")
+        except Exception as _e_k:
+            import traceback as _tb
+            _tb.print_exc()
+
+    kline_tab.refresh_cb = lambda: _refresh_kline(force=True)
+
+    def _refresh_intra(force=False):
+        try:
+            name, code, kind, _need = _parse_selection(combo_var.get())
+            if code:
+                intraday_tab.show_stock(name or code, code, kind, force=force)
+            else:
+                intraday_tab.set_status("请在标的框输入6位代码后刷新")
+        except Exception:
+            import traceback as _tb
+            _tb.print_exc()
+
+    intraday_tab.refresh_cb = lambda: _refresh_intra(force=True)
+
+    def _refresh_quant(force=False):
+        try:
+            name, code, kind, _need = _parse_selection(combo_var.get())
+            if code:
+                quant_tab.show_stock(name or code, code, kind, force=force)
+            else:
+                quant_tab.set_status("请在标的框输入6位代码后刷新")
+        except Exception:
+            import traceback as _tb
+            _tb.print_exc()
+
+    quant_tab.refresh_cb = lambda: _refresh_quant(force=True)
+
+    def _on_view_tab(_e=None):
+        try:
+            idx = nb.index(nb.select())
+            if idx == nb.index(str(tab_kline)):
+                _refresh_kline(force=False)
+            elif idx == nb.index(str(tab_intra)):
+                _refresh_intra(force=False)
+            elif idx == nb.index(str(tab_quant)):
+                _refresh_quant(force=False)
+        except Exception:
+            pass
+
+    def _on_combo_change(_e=None):
+        try:
+            idx = nb.index(nb.select())
+            if idx == nb.index(str(tab_kline)):
+                _refresh_kline(force=True)
+            elif idx == nb.index(str(tab_intra)):
+                _refresh_intra(force=True)
+        except Exception:
+            pass
+
+    nb.bind("<<NotebookTabChanged>>", _on_view_tab)
+    cb.bind("<<ComboboxSelected>>", _on_combo_change)
 
     def _on_analyze():
         print(f"[📊index_pattern] 🖱️ _on_analyze 被触发! analyze_btn state={analyze_btn.cget('state')}", flush=True)

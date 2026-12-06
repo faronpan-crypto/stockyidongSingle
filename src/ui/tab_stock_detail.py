@@ -32,6 +32,7 @@ import re
 import os
 import time
 import threading
+import queue
 import traceback
 import hashlib
 from urllib.parse import urljoin
@@ -902,9 +903,15 @@ class StockDetailMixin:
         if len(keys) < 2 or len(keys) > 4:
             raise ValueError("副图指标须选 2~4 个")
         ni = len(keys)
+        pool_extras = getattr(self, "_kline_pool_extras", []) or []
+        pool_data = getattr(self, "_kline_pool_data", {}) or {}
+        n_extra = sum(1 if _s.startswith("MACRO:") else 2
+                      for _, _s in pool_extras)
         data = kline_data["data"]
         n = len(data)
         dates = list(range(n))
+        date_list = (data["日期"].tolist() if "日期" in data.columns
+                     else [str(i) for i in range(n)])
         opens = data["开盘"].values
         closes = data["收盘"].values
         highs = data["最高"].values
@@ -913,7 +920,7 @@ class StockDetailMixin:
             vol = data["成交量"].values.astype(float)
         else:
             vol = np.zeros(n, dtype=float)
-        fig_h = 7.0 + 2.15 * ni
+        fig_h = 7.0 + 2.15 * ni + 1.55 * n_extra
         fig = Figure(figsize=(14, fig_h), dpi=100)
         # 根据情绪周期设置背景颜色
         emotion_cycle = getattr(self, 'emotion_cycle_var', None)
@@ -928,8 +935,9 @@ class StockDetailMixin:
             elif cycle == "下行":
                 fig.patch.set_facecolor('#FFEBEE')
                 fig.patch.set_alpha(0.6)
-        ratios = [3.2] + [1.0] * ni
-        gs = gridspec.GridSpec(1 + ni, 1, figure=fig, height_ratios=ratios, hspace=0.14)
+        ratios = [3.2] + [1.0] * ni + [1.25] * n_extra
+        gs = gridspec.GridSpec(1 + ni + n_extra, 1, figure=fig,
+                               height_ratios=ratios, hspace=0.14)
         ax_main = fig.add_subplot(gs[0, 0])
         # 设置主图背景颜色
         if emotion_cycle:
@@ -959,10 +967,137 @@ class StockDetailMixin:
                     ax_sub.set_facecolor('#FFEBEE')
                     ax_sub.patch.set_alpha(0.3)
             self._plot_kline_zoom_subpanel(ax_sub, key, dates, opens, closes, highs, lows, vol)
-            if row < ni:
+            if row < ni + n_extra:
                 ax_sub.tick_params(axis="x", labelbottom=False)
+        # 指数/ETF 6060 乖离 + 广度 附图
+        row_idx = ni + 1
+        for _label, _spec in pool_extras:
+            _rows = pool_data.get(_label) or []
+            _kinds = (("走势",) if _spec.startswith("MACRO:")
+                      else ("乖离", "广度"))
+            for _kind in _kinds:
+                ax_p = fig.add_subplot(gs[row_idx, 0], sharex=ax_main)
+                if emotion_cycle:
+                    cycle = emotion_cycle.get()
+                    ax_p.set_facecolor({"上行": "#E8F5E9", "震荡": "#FFF9C4",
+                                        "下行": "#FFEBEE"}.get(cycle, "white"))
+                    ax_p.patch.set_alpha(0.3)
+                if _kind == "走势":
+                    self._plot_macro_subpanel(ax_p, date_list, _rows,
+                                              f"{_label} 走势")
+                else:
+                    self._plot_pool_60_subpanel(ax_p, date_list, _rows,
+                                                f"{_label} {_kind}", _kind)
+                row_idx += 1
         fig.tight_layout()
         return fig
+
+    def _plot_pool_60_subpanel(self, ax, date_list, rows, label, kind):
+        """在K线弹窗附图中绘制指数/ETF 6060 乖离或广度（按日期对齐）。"""
+        try:
+            dmap = {str(r["date"])[:10]: r for r in rows}
+            xs, vs = [], []
+            for i, d in enumerate(date_list):
+                r = dmap.get(str(d)[:10])
+                if r:
+                    xs.append(i)
+                    vs.append(r)
+            if not xs:
+                ax.text(.5, .5, "等待指数/ETF 6060 数据…",
+                        transform=ax.transAxes, ha="center", va="center",
+                        fontsize=9, color="#90A4AE")
+                ax.set_yticks([])
+                return
+            xi = np.array(xs)
+            if kind == "乖离":
+                b = np.array([v["avg_bias"] for v in vs], dtype=float)
+                mu = np.array([b[max(0, i - 19):i + 1].mean()
+                               for i in range(len(b))])
+                sd = np.array([b[max(0, i - 19):i + 1].std()
+                               for i in range(len(b))])
+                sd = np.maximum(sd, 0.05)
+                ax.fill_between(xi, mu - 2 * sd, mu + 2 * sd,
+                                color="#EF9A9A", alpha=.25)
+                ax.fill_between(xi, mu - sd, mu + sd,
+                                color="#90CAF9", alpha=.25)
+                ax.plot(xi, mu, color="#1565C0", lw=.8, ls="--")
+                ax.plot(xi, b, color="#263238", lw=1.2)
+                ax.axhline(0, color="#90A4AE", lw=.6)
+                z = (b - mu) / sd
+                ov = np.where(z >= 1.8)[0]
+                un = np.where(z <= -1.8)[0]
+                if len(ov):
+                    ax.scatter(xi[ov], b[ov], color="#C62828", s=16,
+                               marker="v", zorder=5)
+                if len(un):
+                    ax.scatter(xi[un], b[un], color="#2E7D32", s=16,
+                               marker="^", zorder=5)
+                ax.set_ylabel("乖离%", fontsize=8)
+            else:
+                ab = np.array([v["above_pct"] for v in vs], dtype=float)
+                dnc = np.array([v["dn5"] for v in vs], dtype=float)
+                upc = np.array([v["up5"] for v in vs], dtype=float)
+                ax.fill_between(xi, 0, ab, where=ab >= 50,
+                                color="#EF5350", alpha=.12)
+                ax.fill_between(xi, 0, ab, where=ab < 50,
+                                color="#26A69A", alpha=.12)
+                ax.plot(xi, ab, color="#C62828", lw=1.2)
+                ax.set_ylim(0, 100)
+                axb = ax.twinx()
+                axb.bar(xi - .25, dnc, width=.5, color="#2E7D32", alpha=.45)
+                axb.bar(xi + .25, upc, width=.5, color="#C62828", alpha=.45)
+                axb.tick_params(colors="#455A64", labelsize=7)
+                axb.set_ylabel("只数", fontsize=8)
+                ax.set_ylabel("站上%", fontsize=8)
+            ax.set_title(label, loc="left", fontsize=9, fontweight="bold")
+            _ti = np.linspace(0, max(len(date_list) - 1, 0),
+                              min(8, len(date_list))).astype(int)
+            ax.set_xticks(_ti)
+            ax.set_xticklabels([str(date_list[i])[5:10] for i in _ti],
+                               rotation=30, fontsize=7)
+            ax.tick_params(axis="x", labelbottom=True, labelsize=7, pad=1)
+            ax.grid(alpha=.25, ls=":")
+        except Exception as e:
+            print(f"[K线附图] {label} 绘制失败: {e}", flush=True)
+
+    def _plot_macro_subpanel(self, ax, date_list, rows, label):
+        """K线弹窗：全A成交量/北向/融资/国家队 资金走势附图。"""
+        try:
+            dmap = {str(r["date"])[:10]: r for r in rows}
+            xs, vs = [], []
+            for i, d in enumerate(date_list):
+                r = dmap.get(str(d)[:10])
+                if r:
+                    xs.append(i)
+                    vs.append(r)
+            if not xs:
+                msg = ("北向日度净流入自2024-08起停止披露"
+                       if "北向" in label else "资金数据加载中…")
+                ax.text(.5, .5, msg, transform=ax.transAxes, ha="center",
+                        va="center", fontsize=9, color="#90A4AE")
+                ax.set_yticks([])
+                return
+            xi = np.array(xs)
+            vals = np.array([v["value"] for v in vs], dtype=float)
+            unit = vs[0].get("unit", "")
+            ax.plot(xi, vals, color="#EF6C00", lw=1.1)
+            ax.axhline(0, color="#90A4AE", lw=.6)
+            if unit == "亿元":
+                ax.fill_between(xi, 0, vals, where=vals >= 0,
+                                color="#EF5350", alpha=.18)
+                ax.fill_between(xi, 0, vals, where=vals < 0,
+                                color="#26A69A", alpha=.18)
+            ax.set_ylabel(unit, fontsize=8)
+            ax.set_title(label, loc="left", fontsize=9, fontweight="bold")
+            _ti = np.linspace(0, max(len(date_list) - 1, 0),
+                              min(8, len(date_list))).astype(int)
+            ax.set_xticks(_ti)
+            ax.set_xticklabels([str(date_list[i])[5:10] for i in _ti],
+                               rotation=30, fontsize=7)
+            ax.tick_params(axis="x", labelbottom=True, labelsize=7, pad=1)
+            ax.grid(alpha=.25, ls=":")
+        except Exception as e:
+            print(f"[K线附图] {label} 绘制失败: {e}", flush=True)
 
     def _show_daily_kline_zoom(self, kline_data, stock_name, stock_code=None):
         """双击日K线:最大化窗口 + 可选 2~4 个副图指标。"""
@@ -983,6 +1118,91 @@ class StockDetailMixin:
             top_ctrl = ttk.Frame(top)
             top_ctrl.pack(fill=tk.X, pady=(0, 4))
             ttk.Label(top_ctrl, text="📈K线控制:", font=("Microsoft YaHei", 10, "bold")).pack(side=tk.LEFT, padx=(0, 6))
+
+            # === 指数/ETF 6060 乖离 + 广度 附图（下拉多选，一次加一对）===
+            self._kline_pool_extras = []
+            self._kline_pool_data = {}
+            pool_busy = set()
+            pool_queue = queue.Queue()
+            try:
+                from ui.ene_watch import _POOL_OPTIONS as _POOL_OPTS
+            except Exception:
+                from src.ui.ene_watch import _POOL_OPTIONS as _POOL_OPTS
+            pool_bar = ttk.Frame(top)
+            pool_bar.pack(fill=tk.X, pady=(0, 4))
+            ttk.Label(pool_bar, text="指数/ETF 6060:").pack(side=tk.LEFT, padx=(0, 4))
+            pool_var = tk.StringVar(value=list(_POOL_OPTS)[0])
+            ttk.Combobox(pool_bar, textvariable=pool_var, values=list(_POOL_OPTS),
+                         width=20, state="readonly").pack(side=tk.LEFT, padx=(0, 6))
+            pool_chip_var = tk.StringVar(value="已加: 无")
+            ttk.Label(pool_bar, textvariable=pool_chip_var,
+                      foreground="#1565C0").pack(side=tk.LEFT, padx=8)
+
+            def _update_pool_chip():
+                labs = [l for l, _ in self._kline_pool_extras]
+                pool_chip_var.set("已加: " + ("、".join(labs) if labs else "无"))
+
+            def _add_pool_pair():
+                item = _POOL_OPTS.get(pool_var.get())
+                if not item:
+                    return
+                label, spec = item
+                if label in [l for l, _ in self._kline_pool_extras]:
+                    self._kline_pool_extras = [
+                        e for e in self._kline_pool_extras if e[0] != label]
+                    _update_pool_chip()
+                    redraw()
+                    return
+                if len(self._kline_pool_extras) >= 2:
+                    messagebox.showinfo("提示", "最多同时添加 2 个指数/ETF 附图",
+                                        parent=win)
+                    return
+                self._kline_pool_extras.append((label, spec))
+                _update_pool_chip()
+                if label in self._kline_pool_data or label in pool_busy:
+                    redraw()
+                    return
+                pool_busy.add(label)
+
+                def worker():
+                    rows = []
+                    try:
+                        try:
+                            from ui.tab_6060 import get_pool_daily, get_macro_series
+                        except Exception:
+                            from src.ui.tab_6060 import get_pool_daily, get_macro_series
+                        if spec.startswith("MACRO:"):
+                            rows = get_macro_series(spec[6:]) or []
+                        else:
+                            rows = get_pool_daily(spec) or []
+                        if rows:
+                            self._kline_pool_data[label] = rows
+                        else:
+                            print(f"[K线附图] {label} 数据为空", flush=True)
+                        pool_queue.put(label)
+                    except Exception:
+                        traceback.print_exc()
+                        pool_queue.put(label)
+
+                threading.Thread(target=worker, daemon=True).start()
+
+            def _poll_pool():
+                try:
+                    while True:
+                        label_done = pool_queue.get_nowait()
+                        pool_busy.discard(label_done)
+                        if self._kline_pool_data.get(label_done):
+                            redraw()
+                except queue.Empty:
+                    pass
+                try:
+                    win.after(400, _poll_pool)
+                except Exception:
+                    pass
+            win.after(400, _poll_pool)
+
+            ttk.Button(pool_bar, text="＋添加/移除",
+                       command=_add_pool_pair).pack(side=tk.LEFT, padx=4)
 
             # 副图模式下拉框 (预设组合)
             ttk.Label(top_ctrl, text="副图:").pack(side=tk.LEFT, padx=(0, 2))
@@ -3969,6 +4189,83 @@ class StockDetailMixin:
                 _th.Thread(target=_work, daemon=True).start()
 
             # 图表容器 (Tab 1 内部)
+            # === 指数/ETF 6060 附图（下拉，一次加一对）===
+            ich_pool_extras = []
+            ich_pool_data = {}
+            ich_pool_busy = set()
+            ich_queue = queue.Queue()
+            try:
+                from ui.ene_watch import _POOL_OPTIONS as _POOL_OPTS2
+            except Exception:
+                from src.ui.ene_watch import _POOL_OPTIONS as _POOL_OPTS2
+            pool_frame = ttk.Frame(win, padding=(4, 0))
+            pool_frame.pack(fill=tk.X)
+            ttk.Label(pool_frame, text="指数/ETF 6060:").pack(side=tk.LEFT)
+            ich_pool_var = tk.StringVar(value=list(_POOL_OPTS2)[0])
+            ttk.Combobox(pool_frame, textvariable=ich_pool_var,
+                         values=list(_POOL_OPTS2), width=20,
+                         state="readonly").pack(side=tk.LEFT, padx=4)
+            ich_chip_var = tk.StringVar(value="已加: 无")
+            ttk.Label(pool_frame, textvariable=ich_chip_var,
+                      foreground="#1565C0").pack(side=tk.LEFT, padx=8)
+
+            def _ich_add_pool():
+                item = _POOL_OPTS2.get(ich_pool_var.get())
+                if not item:
+                    return
+                label, spec = item
+                if label in [l for l, _ in ich_pool_extras]:
+                    ich_pool_extras[:] = [e for e in ich_pool_extras if e[0] != label]
+                else:
+                    if len(ich_pool_extras) >= 2:
+                        messagebox.showinfo("提示", "最多同时添加 2 个指数/ETF 附图",
+                                            parent=win)
+                        return
+                    ich_pool_extras.append((label, spec))
+                    if label not in ich_pool_data and label not in ich_pool_busy:
+                        ich_pool_busy.add(label)
+
+                        def worker():
+                            rows = []
+                            try:
+                                try:
+                                    from ui.tab_6060 import get_pool_daily, get_macro_series
+                                except Exception:
+                                    from src.ui.tab_6060 import get_pool_daily, get_macro_series
+                                if spec.startswith("MACRO:"):
+                                    rows = get_macro_series(spec[6:]) or []
+                                else:
+                                    rows = get_pool_daily(spec) or []
+                                if rows:
+                                    ich_pool_data[label] = rows
+                                else:
+                                    print(f"[一目均衡附图] {label} 数据为空", flush=True)
+                                ich_queue.put(label)
+                            except Exception:
+                                traceback.print_exc()
+                                ich_queue.put(label)
+                        threading.Thread(target=worker, daemon=True).start()
+                ich_chip_var.set("已加: " + ("、".join(l for l, _ in ich_pool_extras) or "无"))
+                redraw()
+
+            ttk.Button(pool_frame, text="＋添加/移除",
+                       command=_ich_add_pool).pack(side=tk.LEFT, padx=4)
+
+            def _poll_ich():
+                try:
+                    while True:
+                        lbl = ich_queue.get_nowait()
+                        ich_pool_busy.discard(lbl)
+                        if ich_pool_data.get(lbl):
+                            redraw()
+                except queue.Empty:
+                    pass
+                try:
+                    win.after(400, _poll_ich)
+                except Exception:
+                    pass
+            win.after(400, _poll_ich)
+
             chart_inner = ttk.Frame(tab_chart)
             chart_inner.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
             status_var = tk.StringVar(value="⏳ 等待加载...")
@@ -4012,12 +4309,36 @@ class StockDetailMixin:
                 dates = list(range(n))
                 trade_dates = df.get('日期', [''] * n)
 
-                # 构建图表 (主图: K线+叠加; 副图1: VW-MACD; 副图2: 成交量)
-                fig = Figure(figsize=(14, 11), dpi=100, facecolor='#FAFAFA')
-                gs = gridspec.GridSpec(3, 1, figure=fig, height_ratios=[5, 3, 2], hspace=0.06)
+                # 构建图表 (主图: K线+叠加; 副图1: VW-MACD; 副图2: 成交量; 可选 6060 附图)
+                n_extra = sum(2 if not _s.startswith("MACRO:") else 1
+                              for _, _s in ich_pool_extras)
+                fig = Figure(figsize=(14, 11 + 2.0 * n_extra), dpi=100, facecolor='#FAFAFA')
+                gs = gridspec.GridSpec(3 + n_extra, 1, figure=fig,
+                                       height_ratios=[5, 3, 2] + [2] * n_extra,
+                                       hspace=0.06)
                 ax_main = fig.add_subplot(gs[0, 0]); ax_main.set_facecolor('#FFFFFF')
                 ax_sub1 = fig.add_subplot(gs[1, 0], sharex=ax_main); ax_sub1.set_facecolor('#FFFFFF')
                 ax_sub2 = fig.add_subplot(gs[2, 0], sharex=ax_main); ax_sub2.set_facecolor('#FFFFFF')
+                last_ax = ax_sub2
+                _row = 3
+                for _label, _spec in ich_pool_extras:
+                    _kinds = (("走势",) if _spec.startswith("MACRO:")
+                              else ("乖离", "广度"))
+                    for _kind in _kinds:
+                        _axp = fig.add_subplot(gs[_row, 0], sharex=ax_main)
+                        _axp.set_facecolor('#FFFFFF')
+                        if _kind == "走势":
+                            self._plot_macro_subpanel(
+                                _axp, list(trade_dates),
+                                ich_pool_data.get(_label) or [],
+                                f"{_label} 走势")
+                        else:
+                            self._plot_pool_60_subpanel(
+                                _axp, list(trade_dates),
+                                ich_pool_data.get(_label) or [],
+                                f"{_label} {_kind}", _kind)
+                        last_ax = _axp
+                        _row += 1
 
                 # ─── 主图: K 线 ───
                 for i in range(n):
@@ -4366,11 +4687,17 @@ class StockDetailMixin:
                                facecolor='#FFFFFF', edgecolor='#CCCCCC')
                 ax_sub2.grid(True, alpha=0.3)
 
-                # 日期轴 (副图2 显示)
+                # 日期轴 (最后一行显示)
                 tick_idx = np.linspace(0, n-1, min(12, n), dtype=int)
+                _tick_labels = [str(trade_dates[i])[-10:] if i < len(trade_dates) else ''
+                                for i in tick_idx]
                 ax_sub2.set_xticks(tick_idx)
-                ax_sub2.set_xticklabels([str(trade_dates[i])[-10:] if i < len(trade_dates) else '' for i in tick_idx],
-                                        rotation=30, fontsize=7)
+                if last_ax is ax_sub2:
+                    ax_sub2.set_xticklabels(_tick_labels, rotation=30, fontsize=7)
+                else:
+                    ax_sub2.set_xticklabels([])
+                    last_ax.set_xticks(tick_idx)
+                    last_ax.set_xticklabels(_tick_labels, rotation=30, fontsize=7)
                 ax_sub1.tick_params(axis='x', labelbottom=False)
                 ax_main.tick_params(axis='x', labelbottom=False)
 

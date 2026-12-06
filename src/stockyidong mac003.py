@@ -5428,6 +5428,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🩸血腥筹码", self._show_blood_chips_dialog, False, "quick"),
             ("💼是否持有", self._show_should_hold_dialog, False, "quick"),
             ("🔥主线雷达", self._show_mainline_dialog, False, "quick"),
+            ("🧭主线题材", self._show_mainline_themes_dialog, False, "quick"),
             ("🌱淘韭", self._show_taojiu_dialog, False, "quick"),
             ("坐电梯", self.show_elevator_dialog, False, "quick"),
             # ---- 🚦 红绿灯/大盘感知 (quick) ----
