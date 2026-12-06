@@ -4919,12 +4919,64 @@ class HotMixin:
                                 ax_i.plot(x, bias24, color="#9C27B0", lw=1, label="BIAS24")
                                 ax_i.axhline(0, color="#999", lw=0.5)
                                 ax_i.set_ylabel("BIAS%", fontsize=8)
-                            ax_i.legend(fontsize=7, loc="upper left"); ax_i.grid(True, alpha=0.2)
+                            elif ind == "MCOST":
+                                try:
+                                    try:
+                                        from ui.chip_cost import (compute_main_cost,
+                                                                  plot_main_cost)
+                                    except Exception:
+                                        from src.ui.chip_cost import (compute_main_cost,
+                                                                      plot_main_cost)
+                                    _cost = compute_main_cost(op, hi, lo, cl, vo)
+                                    plot_main_cost(ax_i, x, _cost,
+                                                   np.array(cl, dtype=float))
+                                    ax_i._cost_detail = {
+                                        "data": _cost,
+                                        "closes": np.array(cl, dtype=float),
+                                        "dates": None}
+                                except Exception:
+                                    ax_i.text(0.5, 0.5, "主力成本计算失败",
+                                              transform=ax_i.transAxes,
+                                              ha="center", va="center",
+                                              fontsize=8, color="#999")
+                            elif ind == "CHAN":
+                                try:
+                                    try:
+                                        from ui.chan_theory import (compute_chan,
+                                                                    plot_chan)
+                                    except Exception:
+                                        from src.ui.chan_theory import (compute_chan,
+                                                                        plot_chan)
+                                    _ch = compute_chan(op, hi, lo, cl)
+                                    plot_chan(ax_i, x, cl, _ch, dark=False)
+                                    ax_i._chan_detail = {
+                                        "chan": _ch,
+                                        "closes": np.array(cl, dtype=float),
+                                        "dates": None}
+                                except Exception:
+                                    ax_i.text(0.5, 0.5, "缠论计算失败",
+                                              transform=ax_i.transAxes,
+                                              ha="center", va="center",
+                                              fontsize=8, color="#999")
+                            if ind not in ("MCOST", "CHAN"):
+                                ax_i.legend(fontsize=7, loc="upper left")
+                            ax_i.grid(True, alpha=0.2)
                         cv2.draw_idle()
 
                     # 初始化 Figure
                     fig = Figure(figsize=(8, 8.5), dpi=90, facecolor="#FAFAFA")
                     cv2 = FigureCanvasTkAgg(fig, master=kline_f); cv2.draw()
+                    try:
+                        try:
+                            from ui.subplot_popup import enable_subplot_popup
+                        except Exception:
+                            from src.ui.subplot_popup import enable_subplot_popup
+                        enable_subplot_popup(
+                            cv2, fig,
+                            main_axes=lambda ax: bool(fig.axes) and ax is fig.axes[0],
+                            title="游资心法 附图")
+                    except Exception:
+                        pass
                     # ① matplotlib 官方导航工具栏
                     tool_frame = tk.Frame(kline_f, bg="#FAFAFA")
                     tool_frame.pack(fill=tk.X, side=tk.TOP)
@@ -4951,7 +5003,7 @@ class HotMixin:
                     ind_f = tk.Frame(kline_f, bg="#FAFAFA"); ind_f.pack(fill=tk.X, side=tk.TOP, padx=2, pady=1)
                     tk.Label(ind_f, text="📊 指标副图(可多选叠加):", bg="#FAFAFA", font=("",9, "bold")).pack(side=tk.LEFT, padx=(0,4))
                     ind_vars = {}
-                    for nm, col, default_on in [("MACD","#FF9800",True),("KDJ","#9C27B0",False),("RSI","#E91E63",False),("BIAS","#2196F3",False)]:
+                    for nm, col, default_on in [("MACD","#FF9800",True),("KDJ","#9C27B0",False),("RSI","#E91E63",False),("BIAS","#2196F3",False),("MCOST","#E65100",False),("CHAN","#FF8F00",False)]:
                         var = tk.BooleanVar(value=default_on)
                         ind_vars[nm] = var
                         def _mk(nm0=nm):
@@ -6407,9 +6459,24 @@ class HotMixin:
         # Banner
         bn = tk.Frame(top, bg="#1A237E"); bn.pack(fill=tk.X)
         pct_s = f"{pct_day:+.2f}%" if pct_day is not None else "-"
+
+        def _open_hm_carousel():
+            """当前游资心法标的 → 独立走马灯弹窗"""
+            try:
+                from ui.carousel_tab import open_carousel_popup
+            except Exception:
+                from src.ui.carousel_tab import open_carousel_popup
+            c6 = str(stock_code)
+            kind = ("etf" if c6.startswith(("51", "52", "58", "15", "16"))
+                    else "stock")
+            open_carousel_popup(top, stock_name or c6, c6, kind)
+
+        tk.Button(bn, text="🎠 走马灯", font=("", 10, "bold"),
+                  bg="#7E57C2", fg="white", relief=tk.FLAT, padx=10,
+                  command=_open_hm_carousel).pack(side=tk.RIGHT, padx=10, pady=7)
         tk.Label(bn, text=f"🦅 {stock_name}({stock_code})  现价 {price:.2f}  {pct_s}  "
                           f"🌊 情绪【{emo_stage}】  总分 {avg_score:.1f}  🏆 {best_sch}",
-                 font=("", 12, "bold"), bg="#1A237E", fg="white").pack(padx=14, pady=10)
+                 font=("", 12, "bold"), bg="#1A237E", fg="white").pack(side=tk.LEFT, padx=14, pady=10)
 
         # Notebook
         nb = _ttk2.Notebook(top); nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
@@ -6549,9 +6616,130 @@ class HotMixin:
         ax3.grid(True, alpha=0.2)
         ax3.set_facecolor("#FAFAFA")
 
-        canvas = FigureCanvasTkAgg(fig, master=tab1)
+        # --- 图表列: 主K线 + 可选主力成本线附图 ---
+        chart_col = tk.Frame(tab1, bg="#FAFAFA")
+        chart_col.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4, 0), pady=4)
+        mcost_bar = tk.Frame(chart_col, bg="#FAFAFA")
+        mcost_bar.pack(side=tk.TOP, fill=tk.X)
+        mcost_var = tk.BooleanVar(value=False)
+        cost_host = tk.Frame(chart_col, bg="#FAFAFA")
+        _cost_state = {"built": False}
+
+        def _toggle_mcost():
+            if not mcost_var.get():
+                cost_host.pack_forget()
+                return
+            if not _cost_state["built"]:
+                try:
+                    try:
+                        from ui.chip_cost import (compute_main_cost,
+                                                  plot_main_cost)
+                    except Exception:
+                        from src.ui.chip_cost import (compute_main_cost,
+                                                      plot_main_cost)
+                    cost = compute_main_cost(op, hi, lo, cl, vo)
+                    fig_c = Figure(figsize=(7.5, 2.0), dpi=95,
+                                   facecolor="#FAFAFA")
+                    axc = fig_c.add_subplot(111)
+                    plot_main_cost(axc, x_idx, cost, np.array(cl, dtype=float),
+                                   dark=False)
+                    axc._cost_detail = {"data": cost,
+                                        "closes": np.array(cl, dtype=float),
+                                        "dates": None}
+                    axc.set_title("📉 主力成本线（筹码P50 / 90%成本区）",
+                                  fontsize=9, loc="left")
+                    axc.tick_params(labelsize=7)
+                    fig_c.tight_layout()
+                    cv_c = FigureCanvasTkAgg(fig_c, master=cost_host)
+                    cv_c.draw()
+                    try:
+                        try:
+                            from ui.subplot_popup import enable_subplot_popup
+                        except Exception:
+                            from src.ui.subplot_popup import enable_subplot_popup
+                        enable_subplot_popup(cv_c, fig_c, main_axes=(),
+                                             dates=None, title="主力成本")
+                    except Exception:
+                        pass
+                    cv_c.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+                    cost_host._cv = cv_c
+                    _cost_state["built"] = True
+                except Exception as _e_cost:
+                    tk.Label(cost_host, text=f"主力成本计算失败: {_e_cost}",
+                             bg="#FAFAFA", fg="#999").pack()
+            cost_host.pack(side=tk.TOP, fill=tk.X)
+
+        tk.Checkbutton(mcost_bar, text="📉 主力成本线（附图）", variable=mcost_var,
+                       command=_toggle_mcost, bg="#FAFAFA", fg="#E65100",
+                       activebackground="#FAFAFA", font=("", 9, "bold"),
+                       selectcolor="white").pack(side=tk.LEFT)
+
+        # --- 缠论结构附图 (可选) ---
+        chan_var = tk.BooleanVar(value=False)
+        chan_host = tk.Frame(chart_col, bg="#FAFAFA")
+        _chan_state = {"built": False}
+
+        def _toggle_chan():
+            if not chan_var.get():
+                chan_host.pack_forget()
+                return
+            if not _chan_state["built"]:
+                try:
+                    try:
+                        from ui.chan_theory import compute_chan, plot_chan
+                    except Exception:
+                        from src.ui.chan_theory import (compute_chan,
+                                                        plot_chan)
+                    _ch = compute_chan(op, hi, lo, cl)
+                    _cl = np.array(cl, dtype=float)
+                    fig_ch = Figure(figsize=(7.5, 2.4), dpi=95,
+                                    facecolor="#FAFAFA")
+                    axch = fig_ch.add_subplot(111)
+                    plot_chan(axch, x_idx, _cl, _ch, dark=False)
+                    axch._chan_detail = {"chan": _ch, "closes": _cl,
+                                         "dates": None}
+                    axch.set_title("📐 缠论结构（分型 / 笔 / 中枢）",
+                                   fontsize=9, loc="left")
+                    axch.tick_params(labelsize=7)
+                    fig_ch.tight_layout()
+                    cv_ch = FigureCanvasTkAgg(fig_ch, master=chan_host)
+                    cv_ch.draw()
+                    try:
+                        try:
+                            from ui.subplot_popup import enable_subplot_popup
+                        except Exception:
+                            from src.ui.subplot_popup import enable_subplot_popup
+                        enable_subplot_popup(cv_ch, fig_ch, main_axes=(),
+                                             dates=None, title="缠论")
+                    except Exception:
+                        pass
+                    cv_ch.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+                    chan_host._cv = cv_ch
+                    _chan_state["built"] = True
+                except Exception as _e_chan:
+                    tk.Label(chan_host, text=f"缠论计算失败: {_e_chan}",
+                             bg="#FAFAFA", fg="#999").pack()
+            chan_host.pack(side=tk.TOP, fill=tk.X)
+
+        tk.Checkbutton(mcost_bar, text="📐 缠论结构（附图）",
+                       variable=chan_var, command=_toggle_chan,
+                       bg="#FAFAFA", fg="#FF8F00",
+                       activebackground="#FAFAFA", font=("", 9, "bold"),
+                       selectcolor="white").pack(side=tk.LEFT, padx=(10, 0))
+
+        canvas = FigureCanvasTkAgg(fig, master=chart_col)
         canvas.draw()
-        canvas.get_tk_widget().pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(4,0), pady=4)
+        canvas.get_tk_widget().pack(side=tk.TOP, fill=tk.BOTH, expand=True)
+        # 双击附图 → 放大弹窗
+        try:
+            try:
+                from ui.subplot_popup import enable_subplot_popup
+            except Exception:
+                from src.ui.subplot_popup import enable_subplot_popup
+            enable_subplot_popup(canvas, fig, main_axes=[ax1],
+                                 title=f"{stock_name} 附图")
+        except Exception:
+            pass
 
         # --- 右侧: 指标面板 + 7 游资卡片 (300px) ---
         right1 = tk.Frame(tab1, bg="#FAFAFA", width=300); right1.pack(side=tk.RIGHT, fill=tk.Y, padx=4, pady=4)

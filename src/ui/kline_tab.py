@@ -66,7 +66,7 @@ class KlineTab:
         bar2.pack(fill=tk.X, padx=6, pady=(0, 4))
         tk.Label(bar2, text="附图:", bg="#E3F2FD", font=("", 10)).pack(
             side=tk.LEFT, padx=(6, 2))
-        for nm in ("KDJ", "MACD", "RSI"):
+        for nm in ("KDJ", "MACD", "RSI", "主力成本", "缠论"):
             v = tk.BooleanVar(value=(nm == "KDJ"))
             self.ind_vars[nm] = v
             tk.Checkbutton(bar2, text=nm, variable=v, bg="#E3F2FD",
@@ -291,6 +291,25 @@ class KlineTab:
                      f"ENE(25,6,6)")
             draw_ene_chart(self.fig, self.df, inds, title, self.pool_data)
             self.canvas.draw()
+            # 双击附图 → 放大弹窗（每次重绘重新绑定，避免重复回调）
+            try:
+                if getattr(self, "_popup_cid", None):
+                    self.canvas.mpl_disconnect(self._popup_cid)
+            except Exception:
+                pass
+            try:
+                try:
+                    from ui.subplot_popup import enable_subplot_popup
+                except Exception:
+                    from src.ui.subplot_popup import enable_subplot_popup
+                _dates = ([str(v)[:10] for v in self.df["date"].values]
+                          if "date" in self.df.columns else None)
+                self._popup_cid = enable_subplot_popup(
+                    self.canvas, self.fig,
+                    main_axes=lambda ax: bool(self.fig.axes) and ax is self.fig.axes[0],
+                    dates=_dates, title=f"{self.name or ''} 附图")
+            except Exception:
+                self._popup_cid = None
         except Exception:
             traceback.print_exc()
 

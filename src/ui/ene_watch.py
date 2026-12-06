@@ -36,7 +36,7 @@ _GREEN = "#26a69a"
 _PURPLE = "#ab47bc"
 
 _ENE_N, _ENE_M1, _ENE_M2 = 25, 6, 6
-_INDICATORS = ("KDJ", "MACD", "RSI")
+_INDICATORS = ("KDJ", "MACD", "RSI", "主力成本", "缠论")
 
 # 下拉框：指数池 / 主流ETF（宽基ETF映射指数成分，行业ETF取前60大持仓）
 _POOL_OPTIONS = {
@@ -431,6 +431,46 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
             axi.axhline(30, color=_DIM, lw=0.5, ls="--")
             axi.legend(loc="upper left", fontsize=6, ncol=3, framealpha=0.2,
                        facecolor=_PANEL, edgecolor="#30363d", labelcolor=_FG)
+        elif ind == "缠论":
+            try:
+                try:
+                    from ui.chan_theory import compute_chan, plot_chan
+                except Exception:
+                    from src.ui.chan_theory import compute_chan, plot_chan
+                _ch = compute_chan(
+                    d["open"].values, d["high"].values,
+                    d["low"].values, d["close"].values)
+                plot_chan(axi, x, d["close"].values, _ch, dark=True)
+                _dates = ([str(v)[:10] for v in d["date"].values]
+                          if "date" in d.columns else None)
+                axi._chan_detail = {
+                    "chan": _ch,
+                    "closes": d["close"].values.astype(float),
+                    "dates": _dates,
+                }
+            except Exception as _e:
+                axi.text(.5, .5, f"缠论计算失败: {_e}",
+                         transform=axi.transAxes, ha="center",
+                         va="center", color=_DIM, fontsize=8)
+        elif ind == "主力成本":
+            try:
+                from ui.chip_cost import compute_main_cost, plot_main_cost
+            except Exception:
+                from src.ui.chip_cost import compute_main_cost, plot_main_cost
+            _cost = compute_main_cost(
+                d["open"].values, d["high"].values, d["low"].values,
+                d["close"].values,
+                d["volume"].values if "volume" in d.columns
+                else np.ones(len(d)))
+            plot_main_cost(axi, x, _cost, d["close"].values, dark=True)
+            try:
+                _dates = ([str(v)[:10] for v in d["date"].values]
+                          if "date" in d.columns else None)
+            except Exception:
+                _dates = None
+            axi._cost_detail = {"data": _cost,
+                                "closes": d["close"].values,
+                                "dates": _dates}
         else:  # KDJ
             low9 = d["low"].rolling(9).min()
             high9 = d["high"].rolling(9).max()
@@ -526,6 +566,27 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             kw["width"] = width
         return tk.Button(parent, **kw)
 
+    def _open_carousel_ene():
+        """当前 ENE 观察股 → 独立走马灯弹窗"""
+        code = state.get("sel") or (tree.selection()[0] if tree.selection() else None)
+        if not code:
+            messagebox.showinfo("ENE", "请先在观察池选中一只股票", parent=dlg)
+            return
+        name = state.get("sel_name")
+        if not name:
+            try:
+                it = _find_item(code)
+                name = it.get("name") if it else code
+            except Exception:
+                name = code
+        try:
+            from ui.carousel_tab import open_carousel_popup
+        except Exception:
+            from src.ui.carousel_tab import open_carousel_popup
+        kind = ("etf" if str(code).startswith(("51", "52", "58", "15", "16"))
+                else "stock")
+        open_carousel_popup(dlg, name or code, code, kind)
+
     status_var = tk.StringVar(value="就绪")
     tk.Label(head, textvariable=status_var, font=("", 9),
              bg="#0f1620", fg=_DIM).pack(side=tk.RIGHT, padx=8)
@@ -559,6 +620,8 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     _btn(lb2, "🔍 优质ENE推荐", "#6A1B9A", lambda: _open_recommend(), padx=8).pack(
         side=tk.LEFT, padx=4)
     _btn(lb2, "❓ 说明", "#37474F", lambda: _open_help(), padx=8, fg=_GOLD).pack(
+        side=tk.RIGHT, padx=2)
+    _btn(lb2, "🎠 走马灯", "#4527A0", _open_carousel_ene, padx=8).pack(
         side=tk.RIGHT, padx=2)
 
     st = ttk.Style()
@@ -1334,6 +1397,27 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                        f"{nm} · 日K · ENE(25,6,6) · {tags}",
                        pool_data=state.get("pool_data"))
         state["canvas"].draw()
+        # 双击附图 → 放大弹窗
+        try:
+            if state.get("popup_cid"):
+                state["canvas"].mpl_disconnect(state["popup_cid"])
+        except Exception:
+            pass
+        try:
+            try:
+                from ui.subplot_popup import enable_subplot_popup
+            except Exception:
+                from src.ui.subplot_popup import enable_subplot_popup
+            _df = state["df"]
+            _dates = ([str(v)[:10] for v in _df["date"].values]
+                      if "date" in _df.columns else None)
+            state["popup_cid"] = enable_subplot_popup(
+                state["canvas"], state["fig"],
+                main_axes=lambda ax: bool(state["fig"].axes)
+                and ax is state["fig"].axes[0],
+                dates=_dates, title=f"{nm} 附图")
+        except Exception:
+            state["popup_cid"] = None
 
     def _show_chart(code, name=None):
         it = _find_item(code)

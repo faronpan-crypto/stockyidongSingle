@@ -715,23 +715,28 @@ class MartinMixin:
                         elif isinstance(h, str):
                             results.append((h, ""))
 
-        # ── 3. 涨停池 ──
+        # ── 3. 涨停池 (非交易日自动回退到最近一个有数据的交易日) ──
         elif pool_name == "涨停池":
             if not AKSHARE_OK:
                 if kw:
                     kw.after(0, lambda: None)
                 return results
-            try:
-                today = pd.Timestamp.now().strftime("%Y%m%d")
-                zt_df = ak.stock_zt_pool_em(date=today)
-                if zt_df is not None and not zt_df.empty:
-                    for _, row in zt_df.iterrows():
-                        code = str(row.get("代码", row.get("code", "")))
-                        name = str(row.get("名称", row.get("name", "")))
-                        if code:
-                            results.append((code, name))
-            except Exception as e:
-                print(f"[🎯Martin] 涨停池获取失败: {e}", flush=True)
+            for _back in range(0, 11):
+                try:
+                    _d = (pd.Timestamp.now()
+                          - pd.Timedelta(days=_back)).strftime("%Y%m%d")
+                    zt_df = ak.stock_zt_pool_em(date=_d)
+                    if zt_df is not None and not zt_df.empty:
+                        for _, row in zt_df.iterrows():
+                            code = str(row.get("代码", row.get("code", "")))
+                            name = str(row.get("名称", row.get("name", "")))
+                            if code:
+                                results.append((code, name))
+                        break
+                except Exception:
+                    continue
+            if not results:
+                print("[🎯Martin] 涨停池最近10天均无数据", flush=True)
 
         # ── 4. 连板池 ──
         elif pool_name == "连板池":
@@ -988,6 +993,34 @@ class MartinMixin:
                       float(acc_var.get()) if acc_var.get() else 100000,
                       float(risk_var.get()) if risk_var.get() else 0.5
                   )).pack(side=tk.LEFT, padx=4)
+
+        def _open_martin_carousel():
+            """当前 Martin 标的 → 独立走马灯弹窗"""
+            import re as _re
+            from tkinter import messagebox as _mb
+            cur = None
+            raw = manual_var.get().strip()
+            m = _re.search(r"(\d{6})", raw)
+            if m:
+                code6 = m.group(1)
+                rest = _re.sub(r"^[\s\]]+", "", raw[m.end():]).strip()
+                cur = (rest.split()[0] if rest else code6, code6)
+            if not cur:
+                cur = getattr(self, "_martin_cur", None)
+            if not cur:
+                _mb.showinfo("走马灯", "请先选择或分析一只股票", parent=kw)
+                return
+            name0, code6 = cur
+            kind = "etf" if code6.startswith(("51", "52", "58", "15", "16")) else "stock"
+            try:
+                from ui.carousel_tab import open_carousel_popup
+            except Exception:
+                from src.ui.carousel_tab import open_carousel_popup
+            open_carousel_popup(kw, name0, code6, kind)
+
+        tk.Button(tb1, text="🎠 走马灯", font=("", 10, "bold"),
+                  bg="#7E57C2", fg="white", relief=tk.FLAT, padx=8,
+                  command=_open_martin_carousel).pack(side=tk.LEFT, padx=4)
 
         # ❓ 帮助按钮
         tk.Button(tb1, text="❓", font=("", 12, "bold"),
@@ -2292,6 +2325,7 @@ class MartinMixin:
     def _show_martin_kline(self, code, name, kline_host, analysis_host,
                            account_value, risk_pct):
         """显示 Martin 风格 K 线图 + 完整交易计划 + 可勾选附图指标 + 鼠标浮窗"""
+        self._martin_cur = (name or code, code)  # 供走马灯按钮取当前标的
         # 清空
         for w in kline_host.winfo_children():
             w.destroy()
@@ -2333,6 +2367,16 @@ class MartinMixin:
             dates = h["date"].values if "date" in h.columns else np.arange(len(closes))
             n = len(closes)
             x = np.arange(n)
+
+            # 主力成本线（筹码P50 + 90%成本区）数据
+            try:
+                try:
+                    from ui.chip_cost import compute_main_cost
+                except Exception:
+                    from src.ui.chip_cost import compute_main_cost
+                mcost_data = compute_main_cost(opens, highs, lows, closes, vols)
+            except Exception:
+                mcost_data = None
 
             # 预计算所有指标
             ema9 = self._ema(closes, 9)
@@ -2381,6 +2425,8 @@ class MartinMixin:
             var_kdj = tk.BooleanVar(value=False)
             var_rsi = tk.BooleanVar(value=False)
             var_cci = tk.BooleanVar(value=False)
+            var_mcost = tk.BooleanVar(value=False)   # 主力成本线副图
+            var_chan = tk.BooleanVar(value=False)    # 缠论副图
             # 🎯 MA 系统开关
             var_ma_fast = tk.BooleanVar(value=True)   # MA5/10/20
             var_ma40 = tk.BooleanVar(value=True)      # MA40 红粗 (3x)
@@ -2421,6 +2467,8 @@ class MartinMixin:
             _mk_chk(chk_frame, "KDJ", var_kdj, "#66BB6A")
             _mk_chk(chk_frame, "RSI", var_rsi, "#42A5F5")
             _mk_chk(chk_frame, "CCI", var_cci, "#AB47BC")
+            _mk_chk(chk_frame, "主力成本", var_mcost, "#FFB300")
+            _mk_chk(chk_frame, "缠论", var_chan, "#FF8F00")
 
             # ── matplotlib: 动态布局 ──
             import matplotlib
@@ -2443,6 +2491,11 @@ class MartinMixin:
                     subplots_main.append(("RSI", (rsi,), "RSI"))
                 if var_cci.get():
                     subplots_main.append(("CCI", (cci,), "CCI"))
+                if var_mcost.get() and mcost_data is not None:
+                    subplots_main.append(("MCOST", (mcost_data,), "成本"))
+                if var_chan.get():
+                    subplots_main.append(
+                        ("CHAN", (opens, highs, lows, closes), "缠论"))
 
                 n_axes = 1 + len(subplots_main) + 1  # 主图 + 副图 + 成交
                 height_ratios = [3] + [1.2] * len(subplots_main) + [1]
@@ -2603,13 +2656,45 @@ class MartinMixin:
                         ax.plot(x, data[0], color="#AB47BC", lw=1.0, label="CCI")
                         ax.axhline(100, color="#EF5350", ls="--", lw=0.5, alpha=0.6)
                         ax.axhline(-100, color="#66BB6A", ls="--", lw=0.5, alpha=0.6)
+                    elif sub_name == "MCOST":
+                        try:
+                            try:
+                                from ui.chip_cost import plot_main_cost
+                            except Exception:
+                                from src.ui.chip_cost import plot_main_cost
+                            plot_main_cost(ax, x, data[0], closes, dark=True)
+                            ax._cost_detail = {
+                                "data": data[0],
+                                "closes": np.asarray(closes, dtype=float),
+                                "dates": [str(d)[:10] for d in dates],
+                            }
+                        except Exception:
+                            pass
+                    elif sub_name == "CHAN":
+                        try:
+                            try:
+                                from ui.chan_theory import (compute_chan,
+                                                            plot_chan)
+                            except Exception:
+                                from src.ui.chan_theory import (compute_chan,
+                                                                plot_chan)
+                            _ch = compute_chan(*data)
+                            plot_chan(ax, x, closes, _ch, dark=True)
+                            ax._chan_detail = {
+                                "chan": _ch,
+                                "closes": np.asarray(closes, dtype=float),
+                                "dates": [str(d)[:10] for d in dates],
+                            }
+                        except Exception:
+                            pass
                     ax.set_ylabel(ylabel, color=tick_c, fontsize=8)
                     ax.tick_params(colors=tick_c, labelsize=8)
                     for s in ax.spines.values():
                         s.set_color(spine_c)
                     ax.grid(True, color=grid_c, lw=0.3, alpha=0.3)
-                    ax.legend(loc="upper left", fontsize=7, facecolor=leg_bg,
-                              edgecolor=spine_c, labelcolor=leg_fg)
+                    if sub_name not in ("MCOST", "CHAN"):
+                        ax.legend(loc="upper left", fontsize=7, facecolor=leg_bg,
+                                  edgecolor=spine_c, labelcolor=leg_fg)
 
                 # ── 最后一个轴: 成交额 ──
                 ax_vol = axes[-1]
@@ -2639,6 +2724,22 @@ class MartinMixin:
             canvas.draw()
             canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
+            def _enable_popup(cv, f, axs):
+                """双击附图 → 放大弹窗"""
+                try:
+                    try:
+                        from ui.subplot_popup import enable_subplot_popup
+                    except Exception:
+                        from src.ui.subplot_popup import enable_subplot_popup
+                    enable_subplot_popup(
+                        cv, f, main_axes=[axs[0]],
+                        dates=[str(d)[:10] for d in dates],
+                        title=f"{name} 附图")
+                except Exception:
+                    pass
+
+            _enable_popup(canvas, fig, axes_list)
+
             # 重建函数 (勾选变化时调用)
             def _rebuild(*_):
                 try:
@@ -2650,6 +2751,7 @@ class MartinMixin:
                     # 重新绑 motion
                     canvas_new.mpl_connect("motion_notify_event", _on_motion)
                     canvas_new.mpl_connect("axes_leave_event", _on_leave)
+                    _enable_popup(canvas_new, fig_new, axes_new)
                     # 更新引用
                     canvas_ref[0] = canvas_new
                 except Exception as e:

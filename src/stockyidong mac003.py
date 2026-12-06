@@ -4968,6 +4968,10 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             _pad = {"side": tk.LEFT, "padx": (0 if _idx == 0 else tp, 0)}
             ttk.Button(self._toolbar_row1, text=txt, width=w, command=cmd).pack(**_pad)
         # Row1 末尾: 📝文章生成
+        # Row1 末尾: 📡 RSS 订阅中心
+        ttk.Button(self._toolbar_row1, text="📡RSS", width=7,
+                   command=self._open_rss_center).pack(
+            side=tk.RIGHT, padx=(4, 0))
         try:
             from ui.speculator_watch import _article_output_dialog as _aod1
             def _click_row1():
@@ -6558,6 +6562,17 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 print("[🔧工具栏] 展开 ↑ (5行)", flush=True)
         except Exception as _te:
             print(f"[🔧工具栏❌] toggle 失败: {_te}", flush=True)
+
+    def _open_rss_center(self):
+        """📡 RSS 订阅中心（本地私有化新闻/大V聚合）"""
+        try:
+            try:
+                from ui.rss_center import open_rss_center
+            except Exception:
+                from src.ui.rss_center import open_rss_center
+            open_rss_center(self.root)
+        except Exception as e:
+            messagebox.showerror("RSS", f"打开 RSS 订阅中心失败:\n{e}")
 
     def _toggle_dapan_emo_panel(self):
         """🔧 大盘情绪面板收缩/展开: 控制栏+趋势图+阶段条可隐藏, top_bar 一行常显"""

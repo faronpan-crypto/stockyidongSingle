@@ -3515,6 +3515,33 @@ class StockDetailMixin:
             ttk.Button(top_frame, text="◀", width=3, command=lambda: _shift_symbol(-1)).pack(side=tk.LEFT)
             ttk.Button(top_frame, text="▶", width=3, command=lambda: _shift_symbol(+1)).pack(side=tk.LEFT)
 
+            def _open_carousel_ich():
+                """当前标的 → 独立走马灯弹窗"""
+                raw = symbol_var.get().strip()
+                sym, is_idx = sym_map.get(raw, ("", False))
+                import re as _re
+                if not sym:
+                    _m = _re.search(r"\d{6}", raw)
+                    sym = _m.group() if _m else raw
+                c6 = _re.sub(r"\D", "", str(sym))[-6:]
+                if len(c6) != 6:
+                    messagebox.showwarning("走马灯", "无法识别当前标的代码", parent=win)
+                    return
+                if is_idx:
+                    kind = "index"
+                elif c6.startswith(("51", "52", "58", "15", "16")):
+                    kind = "etf"
+                else:
+                    kind = "stock"
+                try:
+                    from ui.carousel_tab import open_carousel_popup
+                except Exception:
+                    from src.ui.carousel_tab import open_carousel_popup
+                open_carousel_popup(win, raw or c6, c6, kind)
+
+            ttk.Button(top_frame, text="🎠 走马灯", command=_open_carousel_ich).pack(
+                side=tk.LEFT, padx=(8, 2))
+
             def _resolve_and_draw():
                 """解析输入: 纯代码/名称/名称(代码) 都能识别"""
                 raw = symbol_var.get().strip()
@@ -3912,6 +3939,8 @@ class StockDetailMixin:
                 ("ma", "MA均线", False, "主图·MA5/10/20/60"),
                 ("boll", "BOLL布林", False, "主图·中轨±2σ"),
                 ("cci", "🎵五线谱", False, "副图·CCI情绪区间-200~+200"),
+                ("main_cost", "主力成本线", False, "副图·筹码成本P50/90%成本区"),
+                ("chan", "缠论", False, "副图·分型/笔/中枢结构"),
             ]
             ind_vars = {}
             for key, label, default, tip in INDICATOR_LIST:
@@ -4015,12 +4044,236 @@ class StockDetailMixin:
             ttk.Label(fund_top, textvariable=fund_status_var,
                       font=("Microsoft YaHei", 10), foreground="#2E7D32").pack(side=tk.LEFT)
 
-            fund_text = scrolledtext.ScrolledText(tab_fund, wrap=tk.WORD,
+            fund_pane = ttk.PanedWindow(tab_fund, orient=tk.VERTICAL)
+            fund_pane.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+            fund_text = scrolledtext.ScrolledText(fund_pane, wrap=tk.WORD,
                                                   font=("Microsoft YaHei", 10))
-            fund_text.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
+            fund_pane.add(fund_text, weight=3)
             fund_text.tag_configure("title", font=("Microsoft YaHei", 11, "bold"), foreground="#1565C0")
             fund_text.tag_configure("metric", font=("Microsoft YaHei", 10, "bold"), foreground="#2E7D32")
             fund_text.tag_configure("warn", font=("Microsoft YaHei", 10, "bold"), foreground="#C62828")
+
+            # ─── 基本面内嵌: 信息聚合 ───
+            info_host = ttk.Frame(fund_pane)
+            fund_pane.add(info_host, weight=2)
+
+            info_bar = ttk.Frame(info_host)
+            info_bar.pack(fill=tk.X, padx=2, pady=(4, 2))
+            ttk.Label(info_bar, text="📰 信息聚合",
+                      font=("Microsoft YaHei", 10, "bold")).pack(side=tk.LEFT)
+            info_kw_var = tk.StringVar(value="")
+            info_entry = ttk.Entry(info_bar, textvariable=info_kw_var, width=24,
+                                   font=("Microsoft YaHei", 10))
+            info_entry.pack(side=tk.LEFT, padx=(8, 4))
+            info_status = tk.StringVar(value="⏳ 等待查询...")
+            ttk.Label(info_bar, textvariable=info_status,
+                      foreground="#2E7D32").pack(side=tk.LEFT, padx=(6, 0))
+
+            info_btns = ttk.Frame(info_host)
+            info_btns.pack(fill=tk.X, padx=2, pady=(0, 3))
+            info_rows = []
+            info_last = {"key": None}
+
+            def _info_clear():
+                try:
+                    for _iid in info_tree.get_children():
+                        info_tree.delete(_iid)
+                except Exception:
+                    pass
+                info_rows.clear()
+
+            def _info_open(_e=None):
+                sel = info_tree.selection()
+                if not sel:
+                    return
+                idx = info_tree.index(sel[0])
+                if 0 <= idx < len(info_rows):
+                    url = info_rows[idx].get("link", "")
+                    if url.startswith("http"):
+                        import webbrowser
+                        webbrowser.open(url)
+
+            info_tree = ttk.Treeview(info_host, columns=("time", "source", "title"),
+                                     show="headings", height=7)
+            info_tree.heading("time", text="时间")
+            info_tree.heading("source", text="来源")
+            info_tree.heading("title", text="标题")
+            info_tree.column("time", width=130, anchor="center")
+            info_tree.column("source", width=90, anchor="center")
+            info_tree.column("title", width=760, anchor="w")
+            info_sb = ttk.Scrollbar(info_host, orient=tk.VERTICAL,
+                                    command=info_tree.yview)
+            info_tree.configure(yscrollcommand=info_sb.set)
+            info_sb.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 2))
+            info_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True, padx=(2, 0))
+            info_tree.bind("<Double-1>", _info_open)
+
+            def _info_render(rows, kw, errs):
+                _info_clear()
+                for r in rows:
+                    iid = info_tree.insert(
+                        "", "end",
+                        values=(r.get("time", ""), r.get("source", ""),
+                                r.get("title", "")))
+                    info_rows.append(r)
+                msg = f"✅ {kw} · {len(rows)} 条"
+                if errs:
+                    msg += "  ⚠️ " + " / ".join(errs)[:70]
+                info_status.set(msg)
+
+            def _info_search(kw=None):
+                kw = (kw if kw is not None else info_kw_var.get()).strip()
+                disp = symbol_var.get().strip()
+                code6 = ""
+                if disp in sym_map:
+                    import re as _re2
+                    _m = _re2.search(r"(\d{6})", str(sym_map[disp][0]))
+                    if _m:
+                        code6 = _m.group(1)
+                if not kw:
+                    kw = disp
+                    info_kw_var.set(kw)
+                import re as _re3
+                _m = _re3.search(r"(\d{6})", kw)
+                search_code = _m.group(1) if _m else (
+                    code6 if (disp and kw in disp) else "")
+                kw_web = _re3.sub(r"[（(]\d{6}[)）]", "", kw).strip() or kw
+                info_status.set(f"⏳ 搜索 {kw} ...")
+                _info_clear()
+
+                def _work():
+                    rows, errs = [], []
+                    # 1) 个股新闻 (东财)
+                    if search_code:
+                        try:
+                            import akshare as _ak
+                            _df = _ak.stock_news_em(symbol=search_code)
+                            if _df is not None and not _df.empty:
+                                for _, _r in _df.iterrows():
+                                    rows.append({
+                                        "time": str(_r.get("发布时间", ""))[:16],
+                                        "source": str(_r.get("文章来源", "东方财富")),
+                                        "title": str(_r.get("新闻标题", ""))[:120],
+                                        "link": str(_r.get("新闻链接", "")),
+                                    })
+                        except Exception as _e:
+                            errs.append(f"东财新闻:{_e}")
+                    # 2) 知乎
+                    if hasattr(self, "_zhihu_search_zhihu"):
+                        try:
+                            _r = self._zhihu_search_zhihu(kw_web, count=8)
+                            if isinstance(_r, dict) and _r.get("ok"):
+                                _data = _r.get("data", {})
+                                _items = (_data.get("Items")
+                                          or _data.get("items") or [])
+                                for _it in _items:
+                                    rows.append({
+                                        "time": "",
+                                        "source": "知乎",
+                                        "title": str(_it.get("Title",
+                                                            _it.get("title", "")))[:120],
+                                        "link": str(_it.get("Url",
+                                                            _it.get("url", ""))),
+                                    })
+                        except Exception as _e:
+                            errs.append(f"知乎:{_e}")
+                    # 3) 必应
+                    try:
+                        try:
+                            from ui.tutor_info_search import _search_bing
+                        except Exception:
+                            from src.ui.tutor_info_search import _search_bing
+                        for _r in _search_bing(kw_web, limit=8):
+                            rows.append({
+                                "time": "",
+                                "source": _r.get("source", "必应"),
+                                "title": _r.get("title", "")[:120],
+                                "link": _r.get("link", ""),
+                            })
+                    except Exception as _e:
+                        errs.append(f"必应:{_e}")
+                    # 4) 搜索入口
+                    import urllib.parse as _up
+                    rows.append({
+                        "time": "", "source": "东方财富",
+                        "title": f"🔎 在东方财富搜索「{kw_web}」",
+                        "link": ("https://so.eastmoney.com/news/s?keyword="
+                                 + _up.quote(kw_web)),
+                    })
+                    seen, out = set(), []
+                    for _r in rows:
+                        _t = (_r.get("title") or "").strip()
+                        if not _t or _t in seen:
+                            continue
+                        seen.add(_t)
+                        out.append(_r)
+                    out.sort(key=lambda x: x.get("time", ""), reverse=True)
+                    info_last["key"] = search_code or kw
+                    try:
+                        win.after(0, lambda: _info_render(out, kw, errs))
+                    except Exception:
+                        pass
+
+                import threading as _th
+                _th.Thread(target=_work, daemon=True).start()
+
+            def _info_use_current():
+                disp = symbol_var.get().strip()
+                info_kw_var.set(disp)
+                _info_search(disp)
+
+            def _sync_info_to_stock():
+                disp = symbol_var.get().strip()
+                if disp not in sym_map:
+                    return
+                import re as _re4
+                _m = _re4.search(r"(\d{6})", str(sym_map[disp][0]))
+                _key = _m.group(1) if _m else disp
+                try:
+                    if (notebook.index(notebook.select())
+                            != notebook.index(str(tab_fund))):
+                        # 不在基本面 Tab 时只同步关键词，避免后台频繁搜索
+                        info_kw_var.set(disp)
+                        return
+                except Exception:
+                    pass
+                if (info_last.get("key") == _key
+                        and info_kw_var.get().strip() == disp):
+                    return
+                info_kw_var.set(disp)
+                _info_search(disp)
+
+            ttk.Button(info_btns, text="🔍 查询",
+                       command=lambda: _info_search()).pack(side=tk.LEFT, padx=(0, 4))
+            ttk.Button(info_btns, text="↩ 用当前股票",
+                       command=_info_use_current).pack(side=tk.LEFT, padx=(0, 4))
+            ttk.Label(info_btns,
+                      text="双击结果打开网页 · 关键词可自行修改后查询",
+                      foreground="#888").pack(side=tk.LEFT, padx=(6, 0))
+            info_entry.bind("<Return>", lambda e: _info_search())
+
+            win.after(700, _sync_info_to_stock)
+
+            # 切换标的 / 切换到基本面 Tab 时，信息聚合自动跟随
+            try:
+                sym_combo.bind("<<ComboboxSelected>>",
+                               lambda e: _sync_info_to_stock(), add="+")
+            except Exception:
+                pass
+
+            def _on_dlg_tab_change(_e=None):
+                try:
+                    if (notebook.index(notebook.select())
+                            == notebook.index(str(tab_fund))):
+                        _sync_info_to_stock()
+                except Exception:
+                    pass
+
+            try:
+                notebook.bind("<<NotebookTabChanged>>",
+                              _on_dlg_tab_change, add="+")
+            except Exception:
+                pass
 
             def _run_fundamental_tab():
                 """在 Tab 3 拉取基本面数据 (后台线程, AKShare)"""
@@ -4042,6 +4295,10 @@ class StockDetailMixin:
                     fund_text.insert(tk.END, f"⚠️ 无法识别股票代码: {sym_code_now}\n")
                     return
                 code6 = m.group(1)
+                try:
+                    _sync_info_to_stock()
+                except Exception:
+                    pass
                 fund_status_var.set(f"⏳ 拉取 {sym_name_now}({code6}) 基本面数据...")
                 fund_text.delete("1.0", tk.END)
                 fund_text.insert(tk.END, f"⏳ 正在拉取 {sym_name_now}({code6}) 的基本面数据, 请稍候...\n")
@@ -4266,10 +4523,241 @@ class StockDetailMixin:
                     pass
             win.after(400, _poll_ich)
 
-            chart_inner = ttk.Frame(tab_chart)
-            chart_inner.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
             status_var = tk.StringVar(value="⏳ 等待加载...")
-            ttk.Label(tab_chart, textvariable=status_var, anchor=tk.W).pack(fill=tk.X, padx=4)
+            ttk.Label(tab_chart, textvariable=status_var, anchor=tk.W).pack(
+                side=tk.BOTTOM, fill=tk.X, padx=4)
+
+            # ── 左侧股票池（可隐藏） ──
+            stock_side = ttk.Frame(tab_chart, width=330)
+            stock_side.pack_propagate(False)
+            chart_side = ttk.Frame(tab_chart)
+            stock_side.pack(side=tk.LEFT, fill=tk.Y, padx=(4, 2), pady=4)
+            chart_side.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
+                            padx=(2, 4), pady=4)
+            chart_inner = ttk.Frame(chart_side)
+            chart_inner.pack(fill=tk.BOTH, expand=True)
+
+            pool_visible = {"on": True}
+
+            def _toggle_pool_panel():
+                if pool_visible["on"]:
+                    stock_side.pack_forget()
+                    pool_visible["on"] = False
+                    pool_btn.config(text="📋 股票池")
+                else:
+                    stock_side.pack(side=tk.LEFT, fill=tk.Y,
+                                    padx=(4, 2), pady=4, before=chart_side)
+                    pool_visible["on"] = True
+                    pool_btn.config(text="◀ 收起股票池")
+
+            _pool_hdr = ttk.Frame(stock_side)
+            _pool_hdr.pack(fill=tk.X)
+            ttk.Label(_pool_hdr, text="📋 股票池",
+                      font=("Microsoft YaHei", 11, "bold")).pack(side=tk.LEFT)
+            ttk.Button(_pool_hdr, text="◀", width=3,
+                       command=_toggle_pool_panel).pack(side=tk.RIGHT)
+
+            try:
+                _pool_style = ttk.Style()
+                _pool_style.configure("IchPool.Treeview",
+                                      font=("Microsoft YaHei", 11),
+                                      rowheight=27)
+            except Exception:
+                pass
+
+            pool_nb = ttk.Notebook(stock_side)
+            pool_nb.pack(fill=tk.BOTH, expand=True, pady=(4, 0))
+            pool_trees = {}
+
+            _POOL_TAB_TEXT = {"持仓股": "持仓", "龙头股": "龙头",
+                              "涨停股": "涨停", "淘股吧": "淘股吧",
+                              "韭研股": "韭研", "ETF重仓": "ETF",
+                              "国家队": "国家队"}
+
+            def _add_pool_tab(label):
+                fr = ttk.Frame(pool_nb)
+                pool_nb.add(fr, text=_POOL_TAB_TEXT.get(label, label))
+                tv = ttk.Treeview(fr, columns=("code", "name"),
+                                  show="headings", height=18,
+                                  style="IchPool.Treeview")
+                tv.heading("code", text="代码")
+                tv.heading("name", text="名称")
+                tv.column("code", width=80, anchor="center")
+                tv.column("name", width=120, anchor="w")
+                sb = ttk.Scrollbar(fr, orient=tk.VERTICAL, command=tv.yview)
+                tv.configure(yscrollcommand=sb.set)
+                tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+                sb.pack(side=tk.RIGHT, fill=tk.Y)
+                tv.bind("<Double-1>", lambda e, t=tv: _pick_pool_stock(t))
+                pool_trees[label] = tv
+                return tv
+
+            def _fill_pool(label, rows):
+                tv = pool_trees.get(label)
+                if tv is None:
+                    return
+                tv.delete(*tv.get_children())
+                seen = set()
+                for code, name in rows:
+                    import re as _re
+                    m = _re.search(r"(\d{6})", str(code))
+                    c6 = m.group(1) if m else ""
+                    if not c6 or c6 in seen:
+                        continue
+                    seen.add(c6)
+                    tv.insert("", "end", values=(c6, name))
+
+            def _pick_pool_stock(tv):
+                sel = tv.selection()
+                if not sel:
+                    return
+                vals = tv.item(sel[0], "values")
+                if not vals:
+                    return
+                code, name = str(vals[0]), str(vals[1])
+                disp = f"{name}({code})" if name else code
+                sym_map[disp] = (code, False)
+                symbol_var.set(disp)
+                redraw()
+                try:
+                    if (notebook.index(notebook.select())
+                            == notebook.index(str(tab_fund))):
+                        _sync_info_to_stock()
+                except Exception:
+                    pass
+
+            def _stamp_rows(source):
+                import json as _json
+                import os as _os
+                from datetime import datetime as _dt
+                data = getattr(self, f"_{source}_stamp_data", []) or []
+                if not data:
+                    try:
+                        _today = _dt.now().strftime("%Y%m%d")
+                        _p = _os.path.normpath(_os.path.join(
+                            _os.path.dirname(_os.path.abspath(__file__)),
+                            "..", "..", "data",
+                            f"stamp_cache_{source}_{_today}.json"))
+                        if _os.path.exists(_p):
+                            with open(_p, "r", encoding="utf-8") as _f:
+                                data = _json.load(_f)
+                    except Exception:
+                        data = []
+                if not data:
+                    data = _STAMP_FALLBACK[source]
+                out = []
+                for it in data:
+                    if isinstance(it, dict):
+                        out.append((it.get("code", ""), it.get("name", "")))
+                return out
+
+            _STAMP_FALLBACK = {
+                "taoguba": [
+                    {"code": "688256", "name": "寒武纪"},
+                    {"code": "300308", "name": "中际旭创"},
+                    {"code": "688981", "name": "中芯国际"},
+                    {"code": "300496", "name": "中科创达"},
+                    {"code": "002371", "name": "北方华创"},
+                    {"code": "300394", "name": "天孚通信"},
+                    {"code": "603501", "name": "韦尔股份"},
+                    {"code": "300750", "name": "宁德时代"},
+                    {"code": "002594", "name": "比亚迪"},
+                    {"code": "300059", "name": "东方财富"},
+                ],
+                "jiuyan": [
+                    {"code": "600519", "name": "贵州茅台"},
+                    {"code": "000858", "name": "五粮液"},
+                    {"code": "300750", "name": "宁德时代"},
+                    {"code": "002594", "name": "比亚迪"},
+                    {"code": "601318", "name": "中国平安"},
+                    {"code": "600036", "name": "招商银行"},
+                    {"code": "000333", "name": "美的集团"},
+                    {"code": "600900", "name": "长江电力"},
+                    {"code": "601012", "name": "隆基绿能"},
+                    {"code": "600276", "name": "恒瑞医药"},
+                ],
+            }
+            _ETF_HEAVY = [
+                ("600519", "贵州茅台"), ("300750", "宁德时代"),
+                ("601318", "中国平安"), ("600036", "招商银行"),
+                ("000858", "五粮液"), ("000333", "美的集团"),
+                ("002594", "比亚迪"), ("600900", "长江电力"),
+                ("601899", "紫金矿业"), ("688981", "中芯国际"),
+                ("688256", "寒武纪"), ("300308", "中际旭创"),
+                ("002371", "北方华创"), ("600030", "中信证券"),
+                ("601012", "隆基绿能"), ("600276", "恒瑞医药"),
+                ("601888", "中国中免"), ("002415", "海康威视"),
+                ("300059", "东方财富"), ("601166", "兴业银行"),
+            ]
+            _NATIONAL = [
+                ("601398", "工商银行"), ("601288", "农业银行"),
+                ("601988", "中国银行"), ("601939", "建设银行"),
+                ("601328", "交通银行"), ("600028", "中国石化"),
+                ("601857", "中国石油"), ("601088", "中国神华"),
+                ("601318", "中国平安"), ("600036", "招商银行"),
+                ("600519", "贵州茅台"), ("000858", "五粮液"),
+                ("600900", "长江电力"), ("601668", "中国建筑"),
+                ("600050", "中国联通"), ("601390", "中国中铁"),
+                ("601186", "中国铁建"), ("600016", "民生银行"),
+                ("601818", "光大银行"), ("000001", "平安银行"),
+            ]
+
+            for _lab in ("持仓股", "龙头股", "涨停股", "淘股吧",
+                         "韭研股", "ETF重仓", "国家队"):
+                _add_pool_tab(_lab)
+
+            def _load_pool(label):
+                tv = pool_trees.get(label)
+                if tv is None or tv.get_children():
+                    return
+                if label in ("持仓股", "龙头股"):
+                    want_long = (label == "龙头股")
+                    rows = []
+                    try:
+                        for _sn, _sc, _gi, _pos in self._get_all_holding_stocks():
+                            # 持仓股=除龙头组外的全部持仓；龙头股=第2组
+                            if (_gi == 2) == want_long:
+                                rows.append((_sc, _sn))
+                    except Exception:
+                        pass
+                    _fill_pool(label, rows)
+                elif label == "涨停股":
+                    def _work_zt():
+                        rows = []
+                        try:
+                            rows = self._get_stock_pool("涨停池", win)
+                        except Exception:
+                            rows = []
+                        try:
+                            win.after(0, lambda: _fill_pool(label, rows))
+                        except Exception:
+                            pass
+                    import threading as _th
+                    _th.Thread(target=_work_zt, daemon=True).start()
+                elif label == "淘股吧":
+                    _fill_pool(label, _stamp_rows("taoguba"))
+                elif label == "韭研股":
+                    _fill_pool(label, _stamp_rows("jiuyan"))
+                elif label == "ETF重仓":
+                    _fill_pool(label, _ETF_HEAVY)
+                elif label == "国家队":
+                    _fill_pool(label, _NATIONAL)
+
+            def _on_pool_tab(_e=None):
+                try:
+                    _txt = pool_nb.tab(pool_nb.select(), "text")
+                    _lab = next((k for k, v in _POOL_TAB_TEXT.items()
+                                 if v == _txt), _txt)
+                    _load_pool(_lab)
+                except Exception:
+                    pass
+
+            pool_nb.bind("<<NotebookTabChanged>>", _on_pool_tab)
+            win.after(400, lambda: _load_pool("持仓股"))
+
+            pool_btn = ttk.Button(top_frame, text="◀ 收起股票池",
+                                  command=_toggle_pool_panel)
+            pool_btn.pack(side=tk.RIGHT, padx=6)
 
             # 当前数据缓存
             current_df = None
@@ -4309,18 +4797,42 @@ class StockDetailMixin:
                 dates = list(range(n))
                 trade_dates = df.get('日期', [''] * n)
 
-                # 构建图表 (主图: K线+叠加; 副图1: VW-MACD; 副图2: 成交量; 可选 6060 附图)
+                # 构建图表 (主图: K线+叠加; 副图1: VW-MACD; 副图2: 成交量; 可选 主力成本/6060 附图)
                 n_extra = sum(2 if not _s.startswith("MACRO:") else 1
                               for _, _s in ich_pool_extras)
-                fig = Figure(figsize=(14, 11 + 2.0 * n_extra), dpi=100, facecolor='#FAFAFA')
-                gs = gridspec.GridSpec(3 + n_extra, 1, figure=fig,
-                                       height_ratios=[5, 3, 2] + [2] * n_extra,
+                use_cost = bool(ind_vars.get("main_cost")
+                                and ind_vars["main_cost"].get())
+                use_chan = bool(ind_vars.get("chan")
+                                and ind_vars["chan"].get())
+                n_rows = (3 + (1 if use_cost else 0)
+                          + (1 if use_chan else 0) + n_extra)
+                height_ratios = ([5, 3, 2] + ([2.2] if use_cost else [])
+                                 + ([2.5] if use_chan else [])
+                                 + [2] * n_extra)
+                fig = Figure(figsize=(14, 11 + 2.0 * n_extra
+                                      + (2.0 if use_cost else 0)
+                                      + (2.6 if use_chan else 0)),
+                             dpi=100, facecolor='#FAFAFA')
+                gs = gridspec.GridSpec(n_rows, 1, figure=fig,
+                                       height_ratios=height_ratios,
                                        hspace=0.06)
                 ax_main = fig.add_subplot(gs[0, 0]); ax_main.set_facecolor('#FFFFFF')
                 ax_sub1 = fig.add_subplot(gs[1, 0], sharex=ax_main); ax_sub1.set_facecolor('#FFFFFF')
                 ax_sub2 = fig.add_subplot(gs[2, 0], sharex=ax_main); ax_sub2.set_facecolor('#FFFFFF')
                 last_ax = ax_sub2
                 _row = 3
+                ax_cost = None
+                ax_chan = None
+                if use_cost:
+                    ax_cost = fig.add_subplot(gs[_row, 0], sharex=ax_main)
+                    ax_cost.set_facecolor('#FFFFFF')
+                    last_ax = ax_cost
+                    _row += 1
+                if use_chan:
+                    ax_chan = fig.add_subplot(gs[_row, 0], sharex=ax_main)
+                    ax_chan.set_facecolor('#FFFFFF')
+                    last_ax = ax_chan
+                    _row += 1
                 for _label, _spec in ich_pool_extras:
                     _kinds = (("走势",) if _spec.startswith("MACRO:")
                               else ("乖离", "广度"))
@@ -4687,6 +5199,67 @@ class StockDetailMixin:
                                facecolor='#FFFFFF', edgecolor='#CCCCCC')
                 ax_sub2.grid(True, alpha=0.3)
 
+                # ─── 副图: 主力成本线 (可选) ───
+                if ax_cost is not None:
+                    try:
+                        try:
+                            from ui.chip_cost import (compute_main_cost,
+                                                      plot_main_cost)
+                        except Exception:
+                            from src.ui.chip_cost import (compute_main_cost,
+                                                          plot_main_cost)
+                        _cost = compute_main_cost(opens, highs, lows, closes, vol)
+                        plot_main_cost(ax_cost, np.arange(n), _cost, closes,
+                                       dark=False)
+                        ax_cost.set_title("主力成本线（筹码P50 / 90%成本区）",
+                                          fontsize=9, loc="left")
+                        ax_cost.tick_params(labelsize=8)
+                        # 供“双击放大”弹窗读取完整成本数据
+                        ax_cost._cost_detail = {
+                            "data": _cost,
+                            "closes": np.asarray(closes, dtype=float),
+                            "dates": [str(t)[:10] for t in trade_dates],
+                        }
+                        if last_ax is not ax_cost:
+                            ax_cost.tick_params(axis='x', labelbottom=False)
+                        for _sp in ax_cost.spines.values():
+                            _sp.set_color('#CCCCCC')
+                    except Exception as _e_cost:
+                        ax_cost.text(0.5, 0.5, f"主力成本计算失败: {_e_cost}",
+                                     transform=ax_cost.transAxes,
+                                     ha="center", va="center",
+                                     fontsize=9, color="#999")
+
+                # ─── 副图: 缠论结构 (可选) ───
+                if ax_chan is not None:
+                    try:
+                        try:
+                            from ui.chan_theory import (compute_chan,
+                                                        plot_chan)
+                        except Exception:
+                            from src.ui.chan_theory import (compute_chan,
+                                                            plot_chan)
+                        _chan = compute_chan(opens, highs, lows, closes)
+                        plot_chan(ax_chan, np.arange(n), closes, _chan,
+                                  dark=False)
+                        ax_chan.set_title("缠论结构（分型 / 笔 / 中枢）",
+                                          fontsize=9, loc="left")
+                        ax_chan.tick_params(labelsize=8)
+                        ax_chan._chan_detail = {
+                            "chan": _chan,
+                            "closes": np.asarray(closes, dtype=float),
+                            "dates": [str(t)[:10] for t in trade_dates],
+                        }
+                        if last_ax is not ax_chan:
+                            ax_chan.tick_params(axis='x', labelbottom=False)
+                        for _sp in ax_chan.spines.values():
+                            _sp.set_color('#CCCCCC')
+                    except Exception as _e_chan:
+                        ax_chan.text(0.5, 0.5, f"缠论计算失败: {_e_chan}",
+                                     transform=ax_chan.transAxes,
+                                     ha="center", va="center",
+                                     fontsize=9, color="#999")
+
                 # 日期轴 (最后一行显示)
                 tick_idx = np.linspace(0, n-1, min(12, n), dtype=int)
                 _tick_labels = [str(trade_dates[i])[-10:] if i < len(trade_dates) else ''
@@ -4718,9 +5291,21 @@ class StockDetailMixin:
                             _btn.pack_forget()
                 except Exception as _etb:
                     pass
-                # 双击图表 → 弹出指标说明 (复用 _show_ichimoku_help)
-                canvas.mpl_connect("button_press_event",
-                    lambda e: _show_ichimoku_help() if e.dblclick else None)
+                # 双击附图 → 放大弹窗；双击主图 → 指标说明
+                try:
+                    try:
+                        from ui.subplot_popup import enable_subplot_popup
+                    except Exception:
+                        from src.ui.subplot_popup import enable_subplot_popup
+                    enable_subplot_popup(
+                        canvas, fig, main_axes=[ax_main],
+                        dates=[str(t)[:10] for t in trade_dates],
+                        on_main_dblclick=_show_ichimoku_help,
+                        title=f"{symbol_var.get()} 附图")
+                except Exception:
+                    canvas.mpl_connect(
+                        "button_press_event",
+                        lambda e: _show_ichimoku_help() if e.dblclick else None)
 
                 # ─── 🖱️ 鼠标 hover → 综合评分 tooltip (用 mixin 通用方法, 加一目均衡复合指标分) ───
                 def _ichimoku_extra_scores(idx):
@@ -7404,6 +7989,37 @@ class StockDetailMixin:
             ttk.Label(top, textvariable=status_var_etf, foreground="#666").pack(side=tk.LEFT)
             refresh_etf = ttk.Button(top, text="🔄 刷新", width=8); refresh_etf.pack(side=tk.RIGHT, padx=4)
 
+            # 当前选中状态（供走马灯按钮取标的）
+            cur_state = {"stock": None}
+
+            def _open_etf_carousel():
+                """优先当前持仓股，否则当前 ETF → 独立走马灯弹窗"""
+                import re as _re
+                try:
+                    from ui.carousel_tab import open_carousel_popup
+                except Exception:
+                    from src.ui.carousel_tab import open_carousel_popup
+                st = cur_state.get("stock")
+                if st:
+                    sname, sina = st
+                    c6 = _re.sub(r"\D", "", str(sina))[-6:]
+                    if len(c6) == 6:
+                        open_carousel_popup(win, sname, c6, "stock")
+                        return
+                sel = etf_tree.selection()
+                if not sel:
+                    return
+                vals = etf_tree.item(sel[0], "values")
+                if not vals:
+                    return
+                c6 = _re.sub(r"\D", "", str(vals[0]))[-6:]
+                if len(c6) != 6:
+                    return
+                open_carousel_popup(win, str(vals[1]), c6, "etf")
+
+            ttk.Button(top, text="🎠 走马灯", width=10,
+                       command=_open_etf_carousel).pack(side=tk.RIGHT, padx=4)
+
             # ❓ 帮助按钮 — 三列卡片网格 (统一风格)
             def _show_etf_help():
                 hw = tk.Toplevel(win); hw.title("📖 ETF 联动分析 · 功能说明")
@@ -7568,6 +8184,16 @@ class StockDetailMixin:
             tab_candle = ttk.Frame(nb); nb.add(tab_candle, text="🕯️ 蜡烛")
             fig2 = Figure(figsize=(7, 7), dpi=100); ax2 = fig2.add_subplot(111)
             cv2 = FigureCanvasTkAgg(fig2, master=tab_candle); cv2.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+            # tab2b: 主力成本线 (筹码P50 + 90%成本区)
+            tab_mcost = ttk.Frame(nb); nb.add(tab_mcost, text="📉 主力成本")
+            fig4 = Figure(figsize=(7, 7), dpi=100); ax4 = fig4.add_subplot(111)
+            cv4 = FigureCanvasTkAgg(fig4, master=tab_mcost); cv4.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+            # tab2c: 缠论结构 (分型/笔/中枢)
+            tab_chan = ttk.Frame(nb); nb.add(tab_chan, text="📐 缠论")
+            fig5 = Figure(figsize=(7, 7), dpi=100); ax5 = fig5.add_subplot(111)
+            cv5 = FigureCanvasTkAgg(fig5, master=tab_chan); cv5.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
             # tab3: 一目均衡
             tab_ichi = ttk.Frame(nb); nb.add(tab_ichi, text="📊 一目均衡")
@@ -7897,11 +8523,11 @@ class StockDetailMixin:
                 today_str = _time_etf.strftime("%Y%m%d")
 
                 # ── 缓存命中 → 秒返回 (但当日涨跌如果是盘中要叠加实时) ──
-                if not force and self._etf_link_cache is not None:
+                if not force and self._etf_link_cache is not None and self._etf_link_cache[2]:
                     cd_trade, cd_ts, cd_data = self._etf_link_cache
                     cache_age = now_ts - cd_ts
-                    # 同交易日 & 30分钟内 → 先秒填, 后台叠加实时
-                    if cd_trade == today_str and cache_age < 1800:
+                    # 30分钟内 → 先秒填, 后台叠加实时 (周末/非交易日同样复用，避免重复拉 42 只)
+                    if cache_age < 1800:
                         _fill_tree(cd_data)
                         # 🆕 盘中叠加实时行情 (不阻塞 UI)
                         try:
@@ -7989,29 +8615,53 @@ class StockDetailMixin:
                 etf_results = []
                 latest_trade_date = ""
                 for idx, (ts_code, ename) in enumerate(MAINSTREAM_ETFS):
+                    ecloses = None
+                    td = ""
+                    # 优先 tushare fund_daily
                     try:
                         edf = self._ts_pro.fund_daily(
                             ts_code=ts_code,
                             start_date="20260901", end_date=today_str)
-                        if edf is None or len(edf) < 21: continue
-                        edf = edf.sort_values("trade_date").reset_index(drop=True)
-                        ecloses = edf["close"].astype(float).values
-                        r0_daily, r3, r5, r20 = _compute_from_closes(ecloses)
-                        if np.isnan(r5) or np.isnan(r20): continue
-                        # 🆕 当日涨幅: 优先用腾讯实时 (盘中), 没实时则用日K
-                        r0 = realtime_pct.get(ts_code, r0_daily)
-                        score = r3*0.2 + r5*0.4 + r20*0.4
-                        etf_results.append((score, ts_code, ename, r0, r3, r5, r20))
-                        td = str(edf["trade_date"].iloc[-1])
-                        if td > latest_trade_date: latest_trade_date = td
-                        if (idx+1) % 10 == 0:
-                            status_var_etf.set(f"⏳ 已拉 {idx+1}/{len(MAINSTREAM_ETFS)} 只..."); win.update_idletasks()
+                        if edf is not None and len(edf) >= 21:
+                            edf = edf.sort_values("trade_date").reset_index(drop=True)
+                            ecloses = edf["close"].astype(float).values
+                            td = str(edf["trade_date"].iloc[-1])
                     except Exception:
                         pass
+                    # 兜底: tushare 无 fund_daily 权限/接口失败 → 新浪 ETF 日K
+                    if ecloses is None:
+                        try:
+                            try:
+                                from ui.tab_index_pattern import (
+                                    fetch_minute_data_sina)
+                            except Exception:
+                                from src.ui.tab_index_pattern import (
+                                    fetch_minute_data_sina)
+                            sdf = fetch_minute_data_sina(
+                                ts_code.split(".")[0], "etf", 240, 30)
+                            if sdf is not None and len(sdf) >= 21:
+                                ecloses = sdf["close"].astype(float).values
+                                td = str(sdf["date"].iloc[-1]).replace("-", "")
+                        except Exception:
+                            pass
+                    if ecloses is None:
+                        continue
+                    r0_daily, r3, r5, r20 = _compute_from_closes(ecloses)
+                    if np.isnan(r5) or np.isnan(r20):
+                        continue
+                    # 🆕 当日涨幅: 优先用腾讯实时 (盘中), 没实时则用日K
+                    r0 = realtime_pct.get(ts_code, r0_daily)
+                    score = r3*0.2 + r5*0.4 + r20*0.4
+                    etf_results.append((score, ts_code, ename, r0, r3, r5, r20))
+                    if td and td > latest_trade_date:
+                        latest_trade_date = td
+                    if (idx+1) % 10 == 0:
+                        status_var_etf.set(f"⏳ 已拉 {idx+1}/{len(MAINSTREAM_ETFS)} 只..."); win.update_idletasks()
                 etf_results.sort(reverse=True)
                 _fill_tree(etf_results)
-                # 写缓存 (注意: 实时行情不进缓存, 每次刷新都重拉腾讯)
-                self._etf_link_cache = (latest_trade_date or today_str, now_ts, etf_results)
+                # 写缓存 (注意: 实时行情不进缓存, 每次刷新都重拉腾讯)；空结果不缓存，避免一直显示 0 只
+                self._etf_link_cache = ((latest_trade_date or today_str), now_ts,
+                                        etf_results) if etf_results else None
                 _has_realtime = len(realtime_pct) > 0
                 _realtime_tag = "盘中实时" if _has_realtime else "日K收盘"
                 status_var_etf.set(f"✅ {latest_trade_date or today_str} · {len(etf_results)} 只 ETF · {_realtime_tag} 已刷新")
@@ -8022,6 +8672,7 @@ class StockDetailMixin:
             # ── 7. 选中 ETF → 刷新中列持仓股 ──
             def _on_etf_select(_evt=None):
                 """左列选中 ETF, 刷中列持仓股 + 看多/看空原因"""
+                cur_state["stock"] = None
                 sel = etf_tree.selection()
                 if not sel: return
                 vals = etf_tree.item(sel[0], "values")
@@ -8142,7 +8793,7 @@ class StockDetailMixin:
                 """从缓存重绘 (重绘按钮/指标变化时调用)"""
                 if kline_cache["data"] is None: return
                 sina = kline_cache["sina"]; sname = kline_cache["sname"]
-                opens, highs, lows, closes, n, x, up_c, dn_c = kline_cache["data"]
+                opens, highs, lows, closes, vols, dates, n, x, up_c, dn_c = kline_cache["data"]
 
                 # 收集启用的 MA
                 ma_on = []
@@ -8228,6 +8879,83 @@ class StockDetailMixin:
                 ax3.set_title(f"📊 一目均衡 · {sname}", fontsize=10, fontweight="bold")
                 cv3.draw()
 
+                # ── tab2b: 主力成本线（筹码P50 + 90%成本区）──
+                ax4.clear()
+                try:
+                    try:
+                        from ui.chip_cost import (compute_main_cost,
+                                                  plot_main_cost)
+                    except Exception:
+                        from src.ui.chip_cost import (compute_main_cost,
+                                                      plot_main_cost)
+                    cost4 = compute_main_cost(opens, highs, lows, closes, vols)
+                    plot_main_cost(ax4, x, cost4, closes, dark=False)
+                    ax4._cost_detail = {"data": cost4, "closes": closes,
+                                        "dates": dates}
+                    ax4.set_title(f"📉 主力成本 · {sname}", fontsize=10,
+                                  fontweight="bold")
+                    ax4.tick_params(labelsize=8)
+                except Exception as _e_cost:
+                    ax4.text(0.5, 0.5, f"主力成本计算失败: {_e_cost}",
+                             transform=ax4.transAxes, ha="center", va="center",
+                             fontsize=10, color="#999")
+                cv4.draw()
+                # 双击该附图 → 放大弹窗（带完整标注与鼠标浮窗）
+                try:
+                    if getattr(self, "_etf_cost_cid", None):
+                        cv4.mpl_disconnect(self._etf_cost_cid)
+                except Exception:
+                    pass
+                try:
+                    try:
+                        from ui.subplot_popup import enable_subplot_popup
+                    except Exception:
+                        from src.ui.subplot_popup import enable_subplot_popup
+                    self._etf_cost_cid = enable_subplot_popup(
+                        cv4, fig4, main_axes=(), dates=dates,
+                        title=f"{sname} 主力成本")
+                except Exception:
+                    self._etf_cost_cid = None
+
+                # ── tab2c: 缠论结构 ──
+                ax5.clear()
+                try:
+                    try:
+                        from ui.chan_theory import (compute_chan, plot_chan)
+                    except Exception:
+                        from src.ui.chan_theory import (compute_chan,
+                                                        plot_chan)
+                    chan5 = compute_chan(opens, highs, lows, closes)
+                    plot_chan(ax5, x, closes, chan5, dark=False)
+                    ax5._chan_detail = {
+                        "chan": chan5,
+                        "closes": np.asarray(closes, dtype=float),
+                        "dates": dates,
+                    }
+                    ax5.set_title(f"📐 缠论结构 · {sname}",
+                                  fontsize=10, fontweight="bold")
+                    ax5.tick_params(labelsize=8)
+                except Exception as _e_chan:
+                    ax5.text(0.5, 0.5, f"缠论计算失败: {_e_chan}",
+                             transform=ax5.transAxes, ha="center",
+                             va="center", fontsize=10, color="#999")
+                cv5.draw()
+                try:
+                    if getattr(self, "_etf_chan_cid", None):
+                        cv5.mpl_disconnect(self._etf_chan_cid)
+                except Exception:
+                    pass
+                try:
+                    try:
+                        from ui.subplot_popup import enable_subplot_popup
+                    except Exception:
+                        from src.ui.subplot_popup import enable_subplot_popup
+                    self._etf_chan_cid = enable_subplot_popup(
+                        cv5, fig5, main_axes=(), dates=dates,
+                        title=f"{sname} 缠论")
+                except Exception:
+                    self._etf_chan_cid = None
+
                 status_var_etf.set(f"✅ {sname} · MA:{len(ma_on)} S/R:{len(sr_lines)} 买卖:{len(sigs)}")
 
             def _draw_kline_tabs(sina, sname):
@@ -8236,28 +8964,38 @@ class StockDetailMixin:
                 # 海外兜底
                 is_us = sina.startswith("us"); is_jp = sina.startswith("jp"); is_hk = sina.startswith("hk")
                 if is_us or is_jp or is_hk:
-                    for ax in [ax1, ax2, ax3]:
+                    for ax in [ax1, ax2, ax3, ax4, ax5]:
                         ax.clear()
                         ax.text(0.5, 0.5, f"{sname}\n({sina})\n⚠️ 海外暂不支持",
                                 transform=ax.transAxes, fontsize=13, ha="center", va="center", color="#999")
-                    for cv in [cv1, cv2, cv3]: cv.draw()
+                    for cv in [cv1, cv2, cv3, cv4, cv5]: cv.draw()
                     status_var_etf.set(f"ℹ️ {sname} 海外暂不支持"); return
                 # A股拉数据
                 kdf = self._fetch_ichimoku_kline_data(sina, period="daily", is_index=False)
                 if kdf is None or len(kdf) < 30:
-                    for ax in [ax1, ax2, ax3]:
+                    for ax in [ax1, ax2, ax3, ax4, ax5]:
                         ax.clear()
                         ax.text(0.5, 0.5, f"{sname}\n数据不足", transform=ax.transAxes,
                                 fontsize=14, ha="center", va="center", color="#E53935")
-                    for cv in [cv1, cv2, cv3]: cv.draw()
+                    for cv in [cv1, cv2, cv3, cv4, cv5]: cv.draw()
                     status_var_etf.set(f"❌ {sname} 数据不足"); return
                 opens = kdf["开盘"].astype(float).values if "开盘" in kdf.columns else kdf["open"].astype(float).values
                 highs = kdf["最高"].astype(float).values if "最高" in kdf.columns else kdf["high"].astype(float).values
                 lows  = kdf["最低"].astype(float).values if "最低" in kdf.columns else kdf["low"].astype(float).values
                 closes = kdf["收盘"].astype(float).values if "收盘" in kdf.columns else kdf["close"].astype(float).values
+                if "date" in kdf.columns:
+                    dates = [str(v)[:10] for v in kdf["date"].values]
+                else:
+                    dates = None
+                if "成交量" in kdf.columns:
+                    vols = kdf["成交量"].astype(float).values
+                elif "volume" in kdf.columns:
+                    vols = kdf["volume"].astype(float).values
+                else:
+                    vols = np.zeros(len(closes))
                 n = len(closes); x = np.arange(n); up_c, dn_c = "#EF5350", "#66BB6A"
                 kline_cache["sina"] = sina; kline_cache["sname"] = sname
-                kline_cache["data"] = (opens, highs, lows, closes, n, x, up_c, dn_c)
+                kline_cache["data"] = (opens, highs, lows, closes, vols, dates, n, x, up_c, dn_c)
                 _render_kline_from_cache(only_redraw=False)
 
             # ── 9. 双击事件绑定 ──
@@ -8585,6 +9323,7 @@ class StockDetailMixin:
             def _on_stock_selected(sina, sname):
                 """统一刷新: K线 + 概要 + 情绪 + 逻辑股评 (切 stock 模式)"""
                 _mode_var.set("stock")
+                cur_state["stock"] = (sname, sina)
                 _draw_kline_tabs(sina, sname)
                 logic_stock_var.set(f"{sname} ({sina})")
                 _logic_load(sina, sname)

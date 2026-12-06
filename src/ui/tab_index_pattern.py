@@ -2642,7 +2642,7 @@ def analyze_overseas_rally(a_code="000001", a_kind="index", days=730,
     }
 
 
-def _build_overseas_tab(tab, win, mode="up"):
+def _build_overseas_tab(tab, win, mode="up", get_target=None):
     """🌍 外围大涨/大跌 Tab — 隔夜美股/日经早盘异动 → A股当日走势统计"""
     is_down = mode == "down"
     TITLE = "🌍 外围大跌 → A股当日走势" if is_down else "🌍 外围大涨 → A股当日走势"
@@ -2666,7 +2666,14 @@ def _build_overseas_tab(tab, win, mode="up"):
     tk.Label(ctrl, text="A股标的:", bg=BG_CTRL).pack(side=tk.LEFT)
     osr_tgt = ttk.Combobox(ctrl, values=[n for n, _ in OSR_TARGETS], width=9,
                            state="readonly")
-    osr_tgt.current(0); osr_tgt.pack(side=tk.LEFT, padx=(2, 10))
+    osr_tgt.current(0); osr_tgt.pack(side=tk.LEFT, padx=(2, 6))
+    osr_follow = tk.BooleanVar(value=True)
+    tk.Checkbutton(ctrl, text="跟随当前标的", variable=osr_follow,
+                   bg=BG_CTRL, activebackground=BG_CTRL,
+                   font=("", 9)).pack(side=tk.LEFT, padx=(0, 8))
+    osr_eff = tk.StringVar(value="")
+    tk.Label(ctrl, textvariable=osr_eff, bg=BG_CTRL, fg=FG_CTRL,
+             font=("", 9, "bold")).pack(side=tk.LEFT, padx=(0, 8))
 
     tk.Label(ctrl, text="隔夜美股:", bg=BG_CTRL).pack(side=tk.LEFT)
     osr_us = ttk.Combobox(ctrl, values=list(OSR_US), width=12, state="readonly")
@@ -3142,8 +3149,20 @@ def _build_overseas_tab(tab, win, mode="up"):
     def _run():
         osr_btn.config(state=tk.DISABLED)
         osr_status.set("⏳ 拉取美股/日经/A股数据中...")
+        a_name = osr_tgt.get()
+        a_code = dict(OSR_TARGETS)[a_name]
+        a_kind = "index"
+        if osr_follow.get() and get_target is not None:
+            try:
+                tgt = get_target()
+                if tgt and tgt[1]:
+                    a_name, a_code, a_kind, _need = tgt
+                    a_kind = a_kind or "stock"
+            except Exception:
+                traceback.print_exc()
+        osr_eff.set(f"分析：{a_name}({a_code})")
         params = dict(
-            a_code=dict(OSR_TARGETS)[osr_tgt.get()], a_kind="index",
+            a_code=a_code, a_kind=a_kind,
             days=OSR_PERIODS[osr_per.get()],
             us_th=float(osr_uth.get()), jp_th=float(osr_jth.get()),
             us_symbol=OSR_US[osr_us.get()], mode=mode,
@@ -3205,6 +3224,20 @@ def _build_overseas_tab(tab, win, mode="up"):
         _schedule_ov_auto()
 
     _schedule_ov_auto()
+
+    def _init_eff():
+        try:
+            if get_target is not None:
+                t = get_target()
+                if t and t[1]:
+                    osr_eff.set(f"分析：{t[0]}({t[1]})")
+        except Exception:
+            pass
+    try:
+        tab.after(800, _init_eff)
+    except Exception:
+        pass
+
     tk.Label(body, text=f"点击右上角「🔄 开始统计」，统计历史上外围{WORD}后 A股当日走势、"
                         f"盘中最高点/最低点及各自出现的时间点。",
              bg=BG_BODY, fg="#6D4C41", font=("", 10)).pack(pady=40)
@@ -3420,6 +3453,15 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     except Exception:
         from src.ui.quant_tab import QuantTab
     quant_tab = QuantTab(tab_quant, win, app)
+
+    # 🆕 Tab: 🎠 走马灯 (多标的半小时走势 + 相关性分组)
+    tab_car = tk.Frame(nb, bg="#F8FAFC")
+    nb.add(tab_car, text="🎠 走马灯")
+    try:
+        from ui.carousel_tab import CarouselTab
+    except Exception:
+        from src.ui.carousel_tab import CarouselTab
+    carousel_tab = CarouselTab(tab_car, win, app)
     try:
         kline_tab.open_quant_cb = lambda: nb.select(tab_quant)
         intraday_tab.open_quant_cb = lambda: nb.select(tab_quant)
@@ -3446,7 +3488,8 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     tab7 = tk.Frame(nb, bg="#F1F8E9")
     nb.add(tab7, text="🌍 外围大涨")
     try:
-        _build_overseas_tab(tab7, win, mode="up")
+        _build_overseas_tab(tab7, win, mode="up",
+                        get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osr:
         print(f"[📊index_pattern] ❌ Tab7 外围大涨构建失败: {_e_osr}", flush=True)
 
@@ -3454,7 +3497,8 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     tab8 = tk.Frame(nb, bg="#FFF3E0")
     nb.add(tab8, text="🌍 外围大跌")
     try:
-        _build_overseas_tab(tab8, win, mode="down")
+        _build_overseas_tab(tab8, win, mode="down",
+                        get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osd:
         print(f"[📊index_pattern] ❌ Tab8 外围大跌构建失败: {_e_osd}", flush=True)
 
@@ -5419,6 +5463,24 @@ MA 列表 (6 条):
 
     quant_tab.refresh_cb = lambda: _refresh_quant(force=True)
 
+    def _refresh_carousel(force=False):
+        try:
+            name, code, kind, _need = _parse_selection(combo_var.get())
+            if code:
+                try:
+                    _dates = sorted(getattr(intraday_tab, "hh_sel", set()) or [])
+                except Exception:
+                    _dates = []
+                carousel_tab.set_analog_dates(_dates)
+                carousel_tab.show_stock(name or code, code, kind, force=force)
+            else:
+                carousel_tab.set_status("请在标的框输入6位代码后刷新")
+        except Exception:
+            import traceback as _tb
+            _tb.print_exc()
+
+    carousel_tab.refresh_cb = lambda: _refresh_carousel(force=True)
+
     def _on_view_tab(_e=None):
         try:
             idx = nb.index(nb.select())
@@ -5428,6 +5490,8 @@ MA 列表 (6 条):
                 _refresh_intra(force=False)
             elif idx == nb.index(str(tab_quant)):
                 _refresh_quant(force=False)
+            elif idx == nb.index(str(tab_car)):
+                _refresh_carousel(force=False)
         except Exception:
             pass
 
@@ -5438,14 +5502,24 @@ MA 列表 (6 条):
                 _refresh_kline(force=True)
             elif idx == nb.index(str(tab_intra)):
                 _refresh_intra(force=True)
+            elif idx == nb.index(str(tab_car)):
+                # 当前就停在走马灯时切换标的，必须立即刷新，否则会停留在上一只股票
+                _refresh_carousel(force=True)
         except Exception:
             pass
 
     nb.bind("<<NotebookTabChanged>>", _on_view_tab)
     cb.bind("<<ComboboxSelected>>", _on_combo_change)
+    cb.bind("<Return>", _on_combo_change)
 
     def _on_analyze():
         print(f"[📊index_pattern] 🖱️ _on_analyze 被触发! analyze_btn state={analyze_btn.cget('state')}", flush=True)
+        # 若当前停留在走马灯，先确保它跟手输入的标的一致（手输后直接点开始分析时不会触发下拉事件）
+        try:
+            if nb.index(nb.select()) == nb.index(str(tab_car)):
+                _refresh_carousel(force=False)
+        except Exception:
+            pass
         # 防重入: 已经在跑就忽略
         if analyze_btn.cget("state") == "disabled":
             print(f"[📊index_pattern] ⏭️ 防重入跳过", flush=True)
