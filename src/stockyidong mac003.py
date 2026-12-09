@@ -469,6 +469,15 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         _web_open.show_settings_dialog(self)
     def open_stock_web(self, code, name=""):
         return _web_open.open_stock_web(code, name)
+    # ═══════ 🧾 税法速览 (审计视角) ═══════
+    def _show_tax_law_dialog(self):
+        try:
+            from ui.tax_law import show_tax_law_dialog
+            show_tax_law_dialog(getattr(self, "root", None))
+        except Exception as e:
+            import traceback as _tb
+            print(f"[🧾税法] 打开失败: {e}", flush=True)
+            _tb.print_exc()
     def _show_speculator_watch(self, parent_frame=None):
         """👁️ 游资看盘 — 6 区布局 (板块九宫格/盘口/量能/期指/周期/状态)"""
         print("[👁️游资看盘] 启动...", flush=True)
@@ -946,12 +955,31 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # 高度与持仓内容匹配为主,腾出左侧下方工具条/快速爬取/导航可视区
         self.position_trading_notebook.configure(height=262)
         # ============ 🗺️ 大盘分析标签页 (重写版: 水温计+情绪地图+板块) ============
-        dapan_tab = ttk.Frame(self.position_trading_notebook, padding=3)
+        dapan_tab = ttk.Frame(self.position_trading_notebook, padding=0)
         self.position_trading_notebook.add(dapan_tab, text="🗺️ 大盘分析")
+        _dapan_nb = ttk.Notebook(dapan_tab)
+        _dapan_nb.pack(fill=tk.BOTH, expand=True)
+        self._dapan_sub_nb = _dapan_nb
+
+        # 子页1: 大盘走势判断（默认显示）
+        judge_tab = ttk.Frame(_dapan_nb, padding=0)
+        _dapan_nb.add(judge_tab, text="📊 大盘走势判断")
+        self._dapan_judge_host = tk.Frame(judge_tab, bg="white")
+        self._dapan_judge_host.pack(fill=tk.BOTH, expand=True)
+        self._dapan_judge_loaded = False
+        tk.Label(self._dapan_judge_host,
+                 text="⏳ 正在准备走势判断...",
+                 bg="white", fg="#78909C", font=("", 11)).pack(pady=40)
+
+        # 子页2: A股综合趋势图（原大盘分析内容）
+        comp_tab = ttk.Frame(_dapan_nb, padding=3)
+        _dapan_nb.add(comp_tab, text="🇨🇳 A股综合趋势图")
+        _dapan_nb.select(0)
+
         self._dapan_hld_col = {"red": "#C62828", "yellow": "#F57F17", "green": "#2E7D32", "gray": "#BDBDBD"}
 
         # ============ 顶部: 红绿灯 + 水温计 + 情绪周期 (一行) ============
-        self._dapan_emo_top_bar = tk.Frame(dapan_tab, bg="#1A237E")
+        self._dapan_emo_top_bar = tk.Frame(comp_tab, bg="#1A237E")
         self._dapan_emo_top_bar.pack(fill=tk.X, pady=(0, 3))
         top_bar = self._dapan_emo_top_bar
         # 左: 红绿灯文字
@@ -1014,7 +1042,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         self._dapan_stop_btn.pack(side=tk.RIGHT, padx=2)
         tk.Button(top_bar, text="🔄", bg="#C62828", fg="white", font=("", 9, "bold"),
                   padx=6, pady=0, cursor="hand2",
-                  command=lambda: self._bg_load_dapan()).pack(side=tk.RIGHT, padx=6)
+                  command=lambda: self._manual_refresh_dapan()).pack(side=tk.RIGHT, padx=6)
         # 大跌大涨日历按钮
         tk.Button(top_bar, text="🗓️ 暴涨暴跌", bg="#6A1B9A", fg="white", font=("", 9, "bold"),
                   padx=8, pady=0, cursor="hand2",
@@ -1029,7 +1057,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
 
 
         # ============ 情绪趋势图 控制栏 (天数/模式 下拉框) ============
-        self._dapan_emo_trend_ctrl = tk.Frame(dapan_tab, bg="#CFD8DC", height=24)
+        self._dapan_emo_trend_ctrl = tk.Frame(comp_tab, bg="#CFD8DC", height=24)
         self._dapan_emo_trend_ctrl.pack(fill=tk.X, pady=(0, 2))
         self._dapan_emo_trend_ctrl.pack_propagate(False)
         _ctrl = self._dapan_emo_trend_ctrl
@@ -1054,7 +1082,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         _days_cb.bind("<<ComboboxSelected>>", lambda _e: self._on_dapan_trend_days_change())
 
         # ============ 10日情绪分 + 涨跌幅趋势条 (紧凑 Canvas) ============
-        self._dapan_emo_trend_bar = tk.Frame(dapan_tab, bg="#ECEFF1", height=160)
+        self._dapan_emo_trend_bar = tk.Frame(comp_tab, bg="#ECEFF1", height=160)
         self._dapan_emo_trend_bar.pack(fill=tk.X, pady=(0, 3))
         self._dapan_emo_trend_bar.pack_propagate(False)
         trend_bar = self._dapan_emo_trend_bar
@@ -1069,7 +1097,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                                               fill="#90A4AE", font=("", 9))
 
         # ============ 情绪阶段可视化条 (明确标出当前位置) ============
-        self._dapan_emo_strip = tk.Frame(dapan_tab, bg="#424242", height=26)
+        self._dapan_emo_strip = tk.Frame(comp_tab, bg="#424242", height=26)
         self._dapan_emo_strip.pack(fill=tk.X, pady=(0, 3))
         self._dapan_emo_strip.pack_propagate(False)
         emo_strip = self._dapan_emo_strip
@@ -1101,6 +1129,51 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             self._try_load_dapan_snapshot()
         except Exception as _e_load:
             print(f"[大盘] snapshot 加载异常: {_e_load}", flush=True)
+
+        # 子页切换：首次显示「大盘走势判断」时懒加载；并自动刷新综合数据
+        try:
+            _dapan_nb.bind("<<NotebookTabChanged>>",
+                           lambda _e: self._on_dapan_sub_tab_changed())
+            self.position_trading_notebook.bind(
+                "<<NotebookTabChanged>>",
+                lambda _e: self._on_main_tab_changed_dapan())
+            self.root.after(1500, self._on_dapan_sub_tab_changed)
+        except Exception as _e_bind:
+            print(f"[大盘] 子页事件绑定失败: {_e_bind}", flush=True)
+
+        # ============ 📅 财经日历（紧邻大盘分析） ============
+        try:
+            _fin_tab = ttk.Frame(self.position_trading_notebook, padding=0)
+            self.position_trading_notebook.add(_fin_tab, text="📅 财经日历")
+            from ui.tab_finance_calendar import build_finance_calendar_tab
+            build_finance_calendar_tab(_fin_tab, self.root, app=self)
+        except Exception as _e_fin:
+            print(f"[财经日历] 加载失败: {_e_fin}", flush=True)
+
+        # ============ 🏛 大基金（紧邻财经日历） ============
+        try:
+            _bf_tab = ttk.Frame(self.position_trading_notebook, padding=0)
+            self.position_trading_notebook.add(_bf_tab, text="🏛 大基金")
+            from ui.tab_bigfund import build_bigfund_tab
+            build_bigfund_tab(_bf_tab, self.root, app=self)
+        except Exception as _e_bf:
+            print(f"[大基金] 加载失败: {_e_bf}", flush=True)
+
+        # ============ 💰 资金流 / 🌡 情绪 ============
+        try:
+            _mf_tab = ttk.Frame(self.position_trading_notebook, padding=0)
+            self.position_trading_notebook.add(_mf_tab, text="💰 资金流")
+            from ui.tab_moneyflow import build_moneyflow_tab
+            build_moneyflow_tab(_mf_tab, self.root, app=self)
+        except Exception as _e_mf:
+            print(f"[资金流] 加载失败: {_e_mf}", flush=True)
+        try:
+            _em_tab = ttk.Frame(self.position_trading_notebook, padding=0)
+            self.position_trading_notebook.add(_em_tab, text="🌡 情绪")
+            from ui.tab_emotion import build_emotion_tab
+            build_emotion_tab(_em_tab, self.root, app=self)
+        except Exception as _e_em:
+            print(f"[情绪] 加载失败: {_e_em}", flush=True)
 
         # 仓位标签页
         position_tab = ttk.Frame(self.position_trading_notebook, padding=2)
@@ -4955,6 +5028,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # Row1: 🌍 大盘 / AI / 一键咨询 (最高频)
         _ROW1 = [
             ("全", 5, self.show_market_situation),
+            ("🎆烟花", 8, self._open_firework_scan),
             ("📺实时", 8, self._show_combined_realtime_dialog),
             ("👁️见盘", 8, self._show_combined_jianpan_dialog),
             ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
@@ -4971,6 +5045,12 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # Row1 末尾: 📡 RSS 订阅中心
         ttk.Button(self._toolbar_row1, text="📡RSS", width=7,
                    command=self._open_rss_center).pack(
+            side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(self._toolbar_row1, text="🐉妖股", width=7,
+                   command=self.open_yaogu_scan).pack(
+            side=tk.RIGHT, padx=(4, 0))
+        ttk.Button(self._toolbar_row1, text="🧭主线", width=7,
+                   command=self.open_mainline_scan).pack(
             side=tk.RIGHT, padx=(4, 0))
         try:
             from ui.speculator_watch import _article_output_dialog as _aod1
@@ -5094,7 +5174,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("📖问财", 7, self.show_iwencai_skillhub_dialog),
                 ("🎲选股器", 7, self.show_stock_analysis_engine_dialog),
                 ("🎯策略", 6, self.show_quant_strategy_dialog),
-                ("🌐多站设置", 9, self._open_web_settings),
+                ("📜A股祖训", 8, self._show_zuxun_dialog),
             ]
         except Exception as _e5:
             print(f"[⚙️Row5❌] 按钮定义炸了: {_e5}", flush=True)
@@ -5156,8 +5236,25 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         books_frame = ttk.Frame(crawler_control_notebook, padding=5)
         crawler_control_notebook.add(books_frame, text="📚书籍")
         try:
-            from ui.book_manager import build_books_tab
-            build_books_tab(books_frame, root=self.root)
+            books_nb = ttk.Notebook(books_frame)
+            books_nb.pack(fill=tk.BOTH, expand=True)
+            books_lib = ttk.Frame(books_nb, padding=2)
+            books_nb.add(books_lib, text=" 📚 书籍库 ")
+            books_imp = ttk.Frame(books_nb)
+            books_nb.add(books_imp, text=" 📥 导入/Skill ")
+            try:
+                from ui.book_manager import build_books_tab
+                build_books_tab(books_lib, root=self.root)
+            except Exception as _be:
+                import traceback as _tb; _tb.print_exc()
+                ttk.Label(books_lib, text=f"❌ 书籍模块加载失败: {_be}").pack(pady=20)
+            try:
+                from ui.zuxun_hotmoney import build_hotmoney_tab
+                build_hotmoney_tab(books_imp, root=self.root, scope="书籍")
+                print("[📚书籍] ✅ 导入/Skill 子页完成", flush=True)
+            except Exception as _bhe:
+                import traceback as _tb; _tb.print_exc()
+                ttk.Label(books_imp, text=f"❌ 导入模块加载失败: {_bhe}").pack(pady=20)
         except Exception as _be:
             import traceback as _tb; _tb.print_exc()
             ttk.Label(books_frame, text=f"❌ 书籍模块加载失败: {_be}").pack(pady=20)
@@ -5229,6 +5326,8 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                    command=self.show_news_data_dialog).pack(**_tools_pad)
         ttk.Button(tools_row_i, text="🔧 基础信息",
                    command=self._show_base_info_dialog).pack(**_tools_pad)
+        ttk.Button(tools_row_i, text="🧾 税法",
+                   command=self._show_tax_law_dialog).pack(**_tools_pad)
         # 将咨询分析、投资、系统、赌博、交易体系、交割单分析按钮移到交易标签页
         trading_buttons_frame = ttk.LabelFrame(trading_tab, text="交易功能", padding=3)
         trading_buttons_frame.pack(fill=tk.X, expand=False, pady=2)
@@ -5445,7 +5544,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🏅贵金属", self._show_precious_metals_dialog, False, "quick"),
             ("🗓️暴涨暴跌", self._open_crash_rally_calendar, False, "quick"),
             ("🔔588170提醒", self._open_588170_alert_config, False, "quick"),
-            ("📜A股祖训", self._show_zuxun_dialog, False, "quick"),
+            ("🌐多站设置", self._open_web_settings, False, "quick"),
             # ---- 💰 资金/持仓 (quick) ----
             ("📈资金方向", self._show_capital_direction_dialog, False, "quick"),
             ("💰是否加仓", self._show_add_position_dialog, False, "quick"),
@@ -6130,17 +6229,60 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # ── 🎓 学习 Tab ──
         learning_tab = ttk.Frame(crawler_control_notebook, padding=6)
         crawler_control_notebook.add(learning_tab, text="🎓学习")
-        self._build_learning_tab(learning_tab)
+        try:
+            learn_nb = ttk.Notebook(learning_tab)
+            learn_nb.pack(fill=tk.BOTH, expand=True)
+            learn_lib = ttk.Frame(learn_nb, padding=2)
+            learn_nb.add(learn_lib, text=" 🎓 学习库 ")
+            learn_imp = ttk.Frame(learn_nb)
+            learn_nb.add(learn_imp, text=" 📥 导入/Skill ")
+            self._build_learning_tab(learn_lib)
+            try:
+                from ui.zuxun_hotmoney import build_hotmoney_tab
+                build_hotmoney_tab(learn_imp, root=self.root, scope="学习")
+                print("[🎓学习] ✅ 导入/Skill 子页完成", flush=True)
+            except Exception as _lhe:
+                import traceback as _tb; _tb.print_exc()
+                ttk.Label(learn_imp, text=f"❌ 导入模块加载失败: {_lhe}").pack(pady=20)
+        except Exception as _le:
+            import traceback as _tb; _tb.print_exc()
+            for _w in learning_tab.winfo_children():
+                _w.destroy()
+            self._build_learning_tab(learning_tab)
 
         # ── 📱 大V微信 Tab (🆕) ──
         try:
             vv_tab = ttk.Frame(crawler_control_notebook, padding=6)
             crawler_control_notebook.add(vv_tab, text="📱大V微信")
-            self._build_wechat_vv_tab(vv_tab)
+            vv_nb = ttk.Notebook(vv_tab)
+            vv_nb.pack(fill=tk.BOTH, expand=True)
+            vv_lib = ttk.Frame(vv_nb, padding=2)
+            vv_nb.add(vv_lib, text=" 📱 大V文章 ")
+            vv_imp = ttk.Frame(vv_nb)
+            vv_nb.add(vv_imp, text=" 📥 导入/Skill ")
+            self._build_wechat_vv_tab(vv_lib)
+            try:
+                from ui.zuxun_hotmoney import build_hotmoney_tab
+                build_hotmoney_tab(vv_imp, root=self.root, scope="大V微信")
+                print("[📱大V微信] ✅ 导入/Skill 子页完成", flush=True)
+            except Exception as _vhe:
+                import traceback as _tb; _tb.print_exc()
+                ttk.Label(vv_imp, text=f"❌ 导入模块加载失败: {_vhe}").pack(pady=20)
             print("[📱大V微信] ✅ Tab 初始化完成", flush=True)
         except Exception as _e:
             import traceback; traceback.print_exc()
             print(f"[📱大V微信] ❌ Tab 初始化失败: {_e}", flush=True)
+
+        # ── 🔥 游资 Tab ──
+        try:
+            from ui.zuxun_hotmoney import build_hotmoney_tab
+            hot_tab = ttk.Frame(crawler_control_notebook)
+            crawler_control_notebook.add(hot_tab, text="🔥游资")
+            build_hotmoney_tab(hot_tab, root=self.root)
+            print("[🔥游资] ✅ Tab 初始化完成", flush=True)
+        except Exception as _e_hot:
+            import traceback; traceback.print_exc()
+            print(f"[🔥游资] ❌ Tab 初始化失败: {_e_hot}", flush=True)
 
 
         growth_top = ttk.Frame(growth_tab)
@@ -6601,6 +6743,180 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         except Exception as _ee:
             print(f"[🗺️情绪面板❌] toggle 失败: {_ee}", flush=True)
 
+    def _manual_refresh_dapan(self):
+        """手动刷新：记录时间，避免切页时重复触发"""
+        import time as _t
+        self._dapan_last_load_ts = _t.time()
+        try:
+            self._bg_load_dapan()
+        except Exception as _e:
+            print(f"[大盘刷新❌] {_e}", flush=True)
+
+    def _open_judge_popup_max(self):
+        """以最大化窗口打开「大盘走势判断」"""
+        try:
+            import tkinter as _tk
+            _before = set(self.root.winfo_children())
+            from ui.tab_index_pattern import (
+                show_index_pattern_analyzer as _sip)
+            _sip(self.root, app=self)
+            for _w in self.root.winfo_children():
+                if _w not in _before and isinstance(_w, _tk.Toplevel):
+                    try:
+                        _w.update_idletasks()
+                        _sw = _w.winfo_screenwidth()
+                        _sh = _w.winfo_screenheight()
+                        _w.geometry(f"{_sw}x{_sh - 40}+0+0")
+                        _w.lift()
+                        _w.focus_force()
+                    except Exception:
+                        pass
+        except Exception as _e:
+            print(f"[走势判断放大❌] {_e}", flush=True)
+
+    def _on_dapan_sub_tab_changed(self):
+        """大盘分析子页切换：首次显示走势判断时懒加载，并自动刷新数据"""
+        try:
+            nb = getattr(self, "_dapan_sub_nb", None)
+            if nb is None:
+                return
+            try:
+                idx = nb.index(nb.select())
+            except Exception:
+                idx = 0
+            if idx == 0 and not getattr(self, "_dapan_judge_loaded", False):
+                self._dapan_judge_loaded = True
+                _host = getattr(self, "_dapan_judge_host", None)
+                if _host is not None:
+                    for _w in _host.winfo_children():
+                        _w.destroy()
+                    try:
+                        # ── 顶部提示 + 放大按钮 ──
+                        _bar = tk.Frame(_host, bg="#E3F2FD")
+                        _bar.pack(fill=tk.X)
+                        tk.Label(_bar,
+                                 text="🖱 滚轮上下 · Shift+滚轮左右 · "
+                                      "双击任意处弹窗最大化",
+                                 bg="#E3F2FD", fg="#1565C0",
+                                 font=("", 9, "bold")).pack(side=tk.LEFT,
+                                                            padx=8)
+                        tk.Button(_bar, text="🔍 放大", bg="#1565C0",
+                                  fg="white", font=("", 9, "bold"),
+                                  relief=tk.FLAT, cursor="hand2",
+                                  command=self._open_judge_popup_max).pack(
+                            side=tk.RIGHT, padx=6, pady=2)
+
+                        # ── 可上下左右滚动的容器 ──
+                        _wrap = tk.Frame(_host, bg="white")
+                        _wrap.pack(fill=tk.BOTH, expand=True)
+                        _canvas = tk.Canvas(_wrap, bg="white",
+                                            highlightthickness=0)
+                        _vsb = ttk.Scrollbar(_wrap, orient="vertical",
+                                             command=_canvas.yview)
+                        _hsb = ttk.Scrollbar(_wrap, orient="horizontal",
+                                             command=_canvas.xview)
+                        _canvas.configure(yscrollcommand=_vsb.set,
+                                          xscrollcommand=_hsb.set)
+                        _canvas.grid(row=0, column=0, sticky="nsew")
+                        _vsb.grid(row=0, column=1, sticky="ns")
+                        _hsb.grid(row=1, column=0, sticky="ew")
+                        _wrap.grid_rowconfigure(0, weight=1)
+                        _wrap.grid_columnconfigure(0, weight=1)
+                        _inner = tk.Frame(_canvas, bg="white")
+                        _canvas.create_window((0, 0), window=_inner,
+                                              anchor="nw",
+                                              tags=("judge_inner",))
+                        self._dapan_judge_canvas = _canvas
+                        self._dapan_judge_inner = _inner
+
+                        def _sync(_e=None):
+                            try:
+                                _canvas.configure(
+                                    scrollregion=_canvas.bbox("all"))
+                                _canvas.itemconfigure(
+                                    "judge_inner",
+                                    width=max(_canvas.winfo_width(),
+                                              _inner.winfo_reqwidth()))
+                            except Exception:
+                                pass
+                        _inner.bind("<Configure>", _sync)
+                        _canvas.bind("<Configure>", _sync)
+
+                        from ui.tab_index_pattern import (
+                            show_index_pattern_analyzer as _sip)
+                        _sip(getattr(self, "root", None) or self,
+                             app=self, parent_frame=_inner)
+                        _inner.update_idletasks()
+                        _sync()
+
+                        def _wheel(_e):
+                            _st = -3 if _e.delta > 0 else 3
+                            if _e.state & 0x0001:
+                                _canvas.xview_scroll(_st, "units")
+                            else:
+                                _canvas.yview_scroll(_st, "units")
+
+                        def _dbl(_e):
+                            self._open_judge_popup_max()
+
+                        def _bind_tree(_w):
+                            try:
+                                if _w.winfo_class() not in (
+                                        "Button", "TButton", "TCombobox",
+                                        "TEntry", "Entry", "Spinbox"):
+                                    _w.bind("<MouseWheel>", _wheel, add="+")
+                                    _w.bind("<Shift-MouseWheel>", _wheel,
+                                            add="+")
+                                    _w.bind("<Double-Button-1>", _dbl,
+                                            add="+")
+                                for _c in _w.winfo_children():
+                                    _bind_tree(_c)
+                            except Exception:
+                                pass
+                        _bind_tree(_inner)
+                        print("[大盘走势判断] ✅ 已加载(支持滚动+双击放大)",
+                              flush=True)
+                    except Exception as _e:
+                        print(f"[大盘走势判断❌] {_e}", flush=True)
+                        tk.Label(_host, text=f"走势判断加载失败：{_e}",
+                                 bg="white", fg="#C62828",
+                                 font=("", 11)).pack(pady=40)
+            # 切页时若数据超过 5 分钟未更新，自动刷新
+            import time as _t
+            if (_t.time() - getattr(self, "_dapan_last_load_ts", 0) > 300
+                    and not getattr(self, "_dapan_loading", False)):
+                self._dapan_last_load_ts = _t.time()
+                self._dapan_loading = True
+                try:
+                    self._bg_load_dapan()
+                finally:
+                    self.root.after(30000,
+                                    lambda: setattr(self, "_dapan_loading",
+                                                    False))
+        except Exception as _e:
+            print(f"[大盘子页切换❌] {_e}", flush=True)
+
+    def _on_main_tab_changed_dapan(self):
+        """主标签页切到「大盘分析」时，若数据较旧自动后台刷新"""
+        try:
+            nb = self.position_trading_notebook
+            cur = str(nb.tab(nb.select(), "text") or "")
+            if "大盘分析" not in cur:
+                return
+            import time as _t
+            if (_t.time() - getattr(self, "_dapan_last_load_ts", 0) > 300
+                    and not getattr(self, "_dapan_loading", False)):
+                self._dapan_last_load_ts = _t.time()
+                self._dapan_loading = True
+                try:
+                    self._bg_load_dapan()
+                finally:
+                    self.root.after(30000,
+                                    lambda: setattr(self, "_dapan_loading",
+                                                    False))
+        except Exception as _e:
+            print(f"[大盘刷新❌] {_e}", flush=True)
+
     def _on_dapan_trend_days_change(self):
         """🔧 天数下拉框切换 → 同步给 tab_dapan 并重绘"""
         try:
@@ -6703,7 +7019,7 @@ def main():
         # 立即显示窗口框架,让用户看到程序正在启动
         _script_name = os.path.basename(sys.argv[0] or __file__)
         _script_stem = os.path.splitext(_script_name)[0]
-        root.title(f"{APP_CONFIG.get('window_title', DEFAULT_APP_CONFIG['window_title'])} — {_script_stem}")
+        root.title(APP_CONFIG.get('window_title', DEFAULT_APP_CONFIG['window_title']))
         root.geometry("1580x940")
         try:
             root.minsize(1280, 820)

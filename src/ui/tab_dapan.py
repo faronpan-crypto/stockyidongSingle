@@ -3554,8 +3554,11 @@ class DapanMixin:
                 return
             # 先检查有多少 pct 是 0
             zero_cnt = sum(1 for x in trend10 if abs(float(x.get("pct", 0) or 0)) < 0.001)
-            if zero_cnt == 0:
-                return  # 全是真实数据, 不用补
+            import datetime as _dtm0
+            _today8_0 = _dtm0.date.today().strftime("%Y%m%d")
+            _last8_0 = str(trend10[-1].get("full_date", "")).replace("-", "")[:8]
+            if zero_cnt == 0 and _last8_0 >= _today8_0:
+                return  # 全是真实数据且已包含今日, 不用补
 
             # 方案1: AKShare (优先)
             _real_map = {}
@@ -3608,6 +3611,33 @@ class DapanMixin:
                     _patched += 1
             if _patched > 0:
                 print(f"[大盘] 📈 snapshot 补真实日线: {_patched}/{len(trend10)} 天 pct 已覆盖")
+            # ➕ 今日缺失则用真实日线补上（emo_history/snapshot 常滞后一天）
+            try:
+                import datetime as _dtm
+                _t8 = _dtm.date.today().strftime("%Y%m%d")
+                _have = {str(d.get("full_date", "")).replace("-", "")[:8]
+                         for d in trend10}
+                if _t8 in _real_map and _t8 not in _have:
+                    _sc = None
+                    try:
+                        _sc = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _sc = None
+                    if _sc is None or _sc < 0:
+                        _sc = (int(float(trend10[-1].get("emo", 50) or 50))
+                               if trend10 else 50)
+                    _pt = {"full_date": _t8[:4] + "-" + _t8[4:6] + "-" + _t8[6:8],
+                           "date": _t8[4:6] + "/" + _t8[6:8],
+                           "pct": _real_map[_t8]["pct"], "emo": _sc, "zt": 0,
+                           "close": _real_map[_t8]["close"]}
+                    trend10.append(_pt)
+                    for _key in ("trend10_all", "trend10_full"):
+                        if isinstance(data.get(_key), list):
+                            data[_key].append(dict(_pt))
+                    print(f"[大盘] ➕ snapshot 补今日: pct={_pt['pct']:+.2f}%",
+                          flush=True)
+            except Exception as _e_t:
+                print(f"[大盘] 补今日失败: {_e_t}")
         except Exception as _e_patch:
             print(f"[大盘❌] snapshot 补 pct 失败: {_e_patch}")
 
@@ -3638,6 +3668,27 @@ class DapanMixin:
                         _real_map[_k8] = {"pct": _p, "close": _c}
             except Exception:
                 pass
+            # ➕ 补今日（emo_history 常滞后一天）
+            try:
+                import datetime as _dtm3
+                _t8c = _dtm3.date.today().strftime("%Y%m%d")
+                if _t8c in _real_map and _t8c not in hist:
+                    _scc = None
+                    try:
+                        _scc = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _scc = None
+                    if _scc is None or _scc < 0:
+                        _scc = (int(self._calc_emo_score_from_record(
+                            hist[sorted(hist.keys())[-1]])) if hist else 50)
+                    hist[_t8c] = {"pct": _real_map[_t8c]["pct"],
+                                  "close": _real_map[_t8c]["close"],
+                                  "emo": _scc, "zt": 0, "stage": ""}
+                    print(f"[大盘] ➕ 补今日 {_t8c}: "
+                          f"pct={_real_map[_t8c]['pct']:+.2f}%", flush=True)
+            except Exception as _e_bc:
+                print(f"[大盘] 补今日失败: {_e_bc}")
+
             # 构建完整 trend10_all
             sorted_dates = sorted(hist.keys())
             _all = []
@@ -3693,6 +3744,27 @@ class DapanMixin:
                     print(f"[大盘] 📈 akshare 真实日线: {len(_real_map)}天, 最新={max(_real_map.keys())}")
             except Exception as _e_real:
                 print(f"[大盘] akshare 拉真实日线失败: {_e_real}")
+
+            # ➕ 补今日（emo_history 常滞后一天）
+            try:
+                import datetime as _dtm2
+                _t8b = _dtm2.date.today().strftime("%Y%m%d")
+                if _t8b in _real_map and _t8b not in hist:
+                    _scb = None
+                    try:
+                        _scb = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _scb = None
+                    if _scb is None or _scb < 0:
+                        _scb = (int(self._calc_emo_score_from_record(
+                            hist[sorted(hist.keys())[-1]])) if hist else 50)
+                    hist[_t8b] = {"pct": _real_map[_t8b]["pct"],
+                                  "close": _real_map[_t8b]["close"],
+                                  "emo": _scb, "zt": 0, "stage": ""}
+                    print(f"[大盘] ➕ 补今日 {_t8b}: "
+                          f"pct={_real_map[_t8b]['pct']:+.2f}%", flush=True)
+            except Exception as _e_bt:
+                print(f"[大盘] 补今日失败: {_e_bt}")
 
             # 第二步: 合并 — real_map 的 pct 覆盖 hist 里的 0.0 假值
             sorted_dates = sorted(hist.keys())
@@ -22009,7 +22081,17 @@ AI 将基于实时市场数据生成深度分析报告
             self._market_detection_window = None
         dialog.protocol("WM_DELETE_WINDOW", on_close)
     def show_market_situation(self):
-        """全市场情况:获取当天A股市场情况"""
+        """🛰 全市场驾驶舱（新逻辑）：妖股+主线+资金+情绪+半小时类比+量化结论"""
+        try:
+            from ui.market_cockpit import show_market_cockpit
+            show_market_cockpit(self.root, app=self)
+            return
+        except Exception as e:
+            print(f"[驾驶舱] 启动失败，回退旧版全市场情况: {e}", flush=True)
+        self._show_market_situation_legacy()
+
+    def _show_market_situation_legacy(self):
+        """全市场情况(旧版):获取当天A股市场情况"""
         try:
             # 创建全市场情况窗口
             market_window = self._toplevel(self.root)
@@ -30269,8 +30351,11 @@ AI 将基于实时市场数据生成深度分析报告
                 return
             # 先检查有多少 pct 是 0
             zero_cnt = sum(1 for x in trend10 if abs(float(x.get("pct", 0) or 0)) < 0.001)
-            if zero_cnt == 0:
-                return  # 全是真实数据, 不用补
+            import datetime as _dtm0
+            _today8_0 = _dtm0.date.today().strftime("%Y%m%d")
+            _last8_0 = str(trend10[-1].get("full_date", "")).replace("-", "")[:8]
+            if zero_cnt == 0 and _last8_0 >= _today8_0:
+                return  # 全是真实数据且已包含今日, 不用补
 
             # 方案1: AKShare (优先)
             _real_map = {}
@@ -30323,6 +30408,33 @@ AI 将基于实时市场数据生成深度分析报告
                     _patched += 1
             if _patched > 0:
                 print(f"[大盘] 📈 snapshot 补真实日线: {_patched}/{len(trend10)} 天 pct 已覆盖")
+            # ➕ 今日缺失则用真实日线补上（emo_history/snapshot 常滞后一天）
+            try:
+                import datetime as _dtm
+                _t8 = _dtm.date.today().strftime("%Y%m%d")
+                _have = {str(d.get("full_date", "")).replace("-", "")[:8]
+                         for d in trend10}
+                if _t8 in _real_map and _t8 not in _have:
+                    _sc = None
+                    try:
+                        _sc = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _sc = None
+                    if _sc is None or _sc < 0:
+                        _sc = (int(float(trend10[-1].get("emo", 50) or 50))
+                               if trend10 else 50)
+                    _pt = {"full_date": _t8[:4] + "-" + _t8[4:6] + "-" + _t8[6:8],
+                           "date": _t8[4:6] + "/" + _t8[6:8],
+                           "pct": _real_map[_t8]["pct"], "emo": _sc, "zt": 0,
+                           "close": _real_map[_t8]["close"]}
+                    trend10.append(_pt)
+                    for _key in ("trend10_all", "trend10_full"):
+                        if isinstance(data.get(_key), list):
+                            data[_key].append(dict(_pt))
+                    print(f"[大盘] ➕ snapshot 补今日: pct={_pt['pct']:+.2f}%",
+                          flush=True)
+            except Exception as _e_t:
+                print(f"[大盘] 补今日失败: {_e_t}")
         except Exception as _e_patch:
             print(f"[大盘❌] snapshot 补 pct 失败: {_e_patch}")
 
@@ -30353,6 +30465,27 @@ AI 将基于实时市场数据生成深度分析报告
                         _real_map[_k8] = {"pct": _p, "close": _c}
             except Exception:
                 pass
+            # ➕ 补今日（emo_history 常滞后一天）
+            try:
+                import datetime as _dtm3
+                _t8c = _dtm3.date.today().strftime("%Y%m%d")
+                if _t8c in _real_map and _t8c not in hist:
+                    _scc = None
+                    try:
+                        _scc = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _scc = None
+                    if _scc is None or _scc < 0:
+                        _scc = (int(self._calc_emo_score_from_record(
+                            hist[sorted(hist.keys())[-1]])) if hist else 50)
+                    hist[_t8c] = {"pct": _real_map[_t8c]["pct"],
+                                  "close": _real_map[_t8c]["close"],
+                                  "emo": _scc, "zt": 0, "stage": ""}
+                    print(f"[大盘] ➕ 补今日 {_t8c}: "
+                          f"pct={_real_map[_t8c]['pct']:+.2f}%", flush=True)
+            except Exception as _e_bc:
+                print(f"[大盘] 补今日失败: {_e_bc}")
+
             # 构建完整 trend10_all
             sorted_dates = sorted(hist.keys())
             _all = []
@@ -30408,6 +30541,27 @@ AI 将基于实时市场数据生成深度分析报告
                     print(f"[大盘] 📈 akshare 真实日线: {len(_real_map)}天, 最新={max(_real_map.keys())}")
             except Exception as _e_real:
                 print(f"[大盘] akshare 拉真实日线失败: {_e_real}")
+
+            # ➕ 补今日（emo_history 常滞后一天）
+            try:
+                import datetime as _dtm2
+                _t8b = _dtm2.date.today().strftime("%Y%m%d")
+                if _t8b in _real_map and _t8b not in hist:
+                    _scb = None
+                    try:
+                        _scb = int(float(self._dapan_score_var.get()))
+                    except Exception:
+                        _scb = None
+                    if _scb is None or _scb < 0:
+                        _scb = (int(self._calc_emo_score_from_record(
+                            hist[sorted(hist.keys())[-1]])) if hist else 50)
+                    hist[_t8b] = {"pct": _real_map[_t8b]["pct"],
+                                  "close": _real_map[_t8b]["close"],
+                                  "emo": _scb, "zt": 0, "stage": ""}
+                    print(f"[大盘] ➕ 补今日 {_t8b}: "
+                          f"pct={_real_map[_t8b]['pct']:+.2f}%", flush=True)
+            except Exception as _e_bt:
+                print(f"[大盘] 补今日失败: {_e_bt}")
 
             # 第二步: 合并 — real_map 的 pct 覆盖 hist 里的 0.0 假值
             sorted_dates = sorted(hist.keys())
@@ -74166,6 +74320,17 @@ BIAS5 超买回落概率约 50%
 
             txt.tag_configure("highlight", background="#FFEBEE", foreground="#C62828", font=("Menlo", 14, "bold"))
             txt.config(state=tk.DISABLED)
+
+        # ── 🔥 游资 Tab（批量导入 Word/PDF + 按作者提取 Skill + 图形化） ──
+        try:
+            from ui.zuxun_hotmoney import build_hotmoney_tab
+            hot_frame = ttk.Frame(nb)
+            nb.add(hot_frame, text="🔥 游资")
+            build_hotmoney_tab(hot_frame, root=win)
+        except Exception as _e_hot:
+            import traceback as _tb_hot
+            _tb_hot.print_exc()
+            print(f"[📜祖训] 游资Tab加载失败: {_e_hot}", flush=True)
 
         # ── 9) 💬 实时咨询 Tab ──
         chat_frame = ttk.Frame(nb); nb.add(chat_frame, text="💬 实时咨询")

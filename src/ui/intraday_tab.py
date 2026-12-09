@@ -366,6 +366,8 @@ class IntradayTab:
                  bg="#E3F2FD", fg="#0D47A1").pack(side=tk.LEFT, padx=6)
         tk.Button(bar, text="🔄 刷新", bg="#FFFFFF", fg="black",
                   command=self._manual_refresh).pack(side=tk.RIGHT, padx=6)
+        tk.Button(bar, text="⛶ 放大", bg="#FFFFFF", fg="black",
+                  command=self._open_big_chart).pack(side=tk.RIGHT, padx=4)
         tk.Button(bar, text="❓ 做T技巧", bg="#FFFFFF", fg="#E65100",
                   command=self._show_tips).pack(side=tk.RIGHT, padx=4)
         self.status_var = tk.StringVar(value="")
@@ -558,7 +560,7 @@ class IntradayTab:
             return
         self._redraw()
         self.status_var.set(
-            f"✅ {data['date']} · {len(data['prices'])} 个分钟点")
+            f"✅ {data['date']} · {len(data['prices'])} 个分钟点 · 双击图表可放大")
 
     def _reload_cmp(self):
         if not self.code:
@@ -798,6 +800,40 @@ class IntradayTab:
                       bg="#FFFFFF", fg="black", padx=12,
                       command=cmd).pack(side=tk.RIGHT, padx=4)
 
+    def _open_big_chart(self):
+        """⛶ 双击/按钮：新窗口最大化显示分时图。"""
+        if not (self.data and self.data.get("prices")):
+            try:
+                self.status_var.set("暂无分时数据，先点「🔄 刷新」")
+            except Exception:
+                pass
+            return
+        try:
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+        except Exception:
+            return
+        w = tk.Toplevel(self.win)
+        w.title(f"⏱️ {self.name_var.get()} · 分时放大")
+        sw, sh = w.winfo_screenwidth(), w.winfo_screenheight()
+        w.geometry(f"{int(sw * 0.94)}x{int(sh * 0.9)}+"
+                   f"{int(sw * 0.03)}+{int(sh * 0.04)}")
+        w.configure(bg=_BG)
+        fig = Figure(figsize=(16, 9), dpi=100, facecolor=_BG)
+        canvas = FigureCanvasTkAgg(fig, w)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        # 临时把绘图目标切到弹窗，复用同一套 _redraw 布局
+        saved = (self.fig, self.canvas, self._axh, dict(self._sub_axes))
+        self.fig, self.canvas = fig, canvas
+        try:
+            self._redraw()
+            canvas.draw()
+        except Exception:
+            traceback.print_exc()
+        finally:
+            self.fig, self.canvas = saved[0], saved[1]
+            self._axh, self._sub_axes = saved[2], saved[3]
+
     def _on_canvas_click(self, event):
         try:
             if not getattr(event, "dblclick", False) or event.inaxes is None:
@@ -809,6 +845,8 @@ class IntradayTab:
                 if event.inaxes is ax:
                     self._open_sub_window(key)
                     return
+            # 双击主图空白/价格区域 → 最大化分时
+            self._open_big_chart()
         except Exception:
             traceback.print_exc()
 
@@ -1056,7 +1094,7 @@ class IntradayTab:
                 _hh_note = self._analog_note()
                 if _hh_note:
                     notes.insert(1 if notes else 0, _hh_note)
-            self.advice_var.set(rec + "\n" + "\n".join(notes))
+            self.advice_var.set(rec)
             try:
                 self.advice_lbl.config(fg=rec_color)
             except Exception:

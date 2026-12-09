@@ -239,7 +239,8 @@ def _setup_mpl_font():
         pass
 
 
-def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
+def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None,
+                   cost_data=None):
     """indicator 可为字符串或列表，最多同时显示 5 个附图指标。"""
     inds = ([indicator] if isinstance(indicator, str) else list(indicator))
     inds = [i for i in inds if i] or ["KDJ"]
@@ -452,6 +453,38 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None):
                 axi.text(.5, .5, f"缠论计算失败: {_e}",
                          transform=axi.transAxes, ha="center",
                          va="center", color=_DIM, fontsize=8)
+        elif ind.startswith("成本·"):
+            key = ind[3:]
+            cdf = (cost_data or {}).get(key)
+            if cdf is None or len(cdf) == 0:
+                axi.text(.5, .5, f"{key} 主力成本加载中…",
+                         transform=axi.transAxes, ha="center", va="center",
+                         color=_DIM, fontsize=8)
+            else:
+                try:
+                    from ui.chip_cost import compute_main_cost
+                except Exception:
+                    from src.ui.chip_cost import compute_main_cost
+                dd = cdf.tail(120).reset_index(drop=True)
+                cc = dd["close"].astype(float).values
+                _cost = compute_main_cost(
+                    dd["open"].values, dd["high"].values,
+                    dd["low"].values, cc,
+                    dd["volume"].values if "volume" in dd.columns
+                    else np.ones(len(dd)))
+                n = min(len(dd), len(d))
+                xi = np.arange(len(d) - n, len(d))
+                axi.plot(xi, cc[-n:], color="#90A4AE", lw=.8, alpha=.55,
+                         label="收盘")
+                axi.plot(xi, _cost["main"][-n:], color=_GOLD, lw=1.4,
+                         label="主力成本")
+                axi.fill_between(xi, _cost["lo90"][-n:],
+                                 _cost["hi90"][-n:], color=_GOLD,
+                                 alpha=.12, label="90%成本区")
+                axi.legend(loc="upper left", fontsize=6, ncol=3,
+                           framealpha=.15, facecolor=_PANEL,
+                           edgecolor="#30363d", labelcolor=_FG)
+                axi.set_ylabel("价格", color=_DIM, fontsize=7)
         elif ind == "主力成本":
             try:
                 from ui.chip_cost import compute_main_cost, plot_main_cost

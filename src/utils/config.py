@@ -95,7 +95,7 @@ except OSError:
 
 APP_CONFIG_FILE = os.path.join(_APP_CONFIG_DIR, "app_config.json")
 DEFAULT_APP_CONFIG = {
-    "window_title": "选对池塘钓对鱼,情绪下行就清仓 天时地利人和 金叉乖离背离 子攻现金流操生",
+    "window_title": "DEEPSEA",
     "font_size": 12,
     "title_color": "#000000"
 }

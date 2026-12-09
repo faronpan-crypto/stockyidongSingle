@@ -29,7 +29,7 @@ from http.server import HTTPServer, BaseHTTPRequestHandler
 PORT = 8787
 HOST = "127.0.0.1"   # 只接受本地
 RATE_PER_MIN = 30
-RATE_PER_DAY = 300
+RATE_PER_DAY = 1000
 
 # 转发目标 (OpenAI 兼容协议)
 PROVIDERS = {

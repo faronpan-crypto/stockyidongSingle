@@ -3865,6 +3865,33 @@ class BuildersMixin:
         ttk.Button(detail_button_frame, text="刷新数据", width=12, command=load_data).pack(side=tk.LEFT, padx=3)
         self._attach_window_controls(win)
 
+    def open_yaogu_scan(self):
+        """🐉 妖股扫描：多源抓取 + 聚合分析 + 评分。"""
+        try:
+            from ui.yaogu_scan import open_yaogu_scan
+            open_yaogu_scan(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("妖股扫描", f"打开失败：{e}")
+
+    def open_mainline_scan(self):
+        """🧭 主线扫描：与妖股同一套流程，按主线关键词采集。"""
+        try:
+            from ui.yaogu_scan import open_mainline_scan
+            open_mainline_scan(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("主线扫描", f"打开失败：{e}")
+
+    def _open_firework_scan(self):
+        """🎆 烟花撒网：股票池/核心概念/烟花网络 + 撒网名单。"""
+        try:
+            from ui.firework_scan import show_firework_scan
+            show_firework_scan(self.root, app=self)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("烟花撒网", f"打开失败：{e}")
+
     def _build_crawler_buttons(self, row1, row2):
         """从配置文件构建爬取按钮"""
         # 清空现有按钮

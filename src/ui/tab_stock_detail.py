@@ -5681,6 +5681,75 @@ class StockDetailMixin:
             ind_placeholder.pack(expand=True)
             _ind_cache = {}
 
+            # ═══ Tab5: 🧠 游资Skill检查 ═══
+            t_mid5 = tk.Frame(mid_nb, bg="#FAFAFA")
+            mid_nb.add(t_mid5, text="🧠 游资Skill检查")
+            _sk_font = {"v": 12}          # 默认比原来大 3 号，可调
+            sk_head = tk.Frame(t_mid5, bg="#FAFAFA")
+            sk_head.pack(fill=tk.X, padx=6, pady=(4, 1))
+            sk_title = tk.Label(sk_head, text="🧠 游资Skill检查",
+                                font=("", 15, "bold"),
+                                bg="#FAFAFA", fg="#6A1B9A")
+            sk_title.pack(side=tk.LEFT)
+            sk_lbl = tk.Label(sk_head, text="(等待左列选中)", font=("", 12),
+                              bg="#FAFAFA", fg="#999")
+            sk_lbl.pack(side=tk.LEFT, padx=6)
+            sk_btns = tk.Frame(t_mid5, bg="#FAFAFA")
+            sk_btns.pack(fill=tk.X, padx=6)
+            sk_list_box = tk.Frame(t_mid5, bg="#FAFAFA")
+            sk_list_box.pack(fill=tk.X, padx=6, pady=2)
+            sk_list_sb = ttk.Scrollbar(sk_list_box, orient=tk.VERTICAL)
+            sk_list = tk.Listbox(sk_list_box, selectmode=tk.EXTENDED,
+                                 height=6, font=("", 12), bg="#F3E5F5",
+                                 selectbackground="#CE93D8",
+                                 selectforeground="#4A148C",
+                                 activestyle="none",
+                                 yscrollcommand=sk_list_sb.set)
+            sk_list_sb.configure(command=sk_list.yview)
+            sk_list_sb.pack(side=tk.RIGHT, fill=tk.Y)
+            sk_list.pack(side=tk.LEFT, fill=tk.X, expand=True)
+            sk_hint_row = tk.Frame(t_mid5, bg="#FAFAFA")
+            sk_hint_row.pack(fill=tk.X, padx=6)
+            sk_hint = tk.Label(sk_hint_row,
+                               text="按住 Cmd / Shift 可多选；全部 Skill 都在列表里",
+                               font=("", 10), bg="#FAFAFA", fg="#9575CD")
+            sk_hint.pack(side=tk.LEFT)
+            sk_up = tk.Button(sk_hint_row, text="A+", font=("", 11, "bold"),
+                              bg="#FFFFFF", fg="black", relief=tk.FLAT,
+                              command=lambda: _set_sk_font(_sk_font["v"] + 1))
+            sk_up.pack(side=tk.RIGHT, padx=2)
+            sk_size_lbl = tk.Label(sk_hint_row, text="12",
+                                   font=("", 11), bg="#FAFAFA", fg="#6A1B9A")
+            sk_size_lbl.pack(side=tk.RIGHT, padx=2)
+            sk_dn = tk.Button(sk_hint_row, text="A-", font=("", 11, "bold"),
+                              bg="#FFFFFF", fg="black", relief=tk.FLAT,
+                              command=lambda: _set_sk_font(_sk_font["v"] - 1))
+            sk_dn.pack(side=tk.RIGHT, padx=2)
+            sk_result = scrolledtext.ScrolledText(
+                t_mid5, wrap=tk.WORD, font=("PingFang SC", 12),
+                bg="#FFFDF7", fg="#263238", padx=6, pady=4)
+            sk_result.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 4))
+            sk_result.insert("1.0", "👈 选中左列股票后，勾选要检查的游资 Skill\n"
+                                    "→ 自动按每个 Skill 的指标逐项判断\n"
+                                    "→ 默认选中最近 3 个 Skill")
+            sk_result.config(state=tk.DISABLED)
+            _skill_facts = {}
+
+            def _set_sk_font(v):
+                v = max(9, min(22, v))
+                _sk_font["v"] = v
+                sk_size_lbl.configure(text=str(v))
+                sk_list.configure(font=("", v))
+                sk_result.configure(font=("PingFang SC", v))
+                sk_result.tag_configure("h", font=("", v + 1, "bold"))
+                for _t in ("ok", "bad", "mid", "ev"):
+                    sk_result.tag_configure(_t, font=("", v))
+                for _b in (sk_up, sk_dn):
+                    _b.configure(font=("", v - 1, "bold"))
+                sk_title.configure(font=("", v + 3, "bold"))
+                sk_lbl.configure(font=("", v))
+                sk_hint.configure(font=("", max(9, v - 2)))
+
             # ── 右列: Notebook 4 tab (📈日K/🌊一目/📊附图/📐综合) ──
             right = tk.Frame(pw, bg="#FAFAFA"); pw.add(right, weight=6)
             right_nb = ttk.Notebook(right); right_nb.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
@@ -5873,6 +5942,9 @@ class StockDetailMixin:
                 for w in ind_frame.winfo_children(): w.destroy()
                 try:
                     kdf = self._fetch_ichimoku_kline_data(sina_code, period="daily", is_index=False)
+                    if kdf is not None:
+                        try: ind_cache[sina_code] = kdf
+                        except Exception: pass
                     if kdf is None or len(kdf) < 30:
                         tk.Label(ind_frame, text=f"{sname} K线数据不足，无法计算技术指标",
                                  font=("",11), bg="#FAFAFA", fg="#E53935").pack(expand=True)
@@ -6055,6 +6127,392 @@ class StockDetailMixin:
                     import traceback as _tb2; _tb2.print_exc()
                     tk.Label(ind_frame, text=f"❌ 计算失败: {_ie}", font=("",11), bg="#FAFAFA", fg="#E53935").pack(expand=True)
                     ind_lbl.configure(text="计算失败", fg="#E53935")
+
+            # ═══ 辅助: 🧠 游资 Skill 逐项检查 ═══
+            _skill_items = {"v": None}
+            _JUNK_TITLE = ("淘宝", "拼多多", "网盘", "日撸", "日赚", "月入",
+                           "副业", "引流", "电商", "傻瓜模式", "资源站",
+                           "资源群", "苹果日撸", "撸货")
+
+            def _load_skills():
+                if _skill_items["v"] is not None:
+                    return _skill_items["v"]
+                out = []
+                try:
+                    from data.db import DB_PATH
+                    conn = sqlite3.connect(DB_PATH)
+                    try:
+                        rows = conn.execute(
+                            "SELECT author, version, skill_content "
+                            "FROM zuxun_hotmoney_skills "
+                            "WHERE COALESCE(scope,'游资')='游资' "
+                            "ORDER BY id DESC").fetchall()
+                    except sqlite3.OperationalError:
+                        rows = conn.execute(
+                            "SELECT author, version, skill_content "
+                            "FROM zuxun_hotmoney_skills "
+                            "ORDER BY id DESC").fetchall()
+                    conn.close()
+                    out = [(a or "佚名", int(v or 1), c or "")
+                           for a, v, c in rows
+                           if (c or "").strip()
+                           and not any(k in (a or "") for k in _JUNK_TITLE)]
+                except Exception:
+                    out = []
+                _skill_items["v"] = out
+                return out
+
+            def _refresh_skill_picker(keep_sel=False):
+                items = _load_skills()
+                old = set(sk_list.curselection()) if keep_sel else set()
+                sk_list.delete(0, tk.END)
+                for a, v, c in items:
+                    sk_list.insert(tk.END, f"{a}  v{v}  ({len(c)}字)")
+                if old:
+                    for i in old:
+                        if i < len(items):
+                            sk_list.selection_set(i)
+                elif items:
+                    # 默认选中最像股票交易的 3 个 Skill
+                    def _stock_score(c):
+                        low = c.lower()
+                        return sum(1 for _nm, kws in _SKILL_RULES
+                                   if any(k.lower() in low for k in kws))
+                    ranked = sorted(range(len(items)),
+                                    key=lambda i: _stock_score(items[i][2]),
+                                    reverse=True)
+                    for i in [k for k in ranked if _stock_score(items[k][2]) > 0][:3]:
+                        sk_list.selection_set(i)
+
+            def _calc_skill_facts(sina):
+                if sina in _skill_facts:
+                    return _skill_facts[sina]
+                try:
+                    kdf = _ind_cache.get(sina)
+                    if kdf is None:
+                        kdf = self._fetch_ichimoku_kline_data(
+                            sina, period="daily", is_index=False)
+                        if kdf is not None:
+                            _ind_cache[sina] = kdf
+                    if kdf is None or len(kdf) < 30:
+                        return None
+                    cl = (kdf["收盘"] if "收盘" in kdf.columns
+                          else kdf["close"]).astype(float).values
+                    hi = (kdf["最高"] if "最高" in kdf.columns
+                          else kdf["high"]).astype(float).values
+                    lo = (kdf["最低"] if "最低" in kdf.columns
+                          else kdf["low"]).astype(float).values
+                    op = (kdf["开盘"] if "开盘" in kdf.columns
+                          else kdf["open"]).astype(float).values
+                    vol = None
+                    for _c in ("成交量", "volume", "vol"):
+                        if _c in kdf.columns:
+                            vol = kdf[_c].astype(float).values
+                            break
+                    n = len(cl)
+                    now = float(cl[-1])
+                    ma5 = float(_np.mean(cl[-5:]))
+                    ma10 = float(_np.mean(cl[-10:]))
+                    ma20 = float(_np.mean(cl[-20:]))
+                    if now > ma5 > ma10 > ma20:
+                        ma_trend = "多头排列"
+                    elif now < ma5 < ma10 < ma20:
+                        ma_trend = "空头排列"
+                    else:
+                        ma_trend = "交织震荡"
+                    try:
+                        d = _np.diff(cl)
+                        g = float(_np.mean(_np.where(d > 0, d, 0)[-14:]))
+                        l = float(_np.mean(_np.where(d < 0, -d, 0)[-14:]))
+                        rs = g / l if l > 0 else 100
+                        rsi = 100 - 100 / (1 + rs)
+                    except Exception:
+                        rsi = 50
+                    try:
+                        e12 = _np.zeros(n); e26 = _np.zeros(n)
+                        e12[0] = e26[0] = cl[0]
+                        for i in range(1, n):
+                            e12[i] = cl[i] * 2 / 13 + e12[i - 1] * 11 / 13
+                            e26[i] = cl[i] * 2 / 27 + e26[i - 1] * 25 / 27
+                        dif = e12 - e26
+                        dea = _np.zeros(n); dea[0] = dif[0]
+                        for i in range(1, n):
+                            dea[i] = dif[i] * 2 / 10 + dea[i - 1] * 8 / 10
+                        macd = float((dif[-1] - dea[-1]) * 2)
+                        dif_v, dea_v = float(dif[-1]), float(dea[-1])
+                    except Exception:
+                        dif_v = dea_v = macd = 0.0
+                    try:
+                        rsv = _np.full(n, 50.0)
+                        for i in range(8, n):
+                            hh = float(max(hi[i - 8:i + 1]))
+                            ll = float(min(lo[i - 8:i + 1]))
+                            rsv[i] = (cl[i] - ll) / (hh - ll) * 100 if hh > ll else 50
+                        k = _np.zeros(n); dd = _np.zeros(n)
+                        k[0] = dd[0] = 50
+                        for i in range(1, n):
+                            k[i] = rsv[i] / 3 + k[i - 1] * 2 / 3
+                            dd[i] = k[i] / 3 + dd[i - 1] * 2 / 3
+                        jj = 3 * k - 2 * dd
+                        k_v, d_v, j_v = float(k[-1]), float(dd[-1]), float(jj[-1])
+                    except Exception:
+                        k_v = d_v = j_v = 50.0
+                    std20 = float(_np.std(cl[-20:]))
+                    boll = ((now - (ma20 - 2 * std20)) / (4 * std20)
+                            if std20 > 0 else 0.5)
+                    boll = max(0.0, min(1.0, boll))
+                    vol_ratio = None
+                    if vol is not None and len(vol) >= 10:
+                        a5 = float(_np.mean(vol[-5:]))
+                        b5 = float(_np.mean(vol[-10:-5]))
+                        vol_ratio = a5 / b5 if b5 > 0 else None
+                    pct = (now / float(cl[-2]) - 1) * 100 if n >= 2 else 0.0
+                    gap = (float(op[-1]) / float(cl[-2]) - 1) * 100 if n >= 2 else 0.0
+                    limit3 = any(float(cl[-i]) / float(cl[-i - 1]) - 1 >= 0.095
+                                 for i in range(1, 4) if n > i)
+                    hh60 = float(max(hi[-60:])); ll60 = float(min(lo[-60:]))
+                    pos60 = ((now - ll60) / (hh60 - ll60) * 100
+                             if hh60 > ll60 else 50.0)
+                    facts = {
+                        "now": now, "ma5": ma5, "ma10": ma10, "ma20": ma20,
+                        "ma_trend": ma_trend, "rsi": rsi,
+                        "dif": dif_v, "dea": dea_v, "macd": macd,
+                        "k": k_v, "d": d_v, "j": j_v, "boll": boll,
+                        "vol_ratio": vol_ratio, "pct": pct, "gap": gap,
+                        "limit3": limit3, "pos60": pos60,
+                    }
+                    _skill_facts[sina] = facts
+                    return facts
+                except Exception:
+                    import traceback as _tb3; _tb3.print_exc()
+                    return None
+
+            def _rule_verdict(name, f):
+                """按指标给 (结论, 说明)。结论: 符合/中性/不符合/提示"""
+                if name == "均线趋势":
+                    if f["ma_trend"] == "多头排列":
+                        return "符合", "MA5>MA10>MA20，多头排列"
+                    if f["ma_trend"] == "空头排列":
+                        return "不符合", "MA5<MA10<MA20，空头排列"
+                    return "中性", "均线交织，方向待选择"
+                if name == "MACD":
+                    if f["dif"] > f["dea"] and f["macd"] > 0:
+                        return "符合", f"DIF{_sign(f['dif'])} 金叉，红柱 {f['macd']:+.3f}"
+                    if f["dif"] < f["dea"] and f["macd"] < 0:
+                        return "不符合", f"DIF{_sign(f['dif'])} 死叉，绿柱 {f['macd']:+.3f}"
+                    return "中性", f"DIF{_sign(f['dif'])}，动能待确认"
+                if name == "RSI":
+                    if 30 <= f["rsi"] <= 70:
+                        return "符合", f"RSI {f['rsi']:.0f}，处于健康区间"
+                    if f["rsi"] > 80:
+                        return "不符合", f"RSI {f['rsi']:.0f}，超买风险"
+                    if f["rsi"] < 20:
+                        return "中性", f"RSI {f['rsi']:.0f}，超卖待修复"
+                    return "中性", f"RSI {f['rsi']:.0f}，接近极值"
+                if name == "KDJ":
+                    if f["j"] < 100 and f["k"] > f["d"]:
+                        return "符合", f"K>{'D'}，J={f['j']:.0f} 未超买"
+                    if f["j"] > 100:
+                        return "不符合", f"J={f['j']:.0f}，短期过热"
+                    if f["k"] < f["d"]:
+                        return "不符合", f"K<D，J={f['j']:.0f}，走弱"
+                    return "中性", f"K={f['k']:.0f} D={f['d']:.0f}，震荡"
+                if name == "布林":
+                    if 0.2 <= f["boll"] <= 0.8:
+                        return "符合", f"布林位置 {f['boll']*100:.0f}%，中轨附近"
+                    if f["boll"] > 0.95:
+                        return "不符合", f"布林位置 {f['boll']*100:.0f}%，贴上轨压力"
+                    if f["boll"] < 0.05:
+                        return "中性", f"布林位置 {f['boll']*100:.0f}%，贴下轨待修复"
+                    return "中性", f"布林位置 {f['boll']*100:.0f}%"
+                if name == "量能":
+                    vr = f["vol_ratio"]
+                    if vr is None:
+                        return "提示", "无成交量数据，需人工看量比"
+                    if vr >= 1.2 and f["pct"] > 0:
+                        return "符合", f"近5日量比 {vr:.2f}，放量上涨"
+                    if vr >= 1.2 and f["pct"] < 0:
+                        return "不符合", f"近5日量比 {vr:.2f}，放量下跌"
+                    if vr < 0.8 and f["pct"] > 0:
+                        return "中性", f"近5日量比 {vr:.2f}，缩量上涨"
+                    return "中性", f"近5日量比 {vr:.2f}，量能平稳"
+                if name == "涨停/打板":
+                    if f["limit3"]:
+                        return "符合", "近 3 日内有涨停，具备打板/接力环境"
+                    return "不符合", "近 3 日无涨停，打板条件不足"
+                if name == "高开/竞价":
+                    if f["gap"] > 1:
+                        return "符合", f"今日高开 {f['gap']:+.2f}%"
+                    if f["gap"] < -1:
+                        return "不符合", f"今日低开 {f['gap']:+.2f}%"
+                    return "中性", f"今日平开 {f['gap']:+.2f}%"
+                if name == "回踩/低吸":
+                    d5 = abs(f["now"] - f["ma5"]) / f["ma5"] * 100
+                    d10 = abs(f["now"] - f["ma10"]) / f["ma10"] * 100
+                    if min(d5, d10) <= 3:
+                        return "符合", f"距5日线 {d5:.1f}% / 10日线 {d10:.1f}%，贴近可低吸"
+                    if f["now"] < f["ma20"]:
+                        return "不符合", "已跌破 20 日线，回踩承接失效"
+                    return "中性", f"距5日线 {d5:.1f}%，未到理想低吸位"
+                return "中性", ""
+
+            def _sign(v):
+                return "↑" if v > 0 else "↓"
+
+            _SKILL_RULES = [
+                ("均线趋势", ("均线", "多头", "空头", "5日", "10日", "20日",
+                              "趋势", "排列")),
+                ("MACD", ("macd", "金叉", "死叉", "动能", "红柱", "绿柱")),
+                ("RSI", ("rsi", "超买", "超卖", "强弱")),
+                ("KDJ", ("kdj", "j值", "钝化")),
+                ("布林", ("布林", "boll", "上轨", "下轨", "中轨")),
+                ("量能", ("放量", "缩量", "量能", "成交额", "换手", "量比")),
+                ("涨停/打板", ("涨停", "首板", "连板", "打板", "封板")),
+                ("高开/竞价", ("高开", "低开", "竞价", "集合竞价")),
+                ("回踩/低吸", ("回踩", "低吸", "承接", "支撑", "低吸位")),
+            ]
+
+            def _evidence(content, kws):
+                for ln in content.splitlines():
+                    s = ln.strip()
+                    if len(s) >= 4 and any(k.lower() in s.lower() for k in kws):
+                        return s[:60]
+                return ""
+
+            def _run_skill_check(force=False):
+                sel = sk_list.curselection()
+                sina = _state.get("sina")
+                sname = _state.get("name", "")
+                if not sina:
+                    sk_lbl.configure(text="请先选中左列股票", fg="#E53935")
+                    try: win.bell()
+                    except Exception: pass
+                    return
+                if force and sina:
+                    _skill_facts.pop(sina, None)
+                    try: _ind_cache.pop(sina, None)
+                    except Exception: pass
+                sk_lbl.configure(text="检查中…", fg="#6A1B9A")
+                try: sk_lbl.update_idletasks()
+                except Exception: pass
+                items = _load_skills()
+                if not items:
+                    sk_result.config(state=tk.NORMAL)
+                    sk_result.delete("1.0", tk.END)
+                    sk_result.insert(
+                        "1.0", "未找到游资 Skill。\n请先到「📜 A股祖训 → 🔥 游资」\n"
+                               "导入文章并提取 Skill，再回来检查。")
+                    sk_result.config(state=tk.DISABLED)
+                    sk_lbl.configure(text="无 Skill", fg="#E53935")
+                    return
+                if not sel:
+                    sk_lbl.configure(text="请至少勾选 1 个 Skill", fg="#E53935")
+                    return
+                f = _calc_skill_facts(sina)
+                if not f:
+                    sk_lbl.configure(text="K线数据不足，无法判断", fg="#E53935")
+                    return
+                sk_result.config(state=tk.NORMAL)
+                sk_result.delete("1.0", tk.END)
+                for tag, col in (("h", "#4A148C"), ("ok", "#2E7D32"),
+                                 ("bad", "#C62828"), ("mid", "#757575"),
+                                 ("ev", "#8D6E63")):
+                    _fs = _sk_font["v"]
+                    sk_result.tag_configure(
+                        tag, foreground=col,
+                        font=("", _fs + 1, "bold") if tag == "h"
+                        else ("", _fs))
+                total_ok = total_bad = 0
+                for n, i in enumerate(sel, 1):
+                    if i >= len(items):
+                        continue
+                    author, ver, content = items[i]
+                    low = content.lower()
+                    matched = [(nm, kws) for nm, kws in _SKILL_RULES
+                               if any(k.lower() in low for k in kws)]
+                    fallback = len(matched) < 2
+                    if fallback:
+                        matched = _SKILL_RULES[:6]
+                    ok = bad = mid = 0
+                    rows = []
+                    for nm, kws in matched:
+                        v, txt = _rule_verdict(nm, f)
+                        if v == "符合":
+                            ok += 1; ico = "✅"
+                        elif v == "不符合":
+                            bad += 1; ico = "❌"
+                        elif v == "提示":
+                            ico = "ℹ️"
+                        else:
+                            mid += 1; ico = "⚪"
+                        rows.append((ico, nm, txt, v))
+                    total_ok += ok; total_bad += bad
+                    tot = ok + bad + mid
+                    score = (ok + mid * 0.5) / tot * 100 if tot else 0
+                    level = ("高度契合" if score >= 75 else
+                             "部分契合" if score >= 50 else "契合度低")
+                    title = (f"[{n}/{len(sel)}] {author} v{ver}"
+                             f"　{level} {score:.0f}%\n")
+                    sk_result.insert(tk.END, title, "h")
+                    sk_result.insert(
+                        tk.END, f"　符合 {ok} / 中性 {mid} / 不符合 {bad}"
+                                + ("　(按通用技术面)\n" if fallback else "\n"),
+                        "mid")
+                    for ico, nm, txt, v in rows:
+                        tag = ("ok" if v == "符合" else
+                               "bad" if v == "不符合" else "mid")
+                        sk_result.insert(tk.END, f"  {ico} {nm}：{txt}\n", tag)
+                    ev = _evidence(content, [k for _nm, kws in matched
+                                             for k in kws])
+                    if ev:
+                        sk_result.insert(tk.END, f"  📖 依据：{ev}\n", "ev")
+                    sk_result.insert(tk.END, "  " + "─" * 22 + "\n", "mid")
+                sk_result.insert(
+                    tk.END, f"\n📊 {sname} 汇总：符合 {total_ok} 项 / "
+                            f"不符合 {total_bad} 项\n"
+                            f"⚠ 仅为规则化技术对照，不构成投资建议",
+                    "mid")
+                sk_result.config(state=tk.DISABLED)
+                sk_lbl.configure(
+                    text=f"{sname} · {len(sel)}/{len(items)}个 · "
+                         f"{time.strftime('%H:%M')} 已检查", fg="#333")
+
+            def _safe_check(force=False):
+                try:
+                    _run_skill_check(force)
+                except Exception as _se:
+                    import traceback as _tb4; _tb4.print_exc()
+                    sk_result.config(state=tk.NORMAL)
+                    sk_result.delete("1.0", tk.END)
+                    sk_result.insert("1.0", f"❌ 检查失败：{_se}\n"
+                                            "请把控制台报错发我，或点「刷新列表」重试")
+                    sk_result.config(state=tk.DISABLED)
+                    sk_lbl.configure(text="检查失败", fg="#E53935")
+
+            tk.Button(sk_btns, text="▶ 开始检查", bg="#FFFFFF", fg="black",
+                      font=("", 12, "bold"), relief=tk.FLAT,
+                      command=lambda: _safe_check(True)).pack(
+                side=tk.LEFT, padx=2, pady=2)
+            tk.Button(sk_btns, text="全选", bg="#FFFFFF", fg="black",
+                      font=("", 12), relief=tk.FLAT,
+                      command=lambda: sk_list.selection_set(0, tk.END)
+                      ).pack(side=tk.LEFT, padx=2)
+            tk.Button(sk_btns, text="清空", bg="#FFFFFF", fg="black",
+                      font=("", 12), relief=tk.FLAT,
+                      command=lambda: sk_list.selection_clear(0, tk.END)
+                      ).pack(side=tk.LEFT, padx=2)
+            tk.Button(sk_btns, text="刷新列表", bg="#FFFFFF", fg="black",
+                      font=("", 12), relief=tk.FLAT,
+                      command=lambda: _refresh_skill_picker()
+                      ).pack(side=tk.LEFT, padx=2)
+            _refresh_skill_picker()
+
+            def _fill_skill_check(sina, sname):
+                _state["sina"] = sina
+                _state["name"] = sname
+                if _skill_items["v"] is None:
+                    _refresh_skill_picker()
+                _safe_check()
 
             # ═══ 辅助: 右列 Notebook 4 tab 绘图 (📈日K / 🌊一目 / 📊附图 / 📐综合) ═══
             def _build_right_kline(right_nb, sina_code, sname, _np_m, Fig, FCA, _gs_m):
@@ -6283,6 +6741,7 @@ class StockDetailMixin:
                 _fill_block(block_frame, block_lbl, block_placeholder, _block_cache, sina, sname)
                 win.update_idletasks()
                 _fill_indicator(ind_frame, ind_lbl, ind_placeholder, _ind_cache, sina, sname)
+                _fill_skill_check(sina, sname)
                 _state["sina"] = sina
                 import matplotlib; matplotlib.use("TkAgg")
                 from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg

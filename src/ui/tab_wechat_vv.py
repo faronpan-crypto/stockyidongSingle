@@ -12,12 +12,14 @@
 """
 import json
 import os
+import re
 import sqlite3 as _sql3
 import threading
 import tkinter as tk
 import tkinter.ttk as ttk
 import webbrowser
 from datetime import datetime
+from tkinter import filedialog, messagebox
 
 from data.db import DB_PATH, ensure_wechat_vv_tables
 
@@ -138,6 +140,138 @@ def _manual_add_article(author_id: int, title: str, content: str, url: str = "",
                 (author_id, author_id))
     conn.commit(); conn.close()
     return True
+
+
+# ═══════════════════════════════════════════════════════════════
+#  📥 文档读取 / 📤 Word、PDF 导出
+# ═══════════════════════════════════════════════════════════════
+
+_DOC_EXTS = (".docx", ".doc", ".pdf", ".txt", ".md", ".markdown")
+
+
+def _read_docx_text(path: str) -> str:
+    from docx import Document
+    doc = Document(path)
+    parts = [p.text.strip() for p in doc.paragraphs if p.text.strip()]
+    for tb in doc.tables:  # 表格按行拼接，避免丢内容
+        for row in tb.rows:
+            cells = [c.text.strip() for c in row.cells]
+            if any(cells):
+                parts.append(" | ".join(cells))
+    return "\n".join(parts)
+
+
+def _read_pdf_text(path: str) -> str:
+    from pypdf import PdfReader
+    reader = PdfReader(path)
+    parts = []
+    for pg in reader.pages:
+        try:
+            parts.append(pg.extract_text() or "")
+        except Exception:
+            continue
+    return "\n".join(parts)
+
+
+def _read_plain_text(path: str) -> str:
+    for enc in ("utf-8", "gb18030", "utf-16"):
+        try:
+            with open(path, "r", encoding=enc) as f:
+                return f.read()
+        except Exception:
+            continue
+    with open(path, "r", encoding="utf-8", errors="ignore") as f:
+        return f.read()
+
+
+def read_document(path: str) -> str:
+    """读取 Word / PDF / TXT / MD 为纯文本。"""
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".docx":
+        return _read_docx_text(path)
+    if ext == ".pdf":
+        return _read_pdf_text(path)
+    if ext in (".txt", ".md", ".markdown"):
+        return _read_plain_text(path)
+    if ext == ".doc":
+        import subprocess
+        r = subprocess.run(["textutil", "-convert", "txt", "-stdout", path],
+                           capture_output=True, timeout=60)
+        if r.returncode == 0:
+            return r.stdout.decode("utf-8", "ignore")
+        raise RuntimeError("无法读取 .doc，请先另存为 .docx")
+    raise RuntimeError(f"不支持的格式: {ext or '未知'}")
+
+
+def guess_doc_title(path: str, text: str) -> str:
+    """标题优先取文件名，过短/无意义时回退到正文首行。"""
+    base = os.path.splitext(os.path.basename(path))[0].strip()
+    generic = ("文档", "未命名", "untitled", "新建", "草稿")
+    if len(base) >= 5 and not any(base.lower().startswith(g) for g in generic):
+        return base[:120]
+    for ln in (text or "").splitlines():
+        ln = ln.strip()
+        if 4 <= len(ln) <= 60:
+            return ln
+    return base or "未命名文档"
+
+
+def export_rows_to_docx(path: str, author: str, rows) -> int:
+    """rows: [(title, content, publish_time), ...] → 单个 Word 文件。"""
+    from docx import Document
+    from docx.shared import Pt
+    doc = Document()
+    style = doc.styles["Normal"]
+    style.font.size = Pt(11)
+    for idx, (title, content, pt) in enumerate(rows):
+        doc.add_heading(title or "未命名文章", level=1)
+        meta = doc.add_paragraph(f"{author} · {pt or ''}")
+        meta.runs[0].italic = True
+        for para in (content or "").splitlines():
+            para = para.strip()
+            if para:
+                doc.add_paragraph(para)
+        if idx < len(rows) - 1:
+            doc.add_page_break()
+    doc.save(path)
+    return len(rows)
+
+
+def export_rows_to_pdf(path: str, author: str, rows) -> int:
+    """rows: [(title, content, publish_time), ...] → 单个 PDF 文件（中文字体）。"""
+    from xml.sax.saxutils import escape
+    from reportlab.lib.enums import TA_LEFT
+    from reportlab.lib.pagesizes import A4
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.pdfbase import pdfmetrics
+    from reportlab.pdfbase.cidfonts import UnicodeCIDFont
+    from reportlab.platypus import (PageBreak, Paragraph, SimpleDocTemplate,
+                                    Spacer)
+    pdfmetrics.registerFont(UnicodeCIDFont("STSong-Light"))
+    title_style = ParagraphStyle("vv_title", fontName="STSong-Light",
+                                 fontSize=17, leading=24, spaceAfter=4,
+                                 alignment=TA_LEFT)
+    meta_style = ParagraphStyle("vv_meta", fontName="STSong-Light",
+                                fontSize=9, leading=14,
+                                textColor="#666666", spaceAfter=8)
+    body_style = ParagraphStyle("vv_body", fontName="STSong-Light",
+                                fontSize=11, leading=19, spaceAfter=5)
+    story = []
+    for idx, (title, content, pt) in enumerate(rows):
+        story.append(Paragraph(escape(title or "未命名文章"), title_style))
+        story.append(Paragraph(escape(f"{author} · {pt or ''}"), meta_style))
+        story.append(Spacer(1, 4))
+        for para in (content or "").splitlines():
+            para = para.strip()
+            if para:
+                story.append(Paragraph(escape(para), body_style))
+        if idx < len(rows) - 1:
+            story.append(PageBreak())
+    SimpleDocTemplate(path, pagesize=A4, leftMargin=18 * mm,
+                      rightMargin=18 * mm, topMargin=16 * mm,
+                      bottomMargin=16 * mm).build(story)
+    return len(rows)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -411,6 +545,15 @@ def build_wechat_vv_tab(parent, root=None, app=None):
     ttk.Button(art_top, text="🗑️删", width=5, command=lambda: _delete_article()).pack(side=tk.RIGHT, padx=1)
     ttk.Button(art_top, text="✏️编辑", width=5, command=lambda: _edit_article()).pack(side=tk.RIGHT, padx=1)
     ttk.Button(art_top, text="🔗开原文", width=8, command=lambda: _open_article_url()).pack(side=tk.RIGHT, padx=1)
+    tk.Button(art_top, text="📥 导入Word/PDF", width=14, bg="#FFFFFF", fg="black", activebackground="#F5F5F5",
+              highlightbackground="#2E7D32", highlightthickness=2, bd=1, font=("", 10, "bold"),
+              relief=tk.FLAT, cursor="hand2", command=lambda: _batch_import()).pack(side=tk.RIGHT, padx=1)
+    tk.Button(art_top, text="📤 PDF", width=7, bg="#FFFFFF", fg="black", activebackground="#F5F5F5",
+              highlightbackground="#C62828", highlightthickness=2, bd=1, font=("", 10),
+              relief=tk.FLAT, cursor="hand2", command=lambda: _export_pdf()).pack(side=tk.RIGHT, padx=1)
+    tk.Button(art_top, text="📤 Word", width=8, bg="#FFFFFF", fg="black", activebackground="#F5F5F5",
+              highlightbackground="#1565C0", highlightthickness=2, bd=1, font=("", 10),
+              relief=tk.FLAT, cursor="hand2", command=lambda: _export_word()).pack(side=tk.RIGHT, padx=1)
 
     art_cols = ("id", "title", "time", "preview")
     art_tree = ttk.Treeview(tab_arts, columns=art_cols, show="headings", height=18)
@@ -839,6 +982,165 @@ def build_wechat_vv_tab(parent, root=None, app=None):
         row = cur.fetchone(); conn.close()
         if row and row[0] and row[0].startswith("http"):
             webbrowser.open(row[0], new=2)
+
+    # ═══════════════════════════════════════════════════════
+    #  📤 导出 Word / PDF  +  📥 批量导入
+    # ═══════════════════════════════════════════════════════
+    def _collect_export_rows():
+        """返回 (大V名称, [(标题, 正文, 时间), ...])；有勾选则只导选中。"""
+        if not _state["author_id"]:
+            messagebox.showwarning("提示", "请先选择左侧大V", parent=root)
+            return None, []
+        conn = _get_conn(); cur = conn.cursor()
+        cur.execute("SELECT name FROM wechat_vv_authors WHERE id=?", (_state["author_id"],))
+        author = (cur.fetchone() or [""])[0] or "大V"
+        sel = art_tree.selection()
+        rows = []
+        if sel:
+            for iid in art_tree.get_children():
+                if iid not in sel:
+                    continue
+                aid = art_tree.item(iid, "values")[0]
+                cur.execute("SELECT title, content, publish_time FROM wechat_vv_articles WHERE id=?", (aid,))
+                r = cur.fetchone()
+                if r:
+                    rows.append((r[0], r[1] or "", r[2] or ""))
+        else:
+            cur.execute(
+                "SELECT title, content, publish_time FROM wechat_vv_articles "
+                "WHERE author_id=? ORDER BY publish_time DESC, id DESC",
+                (_state["author_id"],)
+            )
+            rows = [(t, c or "", pt or "") for t, c, pt in cur.fetchall()]
+        conn.close()
+        return author, rows
+
+    def _export_word():
+        author, rows = _collect_export_rows()
+        if not rows:
+            messagebox.showinfo("提示", "没有可导出的文章", parent=root)
+            return
+        safe_author = re.sub(r'[\\/:*?"<>|]', "_", author)
+        path = filedialog.asksaveasfilename(
+            parent=root, title=f"导出 {len(rows)} 篇为 Word", defaultextension=".docx",
+            initialfile=f"{safe_author}-文章-{datetime.now():%Y%m%d}.docx",
+            filetypes=[("Word 文档", "*.docx")])
+        if not path:
+            return
+        try:
+            root.config(cursor="watch"); root.update_idletasks()
+            n = export_rows_to_docx(path, author, rows)
+            messagebox.showinfo("✅ 导出成功", f"已导出 {n} 篇到:\n{path}", parent=root)
+        except Exception as e:
+            messagebox.showerror("❌ 导出失败", str(e), parent=root)
+        finally:
+            root.config(cursor="")
+
+    def _export_pdf():
+        author, rows = _collect_export_rows()
+        if not rows:
+            messagebox.showinfo("提示", "没有可导出的文章", parent=root)
+            return
+        safe_author = re.sub(r'[\\/:*?"<>|]', "_", author)
+        path = filedialog.asksaveasfilename(
+            parent=root, title=f"导出 {len(rows)} 篇为 PDF", defaultextension=".pdf",
+            initialfile=f"{safe_author}-文章-{datetime.now():%Y%m%d}.pdf",
+            filetypes=[("PDF 文件", "*.pdf")])
+        if not path:
+            return
+        try:
+            root.config(cursor="watch"); root.update_idletasks()
+            n = export_rows_to_pdf(path, author, rows)
+            messagebox.showinfo("✅ 导出成功", f"已导出 {n} 篇到:\n{path}", parent=root)
+        except Exception as e:
+            messagebox.showerror("❌ 导出失败", str(e), parent=root)
+        finally:
+            root.config(cursor="")
+
+    def _batch_import():
+        if not _state["author_id"]:
+            messagebox.showwarning("提示", "请先选择左侧大V\n（可先新建一个「知识库」大V再导入）", parent=root)
+            return
+        paths = filedialog.askopenfilenames(
+            parent=root, title="批量导入 Word / PDF / TXT（可多选）",
+            filetypes=[("文档", "*.docx *.doc *.pdf *.txt *.md"),
+                       ("Word", "*.docx *.doc"), ("PDF", "*.pdf"),
+                       ("文本", "*.txt *.md"), ("全部", "*.*")])
+        if not paths:
+            return
+        author_id = _state["author_id"]
+        total = len(paths)
+
+        dlg = tk.Toplevel(root)
+        dlg.title("📥 批量导入中")
+        dlg.geometry("460x150")
+        dlg.transient(root); dlg.grab_set()
+        dlg.resizable(False, False)
+        tk.Label(dlg, text=f"目标大V: {auth_tree.item(auth_tree.selection()[0], 'values')[1] if auth_tree.selection() else ''}",
+                 font=("", 11, "bold")).pack(anchor="w", padx=12, pady=(10, 2))
+        status_var = tk.StringVar(value=f"0 / {total}")
+        tk.Label(dlg, textvariable=status_var, font=("", 10), fg="#1565C0").pack(anchor="w", padx=12)
+        prog = ttk.Progressbar(dlg, maximum=total, length=420)
+        prog.pack(padx=12, pady=8)
+
+        def _tick(i, name):
+            prog["value"] = i
+            status_var.set(f"{i} / {total}  {name[:36]}")
+
+        def _done(ok, skip, fail, errs):
+            dlg.destroy()
+            _refresh_authors()
+            # 刷新后重新选中原大V，保证右侧文章列表立即看到导入结果
+            for iid in auth_tree.get_children():
+                if auth_tree.item(iid, "values")[0] == author_id:
+                    auth_tree.selection_set(iid); auth_tree.see(iid)
+                    break
+            _on_author_select()
+            msg = f"✅ 导入完成\n\n成功: {ok} 篇\n重复跳过: {skip} 篇\n失败: {fail} 篇"
+            if errs:
+                msg += "\n\n失败明细:\n" + "\n".join(errs[:6])
+            messagebox.showinfo("📥 批量导入", msg, parent=root)
+
+        def _bg():
+            ok = skip = fail = 0
+            errs = []
+            conn = _get_conn(); cur = conn.cursor()
+            try:
+                for i, p in enumerate(paths, 1):
+                    name = os.path.basename(p)
+                    try:
+                        text = read_document(p)
+                        if len(re.sub(r"\s", "", text or "")) < 20:
+                            raise RuntimeError("未提取到文本（扫描版PDF需先OCR）")
+                        title = guess_doc_title(p, text)
+                        cur.execute(
+                            "SELECT 1 FROM wechat_vv_articles WHERE author_id=? AND title=?",
+                            (author_id, title))
+                        if cur.fetchone():
+                            skip += 1
+                        else:
+                            pt = datetime.fromtimestamp(
+                                os.path.getmtime(p)).strftime("%Y-%m-%d")
+                            cur.execute(
+                                "INSERT INTO wechat_vv_articles "
+                                "(author_id, title, content, url, publish_time) "
+                                "VALUES (?, ?, ?, '', ?)",
+                                (author_id, title, text.strip(), pt))
+                            ok += 1
+                    except Exception as e:
+                        fail += 1
+                        errs.append(f"{name}: {str(e)[:50]}")
+                    root.after(0, lambda i=i, name=name: _tick(i, name))
+                cur.execute(
+                    "UPDATE wechat_vv_authors SET article_count="
+                    "(SELECT COUNT(*) FROM wechat_vv_articles WHERE author_id=?) WHERE id=?",
+                    (author_id, author_id))
+                conn.commit()
+            finally:
+                conn.close()
+            root.after(0, lambda: _done(ok, skip, fail, errs))
+
+        threading.Thread(target=_bg, daemon=True).start()
 
     # ═══════════════════════════════════════════════════════
     #  🕷️ 爬取当前大V

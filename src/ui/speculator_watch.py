@@ -3166,11 +3166,28 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
 
     fig_frame = tk.Frame(dlg, bg="#0D0D0D"); fig_frame.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
 
-    def _do_plot():
-        df = _fetch_daily_ohlcv(sina_code)
+    _fetched = {}
+
+    def _prepare():
+        _fetched["df"] = _fetch_daily_ohlcv(sina_code)
+
+    def _poll():
+        if "df" in _fetched:
+            _do_plot(_fetched["df"])
+        elif dlg.winfo_exists():
+            dlg.after(120, _poll)
+
+    def _do_plot(df):
         if df is None or len(df) < 60:
-            dlg.after(0, lambda: status_var.set("❌ 数据不足 (需 ≥ 60 根K)"))
+            status_var.set("❌ 数据不足 (需 ≥ 60 根K)")
             return
+        try:
+            import matplotlib
+            matplotlib.rcParams["font.sans-serif"] = [
+                "PingFang SC", "Arial Unicode MS", "Heiti TC"]
+            matplotlib.rcParams["axes.unicode_minus"] = False
+        except Exception:
+            pass
 
         highs = df["high"].values
         lows = df["low"].values
@@ -3188,8 +3205,10 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
         n = len(closes)
         x = np.arange(n)
         width = 0.7
-        colors = ["#EF5350" if closes[i] >= df["open"].values[i] else "#66BB6A" for i in range(n)]
-        ax1.bar(x, closes - df["open"].values[i], bottom=df["open"].values[i],
+        opens = df["open"].values
+        colors = ["#EF5350" if closes[k] >= opens[k] else "#66BB6A"
+                  for k in range(n)]
+        ax1.bar(x, closes - opens, bottom=opens,
                 width=width, color=colors, edgecolor=colors, linewidth=0.5)
         ax1.vlines(x, lows, highs, colors=colors, linewidth=0.5)
 
@@ -3262,7 +3281,8 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
         canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
     import threading
-    threading.Thread(target=_do_plot, daemon=True).start()
+    threading.Thread(target=_prepare, daemon=True).start()
+    dlg.after(120, _poll)
 
 
 def _get_first_stock_sina(win, idx):

@@ -25,6 +25,33 @@ _POOL_CACHE: dict[str, tuple] = {}
 _POOL_TTL = 900
 _LOCK = threading.Lock()
 
+# 指数/ETF 主力成本可选标的：(代码, 类型)
+COST_OPTIONS = {
+    "上证指数": ("000001", "index"),
+    "深证成指": ("399001", "index"),
+    "创业板指": ("399006", "index"),
+    "沪深300": ("000300", "index"),
+    "上证50": ("000016", "index"),
+    "中证500": ("000905", "index"),
+    "中证1000": ("000852", "index"),
+    "中证2000": ("932000", "index"),
+    "科创50": ("000688", "index"),
+    "510300 沪深300ETF": ("510300", "etf"),
+    "510050 上证50ETF": ("510050", "etf"),
+    "510500 中证500ETF": ("510500", "etf"),
+    "512100 中证1000ETF": ("512100", "etf"),
+    "159915 创业板ETF": ("159915", "etf"),
+    "588000 科创50ETF": ("588000", "etf"),
+    "512880 证券ETF": ("512880", "etf"),
+    "512480 半导体ETF": ("512480", "etf"),
+    "515790 光伏ETF": ("515790", "etf"),
+    "512690 酒ETF": ("512690", "etf"),
+    "512010 医药ETF": ("512010", "etf"),
+    "512660 军工ETF": ("512660", "etf"),
+    "512800 银行ETF": ("512800", "etf"),
+    "513050 中概互联网ETF": ("513050", "etf"),
+}
+
 
 class KlineTab:
     def __init__(self, parent, win, app=None):
@@ -39,6 +66,9 @@ class KlineTab:
         self.pool_data = {}
         self.pool_busy = set()
         self.extras = []
+        self.cost_items = []
+        self.cost_data = {}
+        self.cost_busy = set()
         self.ind_vars = {}
         self.refresh_cb = None
         self.open_quant_cb = None
@@ -94,6 +124,20 @@ class KlineTab:
         self.chips_var = tk.StringVar(value="已加: 无")
         tk.Label(bar2, textvariable=self.chips_var, font=("", 9),
                  bg="#E3F2FD", fg="#E65100").pack(side=tk.LEFT, padx=8)
+
+        bar2b = tk.Frame(parent, bg="#E3F2FD")
+        bar2b.pack(fill=tk.X, padx=6, pady=(0, 4))
+        tk.Label(bar2b, text="指数/ETF 主力成本:", bg="#E3F2FD",
+                 font=("", 10)).pack(side=tk.LEFT, padx=(6, 2))
+        self.cost_var = tk.StringVar(value="沪深300")
+        ttk.Combobox(bar2b, textvariable=self.cost_var, state="readonly",
+                     values=list(COST_OPTIONS), width=20).pack(
+            side=tk.LEFT, padx=4)
+        tk.Button(bar2b, text="＋ 添加/移除", bg="#FFFFFF", fg="black",
+                  command=self._toggle_cost).pack(side=tk.LEFT, padx=3)
+        self.cost_chips = tk.StringVar(value="已加成本: 无")
+        tk.Label(bar2b, textvariable=self.cost_chips, font=("", 9),
+                 bg="#E3F2FD", fg="#6A1B9A").pack(side=tk.LEFT, padx=8)
 
         bar3 = tk.Frame(parent, bg="#E8F5E9")
         bar3.pack(fill=tk.X, padx=6, pady=(0, 4))
@@ -285,11 +329,13 @@ class KlineTab:
                 from src.ui.ene_watch import draw_ene_chart
             inds = [k for k, v in self.ind_vars.items() if v.get()]
             inds += [lbl for lbl, _ in self.extras]
+            inds += [f"成本·{l}" for l in self.cost_items]
             if not inds:
                 inds = ["KDJ"]
             title = (f"{self.name or ''}（{self.code or ''}）· 日K · "
                      f"ENE(25,6,6)")
-            draw_ene_chart(self.fig, self.df, inds, title, self.pool_data)
+            draw_ene_chart(self.fig, self.df, inds, title, self.pool_data,
+                           cost_data=self.cost_data)
             self.canvas.draw()
             # 双击附图 → 放大弹窗（每次重绘重新绑定，避免重复回调）
             try:
@@ -327,7 +373,7 @@ class KlineTab:
             self.extras = [e for e in self.extras if e[0] not in tags]
         else:
             base = sum(1 for v in self.ind_vars.values() if v.get())
-            if base + len(self.extras) + len(tags) > 5:
+            if base + len(self.extras) + len(self.cost_items) + len(tags) > 5:
                 self.status_var.set("⚠️ 附图已满(最多5个)，请先移除")
                 return
             for t in tags:
@@ -373,6 +419,57 @@ class KlineTab:
                         _POOL_CACHE[label] = (time.time(), rows)
                     self.status_var.set(f"✅ {label} 已加载")
                 else:
+                    self.status_var.set(f"❌ {label} 数据加载失败")
+                self._redraw()
+            self.q.put(done)
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ── 指数/ETF 主力成本附图 ──
+    def _toggle_cost(self):
+        label = self.cost_var.get()
+        if not label or label not in COST_OPTIONS:
+            return
+        if label in self.cost_items:
+            self.cost_items.remove(label)
+        else:
+            base = sum(1 for v in self.ind_vars.values() if v.get())
+            if base + len(self.extras) + len(self.cost_items) + 1 > 5:
+                self.status_var.set("⚠️ 附图已满(最多5个)，请先移除")
+                return
+            self.cost_items.append(label)
+            code, kind = COST_OPTIONS[label]
+            self._ensure_cost(label, code, kind)
+        self.cost_chips.set(
+            "已加成本: " + ("、".join(self.cost_items) or "无"))
+        self._redraw()
+
+    def _ensure_cost(self, label, code, kind):
+        if label in self.cost_data or label in self.cost_busy:
+            return
+        self.cost_busy.add(label)
+        self.status_var.set(f"⏳ 加载 {label} 主力成本…")
+
+        def worker():
+            df = None
+            try:
+                try:
+                    from ui.tab_index_pattern import fetch_kline
+                except Exception:
+                    from src.ui.tab_index_pattern import fetch_kline
+                df = fetch_kline(code, kind, days=260)
+            except Exception:
+                traceback.print_exc()
+
+            def done():
+                self.cost_busy.discard(label)
+                if df is not None and len(df):
+                    self.cost_data[label] = df
+                    self.status_var.set(f"✅ {label} 主力成本已加载")
+                else:
+                    self.cost_items = [x for x in self.cost_items
+                                       if x != label]
+                    self.cost_chips.set(
+                        "已加成本: " + ("、".join(self.cost_items) or "无"))
                     self.status_var.set(f"❌ {label} 数据加载失败")
                 self._redraw()
             self.q.put(done)
