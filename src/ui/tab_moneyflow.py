@@ -192,6 +192,9 @@ class MoneyFlowTab:
         make_font_bar(top, wrap, bg="#00695C", fg="white",
                       default_text="字调 +3",
                       on_change=self._redraw_cached)
+        tk.Button(top, text="❓ 说明", bg="#455A64", fg="white",
+                  font=("", 11, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=self._help).pack(side=tk.RIGHT, padx=4, pady=6)
 
         self.cards = tk.Frame(wrap, bg="white")
         self.cards.pack(fill=tk.X, padx=6, pady=(6, 2))
@@ -340,6 +343,13 @@ class MoneyFlowTab:
         r = getattr(self, "_last_res", None)
         if r:
             self._draw_chart(r.get("north") or [], r.get("net") or [])
+
+    def _help(self):
+        try:
+            from ui.help_dialog import show_help_dialog
+            show_help_dialog(self.wrap)
+        except Exception as e:
+            print(f"[资金流] 打开说明失败: {e}", flush=True)
 
     def _draw_chart(self, north, net):
         try:

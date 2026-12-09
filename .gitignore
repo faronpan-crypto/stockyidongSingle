@@ -23,6 +23,7 @@ reports/
 *.jpg
 *.jpeg
 D:\\StockAnalyzer/
+D:\\StockAnalyzer*/
 config copy/
 build/
 dist/

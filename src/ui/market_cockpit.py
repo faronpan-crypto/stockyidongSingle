@@ -384,6 +384,9 @@ class MarketCockpit:
         tk.Button(head, text="🤖 AI研判", bg="#EF6C00", fg="white",
                   font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
                   command=self._ai).pack(side=tk.RIGHT, padx=4, pady=8)
+        tk.Button(head, text="❓ 说明", bg="#455A64", fg="white",
+                  font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=self._help).pack(side=tk.RIGHT, padx=4, pady=8)
 
         # 字调 + 着色说明（单独一行，避免被标题栏挤压）
         ctrl = tk.Frame(win, bg="#0b1220")
@@ -955,6 +958,13 @@ class MarketCockpit:
                               subtitle="全市场驾驶舱 · 主线/妖股/资金流")
         except Exception as e:
             print(f"[驾驶舱] 打开K线失败: {e}", flush=True)
+
+    def _help(self):
+        try:
+            from ui.help_dialog import show_help_dialog
+            show_help_dialog(self.win)
+        except Exception as e:
+            print(f"[驾驶舱] 打开说明失败: {e}", flush=True)
 
     def _ai(self):
         res = CACHE.get("res") or {}

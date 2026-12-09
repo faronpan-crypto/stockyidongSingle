@@ -5113,6 +5113,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("📊K线", 7, self.show_kline_dialog),
             ("📈1minK", 8, self._show_1min_kline_dialog),
             ("📈一目均衡", 8, self._show_ichimoku_kline_dialog),
+            ("🎯游资K", 8, self._show_hotmoney_kline),
             ("📊深度技术", 9, self._show_stock_analysis_dialog),
             ("📐β-α", 7, self._show_beta_alpha),
             ("💼基本面", 9, self.show_fundamental_analysis),

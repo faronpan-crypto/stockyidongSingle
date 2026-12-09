@@ -3883,6 +3883,15 @@ class BuildersMixin:
             from tkinter import messagebox
             messagebox.showerror("主线扫描", f"打开失败：{e}")
 
+    def _show_hotmoney_kline(self):
+        try:
+            from ui.hotmoney_kline import show_hotmoney_dialog
+            show_hotmoney_dialog(self.root, app=self)
+        except Exception as e:
+            print(f"[游资K] 打开失败: {e}", flush=True)
+            import traceback
+            traceback.print_exc()
+
     def _open_firework_scan(self):
         """🎆 烟花撒网：股票池/核心概念/烟花网络 + 撒网名单。"""
         try:

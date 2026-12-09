@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import math
 import queue
 import sqlite3
 import threading
@@ -259,6 +260,9 @@ class EmotionTab:
         make_font_bar(top, wrap, bg="#B71C1C", fg="white",
                       default_text="字调 +3",
                       on_change=self._redraw_cached)
+        tk.Button(top, text="❓ 说明", bg="#455A64", fg="white",
+                  font=("", 11, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=self._help).pack(side=tk.RIGHT, padx=4, pady=6)
 
         cards = tk.Frame(wrap, bg="white")
         cards.pack(fill=tk.X, padx=6, pady=(6, 2))
@@ -312,12 +316,25 @@ class EmotionTab:
         self.hot.pack(fill=tk.BOTH, expand=True)
         self.hot.bind("<Double-1>", self._dbl)
 
-        self.note = tk.Text(lower, wrap=tk.WORD, font=("PingFang SC", 13),
+        right = tk.Frame(lower, bg="#0d1117")
+        lower.add(right, minsize=430)
+        tk.Label(right, text="🧭 驾驶舱方向盘 · 情绪/资金/动量",
+                 bg="#0d1117", fg="#ffd54f", font=("PingFang SC", 13, "bold"),
+                 anchor="w").pack(fill=tk.X, padx=6, pady=(4, 0))
+        self.wheel = tk.Canvas(right, bg="#0d1117", height=250,
+                               highlightthickness=0)
+        self.wheel.pack(fill=tk.X, padx=2)
+        self.plan = tk.Label(right, text="", bg="#0d1117", fg="#ffd54f",
+                             font=("PingFang SC", 12, "bold"),
+                             justify=tk.LEFT, anchor="w", wraplength=560)
+        self.plan.pack(fill=tk.X, padx=8, pady=(0, 2))
+        self.note = tk.Text(right, wrap=tk.WORD, font=("PingFang SC", 13),
                             bg="#FFFDF7", fg="#263238")
         self.note.pack(fill=tk.BOTH, expand=True, side=tk.RIGHT)
         self.note.tag_configure("muted", foreground="#78909C")
         self.note.insert("end", "⏳ 正在加载情绪数据…", "muted")
         self.note.config(state=tk.DISABLED)
+        self.wheel.bind("<Configure>", lambda e: self._draw_wheel())
 
     def refresh(self):
         if self._busy:
@@ -376,6 +393,13 @@ class EmotionTab:
     def _redraw_cached(self):
         if getattr(self, "_last_res", None):
             self._draw(self._last_res)
+
+    def _help(self):
+        try:
+            from ui.help_dialog import show_help_dialog
+            show_help_dialog(self.wrap)
+        except Exception as e:
+            print(f"[情绪] 打开说明失败: {e}", flush=True)
 
     def _draw(self, res):
         try:
@@ -460,6 +484,90 @@ class EmotionTab:
             self.note.insert("end", "🖥 外围/海外：接口受限时以 A50、港股盘中为准"
                                     "（后续可接入实时源）。\n", "muted")
         self.note.config(state=tk.DISABLED)
+        self._draw_wheel()
+
+    def _wheel_dims(self):
+        b = ((getattr(self, "_last_res", None) or {}).get("breadth")
+             or CACHE.get("breadth") or {})
+        score = float(b.get("score", 50) or 50)
+        up = int(b.get("up", 0) or 0)
+        dn = int(b.get("down", 0) or 0)
+        total = max(1, up + dn)
+        breadth = up / total * 100
+        med = float(b.get("median", 0) or 0)
+        strong = int(b.get("strong", 0) or 0)
+        weak = int(b.get("weak", 0) or 0)
+        earn = 50 + 18 * med + 2 * ((strong - weak) / total * 100)
+        lu = int(b.get("limit_up", 0) or 0)
+        ld = int(b.get("limit_dn", 0) or 0)
+        qual = 50 + (lu - ld) / max(1, lu + ld) * 30
+        nr = CACHE.get("north") or []
+        money = 50 + (nr[-1][1] * 1.5 if nr else 0)
+        ov = CACHE.get("overseas") or []
+        ovp = sum(v for _, v in ov) / len(ov) if ov else 0
+        overseas = 50 + ovp * 10
+
+        def cl(v):
+            return max(0.0, min(100.0, float(v)))
+
+        return [("情绪", cl(score)), ("广度", cl(breadth)),
+                ("赚钱", cl(earn)), ("涨停", cl(qual)),
+                ("资金", cl(money)), ("外围", cl(overseas))]
+
+    def _draw_wheel(self):
+        c = getattr(self, "wheel", None)
+        if c is None:
+            return
+        c.delete("all")
+        w, h = c.winfo_width(), c.winfo_height()
+        if w < 80 or h < 80:
+            return
+        cx, cy = w / 2, h / 2 + 4
+        R = min(w, h) / 2 - 40
+        dims = self._wheel_dims()
+        score = dims[0][1]
+        color = ("#ef5350" if score >= 62 else
+                 "#ffd54f" if score >= 48 else "#4dd0e1")
+        for frac in (0.25, 0.5, 0.75, 1.0):
+            c.create_oval(cx - R * frac, cy - R * frac,
+                          cx + R * frac, cy + R * frac,
+                          outline="#263238", width=1)
+        for i, (lab, val) in enumerate(dims):
+            a = math.radians(-90 + i * 60)
+            col = ("#ef5350" if val >= 60 else
+                   "#ffb74d" if val >= 45 else "#4dd0e1")
+            xr = cx + math.cos(a) * (R * val / 100)
+            yr = cy + math.sin(a) * (R * val / 100)
+            c.create_line(cx, cy, xr, yr, fill=col, width=5,
+                          capstyle=tk.ROUND)
+            lx = cx + math.cos(a) * (R + 26)
+            ly = cy + math.sin(a) * (R + 26)
+            c.create_text(lx, ly, text=f"{lab} {val:.0f}",
+                          fill="#e6edf3",
+                          font=("PingFang SC", 10, "bold"))
+        wsum = sum(v for _, v in dims) or 1
+        idx = sum(i * v for i, (_, v) in enumerate(dims)) / wsum
+        a = math.radians(-90 + idx * 60)
+        avg = wsum / len(dims)
+        c.create_line(cx, cy, cx + math.cos(a) * R * avg / 100,
+                      cy + math.sin(a) * R * avg / 100,
+                      fill=color, width=3, arrow=tk.LAST)
+        c.create_oval(cx - 5, cy - 5, cx + 5, cy + 5,
+                      fill=color, outline="")
+        c.create_text(cx, cy - 10, text=f"{score:.0f}", fill=color,
+                      font=("PingFang SC", 20, "bold"))
+        c.create_text(cx, cy + 14, text=str(CACHE.get("step", "—")),
+                      fill="#8b949e", font=("PingFang SC", 9))
+        pos = ("7~8成 · 进攻" if score >= 75 else
+               "5~6成 · 偏多" if score >= 62 else
+               "3~5成 · 均衡" if score >= 48 else
+               "1~3成 · 防守" if score >= 35 else "0~1成 · 冰点")
+        b = CACHE.get("breadth") or {}
+        self.plan.config(
+            text=f"仓位建议：{pos}　|　涨停 {b.get('limit_up', 0)} / "
+                 f"跌停 {b.get('limit_dn', 0)}　|　"
+                 f"领涨 {len(CACHE.get('hot') or [])} 只",
+            fg=color)
 
     def _dbl(self, _e=None):
         sel = self.hot.selection()

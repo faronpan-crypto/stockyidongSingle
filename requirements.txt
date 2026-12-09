@@ -21,3 +21,9 @@ reportlab>=4.0
 # === 可选 (增强功能) ===
 # transformers>=4.30
 # torch>=2.0
+
+# === 视频录制 (烟花弹窗) ===
+mss>=9.0
+imageio>=2.31
+imageio-ffmpeg>=0.4.9
+Pillow>=10.0

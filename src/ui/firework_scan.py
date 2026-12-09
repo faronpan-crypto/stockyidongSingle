@@ -12,6 +12,7 @@
 from __future__ import annotations
 
 import math
+import os
 import queue
 import random
 import threading
@@ -28,6 +29,67 @@ _FG = "#e6edf3"
 _DIM = "#8b949e"
 _GOLD = "#ffd54f"
 _CYAN = "#4fc3f7"
+
+# 十种烟花效果：名称 / 形状 / 配色 / 密度 / 规模
+CITIES = ["上海", "香港", "纽约", "东京", "巴黎", "伦敦", "迪拜",
+          "悉尼", "北京", "新加坡", "随机"]
+
+PRESETS = [
+    {"name": "春节 · 红金满堂", "rate": 30, "n": 110,
+     "speed": 5.0, "life": 58, "gravity": 0.05,
+     "shapes": ("peony", "chrysanthemum", "double_ring", "kamuro"),
+     "palettes": (("#ff1744", "#ffd54f", "#ff8a65"),
+                  ("#ff5252", "#ffab40", "#fff59d"))},
+    {"name": "婚庆 · 粉紫爱心", "rate": 34, "n": 120,
+     "speed": 4.6, "life": 62, "gravity": 0.035,
+     "shapes": ("heart", "halo", "peony"),
+     "palettes": (("#f48fb1", "#ce93d8", "#ffffff"),
+                  ("#ff80ab", "#b39ddb", "#ffd1dc"))},
+    {"name": "元旦 · 蓝白流星", "rate": 30, "n": 100,
+     "speed": 5.6, "life": 50, "gravity": 0.04,
+     "shapes": ("ring", "crossette", "glitter"),
+     "palettes": (("#4fc3f7", "#e3f2fd", "#81d4fa"),
+                  ("#29b6f6", "#ffffff", "#b3e5fc"))},
+    {"name": "烟火大会 · 七彩齐放", "rate": 20, "n": 150,
+     "speed": 5.4, "life": 60, "gravity": 0.05,
+     "shapes": ("multi", "chrysanthemum", "palm", "double_ring", "star",
+               "peony", "ring", "heart", "willow", "kamuro",
+               "waterfall", "glitter", "bees", "halo", "crossette",
+               "bouquet", "ball"),
+     "palettes": (("#ff5252", "#ffd54f", "#4fc3f7"),
+                  ("#b39ddb", "#80cbc4", "#ff8a65"),
+                  ("#f48fb1", "#fff59d", "#90caf9"))},
+    {"name": "生日 · 彩虹瀑布", "rate": 26, "n": 130,
+     "speed": 3.6, "life": 82, "gravity": 0.045,
+     "shapes": ("willow", "bouquet", "star"),
+     "palettes": (("#ff1744", "#ff9800", "#ffeb3b"),
+                  ("#4caf50", "#29b6f6", "#ab47bc"))},
+    {"name": "中秋 · 金月流萤", "rate": 32, "n": 110,
+     "speed": 3.2, "life": 92, "gravity": 0.03,
+     "shapes": ("willow", "halo", "kamuro"),
+     "palettes": (("#ffd54f", "#ffb300", "#fff8e1"),
+                  ("#ffca28", "#ffe082", "#ff8f00"))},
+    {"name": "国庆 · 红黄礼赞", "rate": 26, "n": 120,
+     "speed": 5.2, "life": 56, "gravity": 0.05,
+     "shapes": ("ring", "double_ring", "star", "crossette"),
+     "palettes": (("#ff1744", "#ffd54f", "#ff5252"),
+                  ("#ffab00", "#ffeb3b", "#ff6d00"))},
+    {"name": "圣诞 · 红绿雪夜", "rate": 30, "n": 105,
+     "speed": 4.8, "life": 54, "gravity": 0.055,
+     "shapes": ("peony", "glitter", "palm"),
+     "palettes": (("#ff1744", "#66bb6a", "#ffffff"),
+                  ("#e53935", "#a5d6a7", "#eceff1"))},
+    {"name": "星空 · 蓝紫银河", "rate": 36, "n": 95,
+     "speed": 4.2, "life": 72, "gravity": 0.025,
+     "shapes": ("ball", "glitter", "halo"),
+     "palettes": (("#4fc3f7", "#b39ddb", "#e1bee7"),
+                  ("#64b5f6", "#9575cd", "#b3e5fc"))},
+    {"name": "跨年 · 金色瀑布", "rate": 18, "n": 140,
+     "speed": 3.8, "life": 100, "gravity": 0.06,
+     "shapes": ("willow", "kamuro", "waterfall"),
+     "palettes": (("#ffd54f", "#ffb300", "#fff59d"),
+                  ("#ffca28", "#ff8f00", "#ffe082"))},
+]
 
 
 def _f(v, d=0.0):
@@ -157,12 +219,145 @@ def scan_market() -> dict:
 
 # ── 烟花画布 ──────────────────────────────────────────────────────────
 
+def _fresh_rec_path(opts):
+    """复用录制参数时，为默认文件名生成新的时间戳，避免覆盖"""
+    try:
+        from ui.video_record import default_path
+        if os.path.basename(opts.get("path", "")).startswith("烟花_"):
+            o = dict(opts)
+            o["path"] = default_path()
+            return o
+    except Exception:
+        pass
+    return opts
+
+
+def _record_options_dialog(parent):
+    """录制参数弹窗（撒网窗口与全屏烟花共用），返回 dict 或 None"""
+    from ui.video_record import default_path
+    dlg = tk.Toplevel(parent)
+    dlg.title("🎬 录制烟花视频")
+    dlg.configure(bg="#0f1620")
+    dlg.geometry("560x380")
+    try:
+        dlg.transient(parent)
+        dlg.grab_set()
+    except Exception:
+        pass
+
+    tk.Label(dlg, text="🎬 录制烟花视频", bg="#0f1620", fg=_GOLD,
+             font=("", 16, "bold")).grid(
+        row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 8))
+
+    res_var = tk.StringVar(value="720P")
+    q_var = tk.StringVar(value="标准")
+    fps_var = tk.StringVar(value="15")
+    dur_var = tk.StringVar(value="30秒")
+    path_var = tk.StringVar(value=default_path())
+
+    def _row(r, label, widget):
+        tk.Label(dlg, text=label, bg="#0f1620", fg=_FG,
+                 font=("", 12)).grid(row=r, column=0, sticky="e",
+                                     padx=(16, 8), pady=4)
+        widget.grid(row=r, column=1, sticky="w", padx=(0, 16), pady=4)
+
+    cb1 = ttk.Combobox(dlg, textvariable=res_var, state="readonly",
+                       width=14, values=["1080P", "720P", "540P",
+                                         "原始窗口"])
+    _row(1, "分辨率", cb1)
+    cb2 = ttk.Combobox(dlg, textvariable=q_var, state="readonly",
+                       width=14, values=["高清", "标准", "流畅"])
+    _row(2, "清晰度/大小", cb2)
+    cb3 = ttk.Combobox(dlg, textvariable=fps_var, state="readonly",
+                       width=14, values=["20", "15", "10"])
+    _row(3, "帧率", cb3)
+    cb4 = ttk.Combobox(dlg, textvariable=dur_var, state="readonly",
+                       width=14, values=["15秒", "30秒", "60秒",
+                                         "手动停止"])
+    _row(4, "时长", cb4)
+
+    pf = tk.Frame(dlg, bg="#0f1620")
+    pf.grid(row=5, column=1, sticky="ew", padx=(0, 16), pady=4)
+    pe = tk.Entry(pf, textvariable=path_var, bg="#1b2735", fg=_FG,
+                  insertbackground=_FG, font=("", 10), width=32,
+                  relief=tk.FLAT)
+    pe.pack(side=tk.LEFT, fill=tk.X, expand=True)
+
+    def _browse():
+        from tkinter import filedialog
+        p = filedialog.asksaveasfilename(
+            parent=dlg, title="保存视频", defaultextension=".mp4",
+            initialfile=os.path.basename(path_var.get()),
+            filetypes=[("MP4 视频", "*.mp4")])
+        if p:
+            path_var.set(p)
+
+    tk.Button(pf, text="浏览", bg="#37474F", fg="white",
+              relief=tk.FLAT, command=_browse).pack(side=tk.LEFT, padx=4)
+    tk.Label(dlg, text="保存到", bg="#0f1620", fg=_FG,
+             font=("", 12)).grid(row=5, column=0, sticky="e",
+                                 padx=(16, 8), pady=4)
+
+    est_var = tk.StringVar(value="")
+    tk.Label(dlg, textvariable=est_var, bg="#0f1620", fg="#8b949e",
+             font=("", 11)).grid(row=6, column=0, columnspan=2,
+                                 sticky="w", padx=16, pady=(2, 2))
+
+    def _est(*_):
+        h = {"1080P": 1080, "720P": 720, "540P": 540,
+             "原始窗口": 1080}[res_var.get()]
+        mbps = {1080: {"高清": 6.0, "标准": 4.0, "流畅": 2.5},
+                720: {"高清": 4.0, "标准": 2.8, "流畅": 1.8},
+                540: {"高清": 2.5, "标准": 1.8, "流畅": 1.2}}[h][q_var.get()]
+        d = 0 if dur_var.get() == "手动停止" else int(
+            dur_var.get().replace("秒", ""))
+        if d:
+            est_var.set(f"预计大小约 {mbps * d / 8:.1f} MB · "
+                        f"输出 {h}P · {fps_var.get()} fps")
+        else:
+            est_var.set(f"按手动停止录制 · 约 {mbps / 8:.2f} MB/秒 · "
+                        f"输出 {h}P")
+
+    for cb in (cb1, cb2, cb3, cb4):
+        cb.bind("<<ComboboxSelected>>", _est)
+    _est()
+
+    result = {}
+
+    def _go():
+        path = path_var.get().strip()
+        if not path:
+            return
+        if not path.lower().endswith(".mp4"):
+            path += ".mp4"
+        result.update({
+            "path": path, "fps": int(fps_var.get()),
+            "target_h": {"1080P": 1080, "720P": 720, "540P": 540,
+                         "原始窗口": 0}[res_var.get()],
+            "crf": {"高清": 20, "标准": 24, "流畅": 28}[q_var.get()],
+            "dur": (0 if dur_var.get() == "手动停止"
+                    else int(dur_var.get().replace("秒", ""))),
+        })
+        dlg.destroy()
+
+    btns = tk.Frame(dlg, bg="#0f1620")
+    btns.grid(row=7, column=0, columnspan=2, pady=14)
+    tk.Button(btns, text="● 开始录制", bg="#C62828", fg="white",
+              font=("", 12, "bold"), relief=tk.FLAT, width=12,
+              command=_go).pack(side=tk.LEFT, padx=6)
+    tk.Button(btns, text="取消", bg="#37474F", fg="white",
+              font=("", 12), relief=tk.FLAT, width=8,
+              command=dlg.destroy).pack(side=tk.LEFT, padx=6)
+    dlg.wait_window()
+    return result or None
+
+
 class FireworkCanvas(tk.Canvas):
     """夜空 + 城市剪影 + 升空礼花 + 多色爆裂 + 粒子拖尾"""
 
     LEVELS = (0, 1, 2)  # 关 / 中 / 强
 
-    def __init__(self, parent, **kw):
+    def __init__(self, parent, audio=None, **kw):
         super().__init__(parent, bg="#04070e", highlightthickness=0, **kw)
         self.nodes = []
         self.particles = []
@@ -170,15 +365,37 @@ class FireworkCanvas(tk.Canvas):
         self.rockets = []
         self.star_ids = []
         self._tick = 0
-        self._level = 2
+        self._preset = 1
+        self._off = False
+        self.mix_mode = False
+        self.city = "上海"
+        self.show_stock = True
         self._after = None
         self._resize_after = None
+        if audio is not None:
+            self.audio = audio
+        else:
+            try:
+                from ui.firework_audio import FireworkAudio
+                self.audio = FireworkAudio()
+            except Exception:
+                self.audio = None
         self.bind("<Configure>", self._on_resize)
         self._loop()
 
-    def set_level(self, level):
-        self._level = max(0, min(2, level))
-        if self._level == 0:
+    def set_audio(self, on):
+        if self.audio is not None:
+            self.audio.enabled = bool(on)
+
+    def set_music(self, on):
+        if self.audio is not None:
+            self.audio.set_music_enabled(bool(on))
+
+    def set_preset(self, idx):
+        """0=关闭；1~10 对应十种烟花效果"""
+        self._off = (idx == 0)
+        self._preset = max(1, min(len(PRESETS), idx or 1))
+        if self._off:
             self.particles.clear()
             self.rockets.clear()
             self.rings.clear()
@@ -247,19 +464,191 @@ class FireworkCanvas(tk.Canvas):
             self.star_ids.append(sid)
         # 城市剪影
         base = h - 6
+        self._draw_city(w, h, base)
+
+    def set_city(self, name):
+        self.city = name or "上海"
+        try:
+            self._draw_background()
+        except Exception:
+            pass
+
+    def set_show_stock(self, on):
+        self.show_stock = bool(on)
+        try:
+            self._draw_static()
+        except Exception:
+            pass
+
+    def _draw_city(self, w, h, base):
+        """程序化城市剪影：通用楼群 + 地标轮廓"""
+        city = self.city
+        if city == "随机":
+            city = random.choice([c for c in CITIES if c != "随机"])
+        # 通用楼群（中间留出地标位置）
         x = 0
+        gap0, gap1 = w * 0.36, w * 0.64
         while x < w:
-            bw = random.uniform(18, 46)
+            bw = random.uniform(16, 44)
+            if x + bw > gap0 and x < gap1:
+                x = gap1
+                continue
             bh = random.uniform(14, 52)
             self.create_rectangle(x, base - bh, x + bw, base,
                                   fill="#060b13", outline="", tags="bg")
             for wy in range(int(base - bh + 6), int(base - 4), 9):
                 for wx in range(int(x + 4), int(x + bw - 4), 8):
-                    if random.random() < 0.5:
+                    if random.random() < 0.45:
                         self.create_rectangle(wx, wy, wx + 2, wy + 3,
                                               fill="#24374d", outline="",
                                               tags="bg")
             x += bw + random.uniform(1, 5)
+        self._landmark(city, w, h, base)
+
+    def _landmark(self, city, w, h, base):
+        cx = w * 0.5
+        mh = h * 0.28
+        dark = "#060b13"
+        lit = "#2b4057"
+
+        def rect(x0, y0, x1, y1, fill=dark, tag="bg"):
+            self.create_rectangle(x0, y0, x1, y1, fill=fill,
+                                  outline="", tags=tag)
+
+        def poly(pts, fill=dark):
+            self.create_polygon(pts, fill=fill, outline="", tags="bg")
+
+        def line(pts, fill=lit, width=2):
+            self.create_line(pts, fill=fill, width=width, tags="bg")
+
+        def oval(x0, y0, x1, y1, fill=dark, outline=lit):
+            self.create_oval(x0, y0, x1, y1, fill=fill, outline=outline,
+                             width=1, tags="bg")
+
+        if city == "巴黎":  # 埃菲尔铁塔
+            top = base - mh * 1.25
+            poly([(cx - w * 0.055, base), (cx - w * 0.012, top + mh * 0.45),
+                  (cx + w * 0.012, top + mh * 0.45),
+                  (cx + w * 0.055, base)])
+            rect(cx - w * 0.012, top, cx + w * 0.012, top + mh * 0.48)
+            line([(cx, top), (cx, top - 10)])
+            for k in (0.25, 0.5, 0.75):
+                yy = top + mh * k
+                line([(cx - w * 0.045 * k, yy), (cx + w * 0.045 * k, yy)],
+                     width=1)
+        elif city == "上海":  # 东方明珠 + 上海中心 + 环球金融中心
+            top = base - mh * 1.05
+            line([(cx - w * 0.035, base), (cx, base - mh * 0.55)], width=3)
+            line([(cx + w * 0.035, base), (cx, base - mh * 0.55)], width=3)
+            line([(cx, base - mh * 0.35), (cx, base)], width=3)
+            oval(cx - w * 0.018, base - mh * 0.62, cx + w * 0.018,
+                 base - mh * 0.48)
+            oval(cx - w * 0.012, base - mh * 0.85, cx + w * 0.012,
+                 base - mh * 0.74)
+            line([(cx, top), (cx, top - 12)])
+            # 上海中心（扭转高楼）
+            px = cx + w * 0.11
+            poly([(px - w * 0.028, base), (px - w * 0.016, base - mh * 1.3),
+                  (px + w * 0.016, base - mh * 1.3),
+                  (px + w * 0.028, base)])
+            # 环球金融中心
+            qx = cx - w * 0.11
+            poly([(qx - w * 0.032, base), (qx - w * 0.022, base - mh * 1.15),
+                  (qx + w * 0.022, base - mh * 1.15),
+                  (qx + w * 0.032, base)])
+            rect(qx - w * 0.006, base - mh * 1.02, qx + w * 0.006,
+                 base - mh * 0.94, fill="#0b1524")
+        elif city == "纽约":  # 帝国大厦 + 世贸一号
+            x0 = cx - w * 0.09
+            rect(x0 - w * 0.02, base - mh * 0.95, x0 + w * 0.02, base)
+            rect(x0 - w * 0.013, base - mh * 1.1, x0 + w * 0.013,
+                 base - mh * 0.95)
+            line([(x0, base - mh * 1.1), (x0, base - mh * 1.32)], width=2)
+            px = cx + w * 0.08
+            poly([(px - w * 0.026, base), (px - w * 0.015, base - mh * 1.45),
+                  (px, base - mh * 1.52), (px + w * 0.015, base - mh * 1.45),
+                  (px + w * 0.026, base)])
+        elif city == "东京":  # 东京塔 + 晴空塔
+            top = base - mh * 1.15
+            poly([(cx - w * 0.05, base), (cx - w * 0.01, top + mh * 0.4),
+                  (cx + w * 0.01, top + mh * 0.4),
+                  (cx + w * 0.05, base)])
+            rect(cx - w * 0.008, top, cx + w * 0.008, top + mh * 0.42)
+            line([(cx, top), (cx, top - 10)])
+            sx = cx + w * 0.12
+            poly([(sx - w * 0.018, base), (sx - w * 0.005, base - mh * 1.5),
+                  (sx + w * 0.005, base - mh * 1.5),
+                  (sx + w * 0.018, base)])
+            line([(sx, base - mh * 1.5), (sx, base - mh * 1.62)], width=2)
+        elif city == "伦敦":  # 大本钟 + 伦敦眼
+            x0 = cx - w * 0.07
+            rect(x0 - w * 0.018, base - mh * 1.1, x0 + w * 0.018, base)
+            poly([(x0 - w * 0.022, base - mh * 1.1),
+                  (x0, base - mh * 1.28),
+                  (x0 + w * 0.022, base - mh * 1.1)])
+            oval(x0 - w * 0.011, base - mh * 1.02, x0 + w * 0.011,
+                 base - mh * 0.86, fill="#0b1524")
+            ex = cx + w * 0.09
+            er = w * 0.055
+            oval(ex - er, base - mh * 0.45 - er, ex + er,
+                 base - mh * 0.45 + er, fill="", outline=lit)
+            for k in range(0, 360, 45):
+                a = math.radians(k)
+                line([(ex, base - mh * 0.45),
+                      (ex + math.cos(a) * er,
+                       base - mh * 0.45 + math.sin(a) * er)], width=1)
+        elif city == "迪拜":  # 哈利法塔
+            poly([(cx - w * 0.035, base), (cx - w * 0.012, base - mh * 1.5),
+                  (cx - w * 0.004, base - mh * 1.78),
+                  (cx + w * 0.004, base - mh * 1.78),
+                  (cx + w * 0.012, base - mh * 1.5),
+                  (cx + w * 0.035, base)])
+            line([(cx, base - mh * 1.78), (cx, base - mh * 1.95)], width=2)
+        elif city == "悉尼":  # 歌剧院 + 海港大桥
+            poly([(cx - w * 0.12, base), (cx - w * 0.12, base - mh * 0.35),
+                  (cx - w * 0.08, base - mh * 0.55),
+                  (cx - w * 0.05, base - mh * 0.32),
+                  (cx - w * 0.01, base - mh * 0.5), (cx + w * 0.02, base)])
+            self.create_arc(cx + w * 0.03, base - mh * 0.75,
+                            cx + w * 0.2, base + mh * 0.15,
+                            start=0, extent=180, style="arc",
+                            outline=lit, width=2, tags="bg")
+            line([(cx + w * 0.03, base), (cx + w * 0.2, base)],
+                 fill=lit, width=2)
+        elif city == "香港":  # 中银大厦 + IFC
+            x0 = cx - w * 0.08
+            poly([(x0 - w * 0.03, base), (x0, base - mh * 1.25),
+                  (x0 + w * 0.02, base - mh * 0.9),
+                  (x0 + w * 0.035, base - mh * 1.05),
+                  (x0 + w * 0.035, base)])
+            px = cx + w * 0.08
+            rect(px - w * 0.022, base - mh * 1.4, px + w * 0.022, base)
+            poly([(px - w * 0.022, base - mh * 1.4),
+                  (px, base - mh * 1.52), (px + w * 0.022, base - mh * 1.4)])
+        elif city == "北京":  # 中国尊 + 央视大楼
+            poly([(cx - w * 0.03, base), (cx - w * 0.022, base - mh * 1.2),
+                  (cx, base - mh * 1.4), (cx + w * 0.022, base - mh * 1.2),
+                  (cx + w * 0.03, base)])
+            x0 = cx - w * 0.14
+            rect(x0 - w * 0.02, base - mh * 0.7, x0 + w * 0.01, base)
+            rect(x0 + w * 0.03, base - mh * 0.7, x0 + w * 0.06, base)
+            rect(x0 - w * 0.02, base - mh * 0.7, x0 + w * 0.06,
+                 base - mh * 0.6)
+        elif city == "新加坡":  # 金沙 + 摩天轮
+            for dx in (-0.05, 0, 0.05):
+                rect(cx + w * dx - w * 0.012, base - mh * 0.95,
+                     cx + w * dx + w * 0.012, base)
+            poly([(cx - w * 0.07, base - mh * 0.95),
+                  (cx + w * 0.07, base - mh * 0.95),
+                  (cx + w * 0.075, base - mh * 1.05),
+                  (cx - w * 0.075, base - mh * 1.05)])
+            ex = cx + w * 0.14
+            er = w * 0.04
+            oval(ex - er, base - mh * 0.5 - er, ex + er,
+                 base - mh * 0.5 + er, fill="", outline=lit)
+        else:  # 通用高塔
+            rect(cx - w * 0.02, base - mh, cx + w * 0.02, base)
+            line([(cx, base - mh), (cx, base - mh - 14)], width=2)
 
     def _label(self, x, y, text, fill, anchor, size=12, bold=False):
         """带深色底衬的文字，防止烟花干扰可读性"""
@@ -278,6 +667,8 @@ class FireworkCanvas(tk.Canvas):
         self.delete("static")
         self.delete("beam")
         self.delete("labels")
+        if not getattr(self, "show_stock", True):
+            return
         w = max(10, self.winfo_width())
         h = max(10, self.winfo_height())
         cx, cy = w / 2, h / 2
@@ -309,22 +700,123 @@ class FireworkCanvas(tk.Canvas):
             self._label(tx, ny + 9, f"{nd['pct']:+.1f}%", nd["color"],
                         anchor, 12)
 
-    def _spawn(self, x, y, colors=None, n=60, power=1.0):
-        palette = colors or random.choice((
-            ("#ff5252", "#ffd54f", "#ff8a65"),
-            ("#4fc3f7", "#b39ddb", "#80cbc4"),
-            ("#ffab40", "#ff7043", "#fff59d"),
-            ("#f48fb1", "#ce93d8", "#90caf9"),
-        ))
-        for _ in range(n):
-            ang = random.uniform(0, 2 * math.pi)
-            sp = random.uniform(0.7, 4.2) * power
+    def _scale(self):
+        try:
+            return max(0.7, min(2.2, min(self.winfo_width(),
+                                         self.winfo_height()) / 680))
+        except Exception:
+            return 1.0
+
+    def _spawn(self, x, y, colors=None, n=None, power=1.0, depth=0,
+               shape=None, preset_idx=None):
+        ps = PRESETS[(preset_idx if preset_idx is not None
+                      else self._preset) - 1]
+        palette = colors or random.choice(ps["palettes"])
+        shapes = ps.get("shapes") or ("peony",)
+        shape = shape or random.choice(shapes)
+        n = n or ps["n"]
+        life0 = ps["life"]
+        sp0 = ps["speed"] * power * self._scale()
+        g = ps["gravity"]
+
+        # ── 复合型：先递归生成子爆裂，再画主体 ──
+        if depth < 1:
+            if shape == "multi":
+                for dx, dy in ((-26, 12), (28, -10)):
+                    self._spawn(x + dx, y + dy, n=max(40, n // 2),
+                                power=power * 0.85, depth=depth + 1,
+                                preset_idx=preset_idx)
+                shape = "peony"
+            elif shape == "double_ring":
+                self._spawn(x, y, colors=random.choice(ps["palettes"]),
+                            n=max(40, n // 2), power=power * 0.55,
+                            depth=depth + 1, shape="ring",
+                            preset_idx=preset_idx)
+                shape = "ring"
+            elif shape == "halo":
+                self._spawn(x, y, n=max(24, n // 3), power=power * 0.45,
+                            depth=depth + 1, shape="ball",
+                            preset_idx=preset_idx)
+                shape = "ring"
+            elif shape == "crossette":
+                for k in range(4):
+                    a = k * math.pi / 2 + random.uniform(-0.2, 0.2)
+                    self._spawn(x + math.cos(a) * 30,
+                                y + math.sin(a) * 30, n=max(18, n // 4),
+                                power=power * 0.55, depth=depth + 1,
+                                shape="ring", preset_idx=preset_idx)
+                shape = "ball"
+            elif shape == "bouquet":
+                for dx in (-34, 0, 34):
+                    self._spawn(x + dx, y - 18, n=max(24, n // 3),
+                                power=power * 0.7, depth=depth + 1,
+                                shape="ball", preset_idx=preset_idx)
+                return
+
+        big = 3
+        for i in range(n):
+            jitter = 0.0
+            drag = 0.992
+            flicker = False
+            extra_g = 1.0
+            if shape == "ring":
+                ang = (i / n) * 2 * math.pi + random.uniform(-0.06, 0.06)
+                sp = sp0 * random.uniform(0.92, 1.02)
+            elif shape == "heart":
+                t = random.uniform(0, 2 * math.pi)
+                hx = 16 * math.sin(t) ** 3
+                hy = -(13 * math.cos(t) - 5 * math.cos(2 * t)
+                       - 2 * math.cos(3 * t) - math.cos(4 * t))
+                ang = math.atan2(hy, hx)
+                sp = sp0 * random.uniform(0.55, 0.85)
+            elif shape == "star":
+                k = random.randint(0, 4)
+                ang = k * 2 * math.pi / 5 + random.uniform(-0.09, 0.09)
+                sp = sp0 * random.uniform(0.82, 1.0)
+            elif shape == "willow":
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.3, 0.85)
+                extra_g = 1.5
+            elif shape == "kamuro":
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.22, 0.72)
+                extra_g = 1.7
+                flicker = True
+            elif shape == "waterfall":
+                ang = math.pi / 2 + random.uniform(-0.38, 0.38)
+                sp = sp0 * random.uniform(0.25, 0.7)
+                extra_g = 1.6
+            elif shape == "palm":
+                arm = random.randint(0, 8)
+                ang = arm * 2 * math.pi / 9 + random.uniform(-0.03, 0.03)
+                sp = sp0 * random.uniform(0.85, 1.0)
+                extra_g = 1.25
+                big = 5
+            elif shape == "chrysanthemum":
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.4, 1.0)
+                extra_g = 1.15
+            elif shape == "glitter":
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.25, 0.7)
+                flicker = True
+                drag = 0.985
+            elif shape == "bees":
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.3, 0.8)
+                jitter = 0.22
+                drag = 0.975
+            else:  # ball / peony
+                ang = random.uniform(0, 2 * math.pi)
+                sp = sp0 * random.uniform(0.3, 1.0)
             self.particles.append({
                 "x": x, "y": y, "px": x, "py": y,
                 "vx": math.cos(ang) * sp, "vy": math.sin(ang) * sp,
-                "life": random.randint(26, 52),
+                "life": int(life0 * random.uniform(0.75, 1.15)),
                 "color": random.choice(palette),
-                "size": random.choice((1, 1, 2, 2, 3)),
+                "size": random.choice((1, 2, 2, 3, 3, 4, big)),
+                "g": g * extra_g,
+                "drag": drag, "jit": jitter, "flicker": flicker,
             })
 
     def _loop(self):
@@ -336,7 +828,8 @@ class FireworkCanvas(tk.Canvas):
         self._tick += 1
         w = max(10, self.winfo_width())
         h = max(10, self.winfo_height())
-        lv = self._level
+        off = self._off
+        ps = PRESETS[max(0, min(len(PRESETS) - 1, self._preset - 1))]
 
         # 星星闪烁
         if self.star_ids and self._tick % 5 == 0:
@@ -349,35 +842,44 @@ class FireworkCanvas(tk.Canvas):
                 except Exception:
                     pass
 
-        if lv > 0:
-            # 升空礼花
-            rate = 34 if lv == 2 else 70
+        if not off:
+            # 升空礼花（同放模式更密集，每发随机场景）
+            rate = ps["rate"]
+            if self.mix_mode:
+                rate = max(8, int(rate * 0.5))
             if self._tick % rate == 0:
+                rp = (random.randint(1, len(PRESETS))
+                      if self.mix_mode else self._preset)
+                rps = PRESETS[max(0, min(len(PRESETS) - 1, rp - 1))]
                 self.rockets.append({
-                    "x": random.uniform(w * 0.12, w * 0.88),
+                    "x": random.uniform(w * 0.1, w * 0.9),
                     "y": h - random.uniform(20, 50),
-                    "vy": -random.uniform(5.2, 7.8),
-                    "target": random.uniform(h * 0.12, h * 0.42),
-                    "color": random.choice(
-                        ("#ff5252", "#ffd54f", "#4fc3f7",
-                         "#b39ddb", "#f48fb1")),
+                    "vy": -random.uniform(5.6, 8.6),
+                    "target": random.uniform(h * 0.1, h * 0.45),
+                    "color": random.choice(rps["palettes"][0]),
+                    "preset": rp,
                 })
+                if self.audio is not None:
+                    self.audio.launch()
             alive_rk = []
             for rk in self.rockets:
                 rk["y"] += rk["vy"]
-                rk["vy"] += 0.05
+                rk["vy"] += ps["gravity"]
                 if rk["y"] <= rk["target"] or rk["vy"] >= -0.6:
-                    self._spawn(rk["x"], rk["y"],
-                                n=70 if lv == 2 else 36, power=1.15)
+                    self._spawn(rk["x"], rk["y"], power=1.2,
+                                preset_idx=rk.get("preset"))
+                    if self.audio is not None:
+                        self.audio.boom()
                     self.rings.append({"x": rk["x"], "y": rk["y"],
-                                       "r": 6, "a": 1.0,
+                                       "r": 8, "a": 1.0,
                                        "color": rk["color"]})
                 else:
                     alive_rk.append(rk)
                     self.particles.append({
                         "x": rk["x"], "y": rk["y"], "px": rk["x"],
-                        "py": rk["y"] + 6, "vx": 0, "vy": 0.6,
-                        "life": 7, "color": "#ffb74d", "size": 1,
+                        "py": rk["y"] + 7, "vx": 0, "vy": 0.7,
+                        "life": 8, "color": rk["color"], "size": 2,
+                        "g": 0.02,
                     })
             self.rockets = alive_rk
 
@@ -387,17 +889,24 @@ class FireworkCanvas(tk.Canvas):
             p["px"], p["py"] = p["x"], p["y"]
             p["x"] += p["vx"]
             p["y"] += p["vy"]
-            p["vy"] += 0.055
-            p["vx"] *= 0.992
-            p["vy"] *= 0.992
+            p["vy"] += p.get("g", ps["gravity"])
+            jit = p.get("jit", 0.0)
+            if jit:
+                p["vx"] += random.uniform(-jit, jit)
+                p["vy"] += random.uniform(-jit, jit)
+            dr = p.get("drag", 0.992)
+            p["vx"] *= dr
+            p["vy"] *= dr
             p["life"] -= 1
             if p["life"] > 0 and -20 < p["y"] < h + 20:
                 alive.append(p)
-        self.particles = alive if lv > 0 else []
+        self.particles = alive if not off else []
 
         self.delete("fx")
         for p in self.particles:
             col = p["color"] if p["life"] > 12 else "#546e7a"
+            if p.get("flicker") and p["life"] % 5 < 2:
+                col = "#3a4a5a"
             try:
                 self.create_line(p["px"], p["py"], p["x"], p["y"],
                                  fill=col, width=max(1, p["size"] - 1),
@@ -420,13 +929,17 @@ class FireworkCanvas(tk.Canvas):
                              outline=rg.get("color", "#2f7fbf"), width=1,
                              tags="ring")
 
-        # 节点烟花（强档更密）
-        if self.nodes and lv > 0 and self._tick % (44 if lv == 2 else 90) == 0:
+        # 节点烟花
+        if self.nodes and not off and self._tick % max(30, ps["rate"] + 14) == 0:
             nd = random.choice(self.nodes)
-            self._spawn(nd["x"], nd["y"], n=40 if lv == 2 else 22,
-                        power=0.9)
+            self._spawn(nd["x"], nd["y"], n=max(24, ps["n"] // 3),
+                        power=0.9,
+                        preset_idx=(random.randint(1, len(PRESETS))
+                                    if self.mix_mode else None))
             self.rings.append({"x": nd["x"], "y": nd["y"], "r": 8,
                                "a": .9, "color": nd["color"]})
+            if self.audio is not None:
+                self.audio.boom(node=True)
 
         # 烟花置于文字标签之下，保证可读性
         try:
@@ -446,6 +959,61 @@ class FireworkCanvas(tk.Canvas):
                     self.after_cancel(aid)
                 except Exception:
                     pass
+        try:
+            if self.audio is not None:
+                self.audio.stop_music()
+        except Exception:
+            pass
+
+
+# ── 深色表格（无白色底，文字按行着色） ──────────────────────────────
+
+class DarkTable(tk.Text):
+    def __init__(self, parent, header, widths, dbl_cb=None):
+        super().__init__(parent, bg="#060b14", fg=_FG,
+                         font=("PingFang SC", 12), bd=0,
+                         highlightthickness=0, wrap="none", cursor="hand2",
+                         padx=6, pady=2, selectbackground="#1f3a5f")
+        x, tabs = 0, []
+        for w in widths:
+            x += w
+            tabs.append(x)
+        self.configure(tabs=tuple(tabs))
+        self.tag_configure("head", foreground=_CYAN,
+                           font=("PingFang SC", 12, "bold"))
+        self.header = header
+        self.widths = widths
+        self.rows = []
+        self.dbl_cb = dbl_cb
+        self.bind("<Double-1>", self._dbl)
+        self._reset()
+
+    def _reset(self):
+        self.config(state="normal")
+        self.delete("1.0", "end")
+        self.insert("end", "\t".join(self.header) + "\n", "head")
+        self.config(state="disabled")
+
+    def set_rows(self, rows, colors):
+        self.config(state="normal")
+        self.delete("1.0", "end")
+        self.insert("end", "\t".join(self.header) + "\n", "head")
+        self.rows = list(zip(rows, colors))
+        for i, (vals, col) in enumerate(self.rows):
+            tag = f"r{i}"
+            self.tag_configure(tag, foreground=col,
+                               background="#08101c" if i % 2 else "#060b14")
+            self.insert("end", "\t".join(vals) + "\n", tag)
+        self.config(state="disabled")
+
+    def _dbl(self, event):
+        try:
+            ln = int(self.index(f"@{event.x},{event.y}").split(".")[0])
+        except Exception:
+            return
+        idx = ln - 2
+        if 0 <= idx < len(self.rows) and self.dbl_cb:
+            self.dbl_cb(self.rows[idx][0])
 
 
 # ── 窗口 ──────────────────────────────────────────────────────────────
@@ -462,7 +1030,17 @@ class FireworkScan:
         self._alert_idx = 0
         self.alerts = []
         self.pool_rows = []
+        self._recording = False
+        self._rec_stop = None
+        self._rec_job = None
+        self._rec_t0 = 0.0
+        self._pending_rec = None
         self._build()
+        try:
+            if getattr(self.canvas, "audio", None) is not None:
+                self.canvas.audio.play_music(1)
+        except Exception:
+            pass
         self.refresh()
         try:
             self.win.after(160, self._poll)
@@ -504,16 +1082,79 @@ class FireworkScan:
         tk.Button(head, text="🔄 重新撒网", bg="#1f6feb", fg="white",
                   font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
                   command=self.refresh).pack(side=tk.RIGHT, padx=8, pady=8)
+        tk.Button(head, text="❓ 说明", bg="#455A64", fg="white",
+                  font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=self._help).pack(side=tk.RIGHT, padx=4, pady=8)
+        head2 = tk.Frame(win, bg="#0a1220")
+        head2.pack(fill=tk.X)
+        self.rec_btn = tk.Button(
+            head2, text="🎬 录制", bg="#C62828", fg="white",
+            font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+            command=self._record_click)
+        self.rec_btn.pack(side=tk.LEFT, padx=4, pady=6)
+        tk.Button(head2, text="⚙", bg="#37474F", fg="white",
+                  font=("", 11, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=self._record_settings).pack(
+            side=tk.LEFT, padx=(0, 4), pady=6)
         self.auto_btn = tk.Button(
-            head, text="⏱ 自动:关", bg="#37474f", fg="white",
+            head2, text="⏱ 自动:关", bg="#37474f", fg="white",
             font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
             command=self._toggle_auto)
-        self.auto_btn.pack(side=tk.RIGHT, padx=4, pady=8)
-        self.fx_btn = tk.Button(
-            head, text="🎇 烟花:强", bg="#6a1b9a", fg="white",
+        self.auto_btn.pack(side=tk.LEFT, padx=4, pady=6)
+        # 十种烟花效果切换
+        self.fx_var = tk.StringVar(value="🎇 " + PRESETS[0]["name"])
+        mb = tk.Menubutton(head2, textvariable=self.fx_var, bg="#6a1b9a",
+                           fg="white", font=("", 12, "bold"),
+                           relief=tk.FLAT, cursor="hand2", padx=8)
+        menu = tk.Menu(mb, tearoff=0, bg="#0b1220", fg=_FG,
+                       activebackground="#1f6feb", activeforeground="white",
+                       font=("PingFang SC", 12))
+        for i, p in enumerate(PRESETS, start=1):
+            menu.add_command(label=p["name"],
+                             command=lambda i=i: self._set_fx(i))
+        menu.add_separator()
+        menu.add_command(label="关闭烟花", command=lambda: self._set_fx(0))
+        mb["menu"] = menu
+        mb.pack(side=tk.LEFT, padx=6, pady=6)
+        self.fx_mb = mb
+        # 城市背景切换
+        self.city_var = tk.StringVar(value="🏙 上海")
+        cmb = tk.Menubutton(head2, textvariable=self.city_var, bg="#004D40",
+                            fg="white", font=("", 12, "bold"),
+                            relief=tk.FLAT, cursor="hand2", padx=8)
+        cmenu = tk.Menu(cmb, tearoff=0, bg="#0b1220", fg=_FG,
+                        activebackground="#1f6feb",
+                        activeforeground="white",
+                        font=("PingFang SC", 12))
+        for c in CITIES:
+            cmenu.add_command(label=c,
+                              command=lambda c=c: self._set_city(c))
+        cmb["menu"] = cmenu
+        cmb.pack(side=tk.LEFT, padx=4, pady=6)
+        # 去除股票内容
+        self.show_stock = True
+        self.stock_btn = tk.Button(
+            head2, text="👁 股票", bg="#263238", fg="white",
             font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
-            command=self._toggle_fx)
-        self.fx_btn.pack(side=tk.RIGHT, padx=4, pady=8)
+            command=self._toggle_stock)
+        self.stock_btn.pack(side=tk.LEFT, padx=4, pady=6)
+        self.snd_on = True
+        self.snd_btn = tk.Button(
+            head2, text="🔊 声音", bg="#00695C", fg="white",
+            font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+            command=self._toggle_sound)
+        self.snd_btn.pack(side=tk.LEFT, padx=4, pady=6)
+        self.music_on = True
+        self.music_btn = tk.Button(
+            head2, text="🎵 音乐", bg="#4A148C", fg="white",
+            font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+            command=self._toggle_music)
+        self.music_btn.pack(side=tk.LEFT, padx=4, pady=6)
+        self.fs_btn = tk.Button(
+            head2, text="🖥 全屏烟花", bg="#1A237E", fg="white",
+            font=("", 12, "bold"), relief=tk.FLAT, cursor="hand2",
+            command=self._fullscreen)
+        self.fs_btn.pack(side=tk.LEFT, padx=4, pady=6)
         from ui.font_tools import make_font_bar
         make_font_bar(head, win, bg="#080d18", fg=_GOLD,
                       default_text="字调 +3")
@@ -523,36 +1164,27 @@ class FireworkScan:
         body.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
         self.body = body
 
-        st = ttk.Style()
-        st.configure("FW.Treeview", font=("PingFang SC", 12), rowheight=30)
-        st.configure("FW.Treeview.Heading",
-                     font=("PingFang SC", 12, "bold"))
-
-        def _panel(title, cols, heads, widths, key):
+        def _panel(title, heads, widths, key):
             f = tk.Frame(body, bg=_PANEL)
             tk.Label(f, text=title, bg="#132033", fg=_CYAN,
                      font=("", 13, "bold"), anchor="w").pack(fill=tk.X)
-            tv = ttk.Treeview(f, columns=cols, show="headings",
-                              style="FW.Treeview")
-            for c, h, w in zip(cols, heads, widths):
-                tv.heading(c, text=h)
-                tv.column(c, width=w, anchor="center")
-            tv.tag_configure("hot", foreground="#ff5252")
-            tv.tag_configure("up", foreground="#ff8a65")
-            vs = ttk.Scrollbar(f, orient="vertical", command=tv.yview)
-            tv.configure(yscrollcommand=vs.set)
-            tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+            wrapf = tk.Frame(f, bg="#060b14")
+            wrapf.pack(fill=tk.BOTH, expand=True)
+            tbl = DarkTable(wrapf, heads, widths, dbl_cb=self._open_row)
+            vs = tk.Scrollbar(wrapf, orient="vertical", command=tbl.yview,
+                              bg="#0b1220", troughcolor="#060b14",
+                              activebackground="#1f3a5f", relief=tk.FLAT)
+            tbl.configure(yscrollcommand=vs.set)
+            tbl.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             vs.pack(side=tk.RIGHT, fill=tk.Y)
-            tv.bind("<Double-1>", self._dbl)
-            self.tv[key] = tv
+            self.tv[key] = tbl
             return f
 
         self.tv = {}
-        left = _panel("📋 股票池", ("name", "code", "pct", "turn"),
-                      ("名称", "代码", "涨幅", "换手"), (78, 56, 60, 50),
-                      "pool")
-        mid = _panel("🧠 核心概念", ("name", "pct", "net"),
-                     ("概念", "涨幅", "净流入"), (86, 58, 66), "concept")
+        left = _panel("📋 股票池", ("名称", "代码", "涨幅", "换手"),
+                      (76, 54, 58, 48), "pool")
+        mid = _panel("🧠 核心概念", ("概念", "涨幅", "净流入"),
+                     (78, 56, 64), "concept")
 
         center = tk.Frame(body, bg="#070b14")
         self.canvas = FireworkCanvas(center)
@@ -561,24 +1193,22 @@ class FireworkScan:
         right = tk.Frame(body, bg=_PANEL)
         tk.Label(right, text="🎆 烟花撒网", bg="#132033", fg=_CYAN,
                  font=("", 13, "bold"), anchor="w").pack(fill=tk.X)
-        cols = ("name", "code", "pct", "tag")
-        self.tv["net"] = ttk.Treeview(right, columns=cols, show="headings",
-                                      style="FW.Treeview")
-        for c, h, w in (("name", "名称", 80), ("code", "代码", 58),
-                        ("pct", "涨幅", 60), ("tag", "标签", 62)):
-            self.tv["net"].heading(c, text=h)
-            self.tv["net"].column(c, width=w, anchor="center")
-        self.tv["net"].tag_configure("hot", foreground="#ff5252")
-        vs2 = ttk.Scrollbar(right, orient="vertical",
-                            command=self.tv["net"].yview)
+        wrap_net = tk.Frame(right, bg="#060b14")
+        wrap_net.pack(fill=tk.BOTH, expand=True)
+        self.tv["net"] = DarkTable(
+            wrap_net, ("名称", "代码", "涨幅", "标签"), (78, 56, 58, 58),
+            dbl_cb=self._open_row)
+        vs2 = tk.Scrollbar(wrap_net, orient="vertical",
+                           command=self.tv["net"].yview, bg="#0b1220",
+                           troughcolor="#060b14", activebackground="#1f3a5f",
+                           relief=tk.FLAT)
         self.tv["net"].configure(yscrollcommand=vs2.set)
         self.tv["net"].pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         vs2.pack(side=tk.RIGHT, fill=tk.Y)
-        self.tv["net"].bind("<Double-1>", self._dbl)
         self.alert_var = tk.StringVar(value="")
         tk.Label(right, textvariable=self.alert_var, bg="#120b06",
-                 fg="#ffcc80", font=("PingFang SC", 10), anchor="w",
-                 justify=tk.LEFT, wraplength=230).pack(
+                 fg="#ffcc80", font=("PingFang SC", 11), anchor="w",
+                 justify=tk.LEFT, wraplength=240).pack(
             fill=tk.X, pady=(2, 4))
 
         body.add(left, minsize=210, width=238)
@@ -617,25 +1247,27 @@ class FireworkScan:
         zt = (res.get("zt") or {}).get("rows") or []
         self.pool_rows = pool
 
-        self.tv["pool"].delete(*self.tv["pool"].get_children())
-        for i, r in enumerate(spot.get("rows") or []):
-            self.tv["pool"].insert("", "end", iid=f"p{i}{r['code']}", values=(
-                r["name"], r["code"], f"{r['pct']:+.2f}%",
-                f"{r['turn']:.1f}%"),
-                tags=("hot",) if r["pct"] >= 9.8 else ("up",))
+        rows = spot.get("rows") or []
+        self.tv["pool"].set_rows(
+            [[r["name"], r["code"], f"{r['pct']:+.2f}%",
+              f"{r['turn']:.1f}%"] for r in rows],
+            [_color(r["pct"]) for r in rows])
 
-        self.tv["concept"].delete(*self.tv["concept"].get_children())
-        for i, c in enumerate(inds):
-            self.tv["concept"].insert(
-                "", "end", iid=f"c{i}{c['name']}", values=(
-                    c["name"], f"{c['pct']:+.2f}%", f"{c['net']:+.2f}"),
-                tags=("hot",) if c["pct"] >= 3 else ())
+        self.tv["concept"].set_rows(
+            [[c["name"], f"{c['pct']:+.2f}%", f"{c['net']:+.2f}"]
+             for c in inds],
+            [_color(_f(c["pct"])) for c in inds])
 
-        self.tv["net"].delete(*self.tv["net"].get_children())
-        for i, r in enumerate(pool):
-            self.tv["net"].insert("", "end", iid=f"n{i}{r['code']}", values=(
-                r["name"], r["code"], f"{r['pct']:+.2f}%", r["tag"]),
-                tags=("hot",) if r["tag"] not in ("强势",) else ())
+        net_cols = []
+        for r in pool:
+            if "板" in r["tag"] or r["tag"] == "涨停":
+                h = abs(hash(r["name"]))
+                net_cols.append(("#ff1744", "#ff5252", "#ff8a65")[h % 3])
+            else:
+                net_cols.append(_color(_f(r["pct"])))
+        self.tv["net"].set_rows(
+            [[r["name"], r["code"], f"{r['pct']:+.2f}%", r["tag"]]
+             for r in pool], net_cols)
 
         self.canvas.set_data(inds)
         self.alerts = res.get("alerts") or []
@@ -682,13 +1314,214 @@ class FireworkScan:
                 pass
             self._auto_job = None
 
-    def _toggle_fx(self):
-        self._fx_level = (getattr(self, "_fx_level", 2) - 1) % 3
-        names = {2: "强", 1: "中", 0: "关"}
-        colors = {2: "#6a1b9a", 1: "#37474f", 0: "#212121"}
-        self.canvas.set_level(self._fx_level)
-        self.fx_btn.config(text=f"🎇 烟花:{names[self._fx_level]}",
-                           bg=colors[self._fx_level])
+    def _set_fx(self, idx):
+        self.canvas.set_preset(idx)
+        self.fx_var.set("🎇 " + (PRESETS[idx - 1]["name"] if idx else "已关闭"))
+        audio = getattr(self.canvas, "audio", None)
+        if audio is not None:
+            if idx == 0 or not getattr(self, "music_on", True):
+                audio.stop_music()
+            else:
+                audio.play_music(idx)
+
+    def _toggle_stock(self):
+        self.show_stock = not getattr(self, "show_stock", True)
+        self.canvas.set_show_stock(self.show_stock)
+        self.stock_btn.config(
+            text="👁 股票" if self.show_stock else "🚫 股票",
+            bg="#263238" if self.show_stock else "#4E342E")
+
+    def _set_city(self, name):
+        self.canvas.set_city(name)
+        self.city_var.set("🏙 " + name)
+
+    def _toggle_music(self):
+        self.music_on = not getattr(self, "music_on", True)
+        self.canvas.set_music(self.music_on)
+        audio = getattr(self.canvas, "audio", None)
+        if audio is not None:
+            if self.music_on and not self.canvas._off:
+                audio.play_music(self.canvas._preset)
+            else:
+                audio.stop_music()
+        self.music_btn.config(
+            text="🎵 音乐" if self.music_on else "🔕 音乐",
+            bg="#4A148C" if self.music_on else "#37474F")
+
+    def _fullscreen(self):
+        try:
+            exist = getattr(self, "_fs_win", None)
+            if exist is not None:
+                try:
+                    if exist.winfo_exists():
+                        exist.lift()
+                        exist.focus_force()
+                        return
+                except Exception:
+                    pass
+            audio = getattr(self.canvas, "audio", None)
+            if audio is not None:
+                audio.stop_music()
+            restore = bool(getattr(self, "music_on", True))
+            self.win.withdraw()
+
+            def back():
+                self._fs_win = None
+                try:
+                    self.win.deiconify()
+                    self.win.lift()
+                except Exception:
+                    pass
+                if (restore and self.canvas.audio is not None
+                        and not self.canvas._off):
+                    self.canvas.audio.play_music(self.canvas._preset)
+
+            try:
+                self._fs_win = open_fireworks_fullscreen(
+                    self.win, preset_idx=self.canvas._preset,
+                    on_close=back)
+            except Exception:
+                self.win.deiconify()
+                raise
+        except Exception as e:
+            print(f"[烟花] 全屏模式打开失败: {e}", flush=True)
+            import traceback
+            traceback.print_exc()
+
+    def _toggle_sound(self):
+        self.snd_on = not self.snd_on
+        self.canvas.set_audio(self.snd_on)
+        self.snd_btn.config(
+            text="🔊 声音" if self.snd_on else "🔇 静音",
+            bg="#00695C" if self.snd_on else "#37474F")
+
+    def _help(self):
+        try:
+            from ui.help_dialog import show_help_dialog
+            show_help_dialog(self.win)
+        except Exception as e:
+            print(f"[烟花] 打开说明失败: {e}", flush=True)
+
+    # ── 视频录制 ──
+    def _record_click(self):
+        if self._recording:
+            if self._rec_stop is not None:
+                self._rec_stop.set()
+            self.rec_btn.config(text="⏳ 保存中…", state=tk.DISABLED)
+            return
+        self._record_dialog()
+
+    def _record_dialog(self):
+        opts = getattr(self, "_last_rec_opts", None)
+        if opts is None:
+            opts = _record_options_dialog(self.win)
+            if not opts:
+                return
+        else:
+            opts = _fresh_rec_path(opts)
+        self._last_rec_opts = opts
+        self._pending_rec = (opts["path"], opts["fps"], opts["target_h"],
+                             opts["crf"], opts["dur"])
+        self._recording = True
+        self.rec_btn.config(text="⏳ 即将开始…", bg="#8E24AA")
+
+        self.win.after(300, self._start_rec)
+
+    def _record_settings(self):
+        opts = _record_options_dialog(self.win)
+        if opts:
+            self._last_rec_opts = opts
+
+    def _start_rec(self):
+        if not getattr(self, "_pending_rec", None):
+            return
+        path, fps, th, crf, dur = self._pending_rec
+        self._rec_stop = threading.Event()
+        self._rec_t0 = time.time()
+        self._recording = True
+        self.rec_btn.config(text="⏹ 录制中 0s", bg="#D32F2F",
+                            state=tk.NORMAL)
+        self.alert_var.set("🎬 录制中… 点击「⏹ 录制中」可提前结束")
+        try:
+            geo = (self.win.winfo_rootx(), self.win.winfo_rooty(),
+                   self.win.winfo_width(), self.win.winfo_height(),
+                   self.win.winfo_screenwidth(),
+                   self.win.winfo_screenheight())
+        except Exception:
+            geo = None
+
+        def worker():
+            from ui.video_record import record_window, mux_audio
+            ok, msg, frames = record_window(
+                self.win, path, fps=fps, target_h=th, crf=crf,
+                duration=dur, stop_event=self._rec_stop, geo=geo)
+            audio = getattr(self.canvas, "audio", None)
+            events = audio.stop_record() if audio is not None else []
+            music_idx = getattr(audio, "_music_idx", 0) if audio else 0
+            if ok and (events or music_idx):
+                wav = path + ".wav"
+                dur_v = max(1.0, frames / max(1, fps))
+                if audio.export_wav(events, dur_v, wav,
+                                    music_idx=music_idx or None):
+                    mux_audio(path, wav)
+                try:
+                    os.remove(wav)
+                except Exception:
+                    pass
+            self._q.put(lambda: self._rec_done(ok, msg, frames, path))
+
+        if getattr(self.canvas, "audio", None) is not None:
+            self.canvas.audio.start_record()
+        threading.Thread(target=worker, daemon=True).start()
+        self._rec_tick()
+
+    def _rec_tick(self):
+        if not self._recording:
+            return
+        el = int(time.time() - self._rec_t0)
+        try:
+            self.rec_btn.config(text=f"⏹ 录制中 {el}s")
+        except Exception:
+            return
+        self._rec_job = self.win.after(500, self._rec_tick)
+
+    def _rec_done(self, ok, msg, frames, path):
+        self._recording = False
+        self._rec_stop = None
+        self._pending_rec = None
+        try:
+            if not self.win.winfo_exists():
+                return
+        except Exception:
+            return
+        try:
+            self.rec_btn.config(text="🎬 录制", bg="#C62828",
+                                state=tk.NORMAL)
+        except Exception:
+            pass
+        from tkinter import messagebox
+        if ok:
+            try:
+                sz = os.path.getsize(path) / 1e6
+            except Exception:
+                sz = 0
+            self.alert_var.set(
+                f"🎬 视频已保存：{os.path.basename(path)}（{sz:.1f} MB）")
+            messagebox.showinfo(
+                "录制完成",
+                f"已保存：\n{path}\n\n{frames} 帧 · {sz:.1f} MB",
+                parent=self.win)
+            try:
+                import subprocess
+                subprocess.run(["open", "-R", path], check=False)
+            except Exception:
+                pass
+        else:
+            messagebox.showerror(
+                "录制失败",
+                f"{msg}\n\n若录到黑屏，请到 系统设置 → 隐私与安全性 → "
+                "屏幕录制 中授权本程序后重试。",
+                parent=self.win)
 
     def _auto_tick(self):
         if not self._auto:
@@ -699,12 +1532,9 @@ class FireworkScan:
         except Exception:
             self._auto_job = None
 
-    def _dbl(self, event):
-        tv = event.widget
-        sel = tv.selection()
-        if not sel:
+    def _open_row(self, vals):
+        if len(vals) < 2:
             return
-        vals = tv.item(sel[0], "values")
         name, code = vals[0], vals[1]
         try:
             from ui.tab_finance_calendar import open_kline_dialog
@@ -713,14 +1543,21 @@ class FireworkScan:
                 if r["code"] not in seen:
                     seen.add(r["code"])
                     peers.append((r["name"], r["code"]))
-            open_kline_dialog(tv.winfo_toplevel(), code, name,
-                              peers=peers[:12],
+            open_kline_dialog(self.win, code, name, peers=peers[:12],
                               subtitle="烟花撒网 · 选股撒网/核心概念")
         except Exception as e:
             print(f"[烟花] 打开K线失败: {e}", flush=True)
 
     def close(self):
         self.canvas.stop()
+        if self._rec_stop is not None:
+            self._rec_stop.set()
+        for job in (self._rec_job, self._auto_job):
+            if job:
+                try:
+                    self.win.after_cancel(job)
+                except Exception:
+                    pass
 
 
 CACHE_POOL = {"codes": set()}
@@ -739,4 +1576,308 @@ def show_firework_scan(root, app=None):
             win.geometry("1500x950")
     obj = FireworkScan(win, root, app=app)
     win.protocol("WM_DELETE_WINDOW", lambda: (obj.close(), win.destroy()))
+    return win
+
+
+def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
+    """独立全屏烟花：只有烟花画面 + 悬浮控制条"""
+    win = tk.Toplevel(parent)
+    win.title("🎆 全屏烟花 — DEEPSEA")
+    try:
+        win.state("zoomed")
+    except Exception:
+        try:
+            win.geometry(
+                f"{win.winfo_screenwidth()}x{win.winfo_screenheight() - 40}+0+0")
+        except Exception:
+            win.geometry("1500x950")
+    win.configure(bg="#04070e")
+
+    canvas = FireworkCanvas(win)
+    canvas.pack(fill=tk.BOTH, expand=True)
+    idx = preset_idx if 1 <= preset_idx <= len(PRESETS) else 1
+    canvas.set_preset(idx)
+    audio = canvas.audio
+    if audio is not None:
+        audio.play_music(idx)
+
+    state = {"loop": False, "mix": False, "rand_music": True,
+             "idx": idx, "loop_job": None, "music_job": None,
+             "recording": False, "rec_stop": None, "rec_job": None,
+             "rec_pending": None, "rec_t0": 0.0, "last_opts": None}
+
+    bar = tk.Frame(win, bg="#0b1220", bd=1, relief=tk.SOLID)
+    bar.place(relx=0.995, rely=0.012, anchor="ne")
+    hud = tk.Label(bar, text=f"场景：{PRESETS[idx - 1]['name']}",
+                   bg="#0b1220", fg="#ffd54f", font=("", 12, "bold"))
+    hud.pack(side=tk.LEFT, padx=10, pady=6)
+
+    def set_hud():
+        canvas.set_preset(state["idx"])
+        hud.config(text=("多场景同放 · 随机烟花" if state["mix"]
+                         else f"场景：{PRESETS[state['idx'] - 1]['name']}"))
+
+    def cycle():
+        if not state["loop"]:
+            return
+        # 录制中不切换场景，保证成片画面稳定
+        if state["recording"]:
+            state["loop_job"] = win.after(interval_ms(), cycle)
+            return
+        state["idx"] = state["idx"] % len(PRESETS) + 1
+        set_hud()
+        if audio is not None and not state["rand_music"]:
+            audio.play_music(state["idx"])
+        state["loop_job"] = win.after(
+            interval_ms(), cycle)
+
+    def interval_ms():
+        try:
+            return int(ipt.get().split()[0]) * 1000
+        except Exception:
+            return 20000
+
+    def toggle_loop():
+        state["loop"] = not state["loop"]
+        loop_btn.config(text="🔁 循环:开" if state["loop"] else "🔁 循环:关",
+                        bg="#00695C" if state["loop"] else "#1b2735")
+        if state["loop"]:
+            cycle()
+        elif state["loop_job"]:
+            try:
+                win.after_cancel(state["loop_job"])
+            except Exception:
+                pass
+            state["loop_job"] = None
+
+    def toggle_mix():
+        state["mix"] = not state["mix"]
+        canvas.mix_mode = state["mix"]
+        mix_btn.config(text="🎆 同放:开" if state["mix"] else "🎆 同放:关",
+                       bg="#E65100" if state["mix"] else "#1b2735")
+        if state["mix"]:
+            set_hud()
+            if audio is not None and state["rand_music"]:
+                audio.play_music(random.randint(1, len(PRESETS)))
+        else:
+            set_hud()
+            if audio is not None and not state["rand_music"]:
+                audio.play_music(state["idx"])
+
+    def rotate_music():
+        # 录制中不切换配乐
+        if (state["rand_music"] and audio is not None
+                and not canvas._off and not state["recording"]):
+            audio.play_music(random.randint(1, len(PRESETS)))
+        state["music_job"] = win.after(20000, rotate_music)
+
+    def toggle_rand_music():
+        state["rand_music"] = not state["rand_music"]
+        rand_btn.config(
+            text="🎲 随机音乐:开" if state["rand_music"] else "🎲 随机音乐:关",
+            bg="#4A148C" if state["rand_music"] else "#1b2735")
+        if state["rand_music"] and audio is not None:
+            audio.play_music(random.randint(1, len(PRESETS)))
+        elif audio is not None:
+            audio.play_music(state["idx"])
+
+    def rec_click():
+        if state["recording"]:
+            ev = state["rec_stop"]
+            if ev is not None:
+                ev.set()
+            try:
+                rec_btn.config(text="⏳ 保存中…")
+            except Exception:
+                pass
+            return
+        opts = state["last_opts"]
+        if opts is None:
+            opts = _record_options_dialog(win)
+            if not opts:
+                return
+        else:
+            opts = _fresh_rec_path(opts)
+        state["last_opts"] = opts
+        state["rec_pending"] = opts
+        state["recording"] = True
+        rec_btn.config(text="⏳ 即将开始…", bg="#8E24AA")
+        win.after(300, start_rec)
+
+    def rec_settings():
+        opts = _record_options_dialog(win)
+        if opts:
+            state["last_opts"] = opts
+
+    def start_rec():
+        opts = state["rec_pending"]
+        if not opts:
+            return
+        state["rec_stop"] = threading.Event()
+        state["rec_t0"] = time.time()
+        try:
+            rec_btn.config(text="⏹ 录制中 0s", bg="#D32F2F")
+        except Exception:
+            pass
+        try:
+            geo = (win.winfo_rootx(), win.winfo_rooty(),
+                   win.winfo_width(), win.winfo_height(),
+                   win.winfo_screenwidth(), win.winfo_screenheight())
+        except Exception:
+            geo = None
+        if audio is not None:
+            audio.start_record()
+
+        def worker():
+            from ui.video_record import record_window, mux_audio
+            ok, msg, frames = record_window(
+                win, opts["path"], fps=opts["fps"],
+                target_h=opts["target_h"], crf=opts["crf"],
+                duration=opts["dur"], stop_event=state["rec_stop"],
+                geo=geo)
+            ev = audio.stop_record() if audio is not None else []
+            mi = getattr(audio, "_music_idx", 0) if audio is not None else 0
+            if ok and (ev or mi):
+                wav = opts["path"] + ".wav"
+                dv = max(1.0, frames / max(1, opts["fps"]))
+                if audio.export_wav(ev, dv, wav, music_idx=mi or None):
+                    mux_audio(opts["path"], wav)
+                try:
+                    os.remove(wav)
+                except Exception:
+                    pass
+            try:
+                win.after(0, lambda: rec_done(ok, msg, frames,
+                                              opts["path"]))
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+        rec_tick()
+
+    def rec_tick():
+        if not state["recording"]:
+            return
+        el = int(time.time() - state["rec_t0"])
+        try:
+            rec_btn.config(text=f"⏹ 录制中 {el}s")
+        except Exception:
+            return
+        state["rec_job"] = win.after(500, rec_tick)
+
+    def rec_done(ok, msg, frames, path):
+        state["recording"] = False
+        state["rec_stop"] = None
+        state["rec_pending"] = None
+        try:
+            if not win.winfo_exists():
+                return
+            rec_btn.config(text="🎬 录制", bg="#C62828")
+        except Exception:
+            return
+        from tkinter import messagebox
+        if ok:
+            try:
+                sz = os.path.getsize(path) / 1e6
+            except Exception:
+                sz = 0
+            messagebox.showinfo(
+                "录制完成",
+                f"已保存：\n{path}\n\n{frames} 帧 · {sz:.1f} MB",
+                parent=win)
+            try:
+                import subprocess
+                subprocess.run(["open", "-R", path], check=False)
+            except Exception:
+                pass
+        else:
+            messagebox.showwarning("录制失败", msg or "未知错误", parent=win)
+
+    def close():
+        for job in (state["loop_job"], state["music_job"],
+                    state["rec_job"]):
+            if job:
+                try:
+                    win.after_cancel(job)
+                except Exception:
+                    pass
+        if state["recording"] and state["rec_stop"] is not None:
+            try:
+                state["rec_stop"].set()
+            except Exception:
+                pass
+        try:
+            canvas.stop()
+        except Exception:
+            pass
+        try:
+            win.destroy()
+        except Exception:
+            pass
+        if on_close is not None:
+            try:
+                on_close()
+            except Exception:
+                pass
+
+    def mk(text, cmd, bg="#1b2735"):
+        b = tk.Button(bar, text=text, command=cmd, bg=bg, fg="white",
+                      relief=tk.FLAT, font=("", 11, "bold"),
+                      activebackground="#263238",
+                      activeforeground="#ffd54f", padx=6)
+        b.pack(side=tk.LEFT, padx=3, pady=4)
+        return b
+
+    ipt = ttk.Combobox(bar, values=["10 秒", "20 秒", "30 秒", "60 秒"],
+                       width=6, state="readonly")
+    ipt.set("20 秒")
+    ipt.pack(side=tk.LEFT, padx=4)
+    city_cb = ttk.Combobox(bar, values=CITIES, width=6, state="readonly")
+    city_cb.set(canvas.city)
+    city_cb.bind("<<ComboboxSelected>>",
+                 lambda e: canvas.set_city(city_cb.get()))
+    city_cb.pack(side=tk.LEFT, padx=4)
+    loop_btn = mk("🔁 循环:关", toggle_loop)
+    mix_btn = mk("🎆 同放:关", toggle_mix)
+    rand_btn = mk("🎲 随机音乐:开", toggle_rand_music, "#4A148C")
+    rec_btn = mk("🎬 录制", rec_click, "#C62828")
+    mk("⚙", rec_settings, "#37474F")
+    mk("↩ 返回", close, "#37474F")
+
+    # 控制条默认收起：点击右上角「☰」展开/收起，按钮固定不动
+    hint = tk.Button(win, text="☰", bg="#0b1220", fg="#90A4AE",
+                     font=("", 14, "bold"), relief=tk.FLAT, bd=0,
+                     padx=8, pady=0, cursor="hand2",
+                     activebackground="#1f6feb", activeforeground="white")
+    hint.place(relx=0.995, rely=0.008, anchor="ne")
+
+    def show_bar():
+        try:
+            bar.place(relx=0.995, rely=0.055, anchor="ne")
+        except Exception:
+            pass
+
+    def hide_bar():
+        try:
+            bar.place_forget()
+        except Exception:
+            pass
+
+    def toggle_bar():
+        try:
+            if bar.winfo_ismapped():
+                hide_bar()
+            else:
+                show_bar()
+        except Exception:
+            pass
+
+    hint.config(command=toggle_bar)
+    tk.Button(bar, text="✕ 收起", bg="#37474F", fg="white",
+              font=("", 10, "bold"), relief=tk.FLAT, cursor="hand2",
+              command=hide_bar).pack(side=tk.RIGHT, padx=(2, 6))
+    bar.place_forget()
+    win.bind("<Escape>", lambda e: close())
+    win.protocol("WM_DELETE_WINDOW", close)
+    state["music_job"] = win.after(20000, rotate_music)
     return win
