@@ -900,6 +900,11 @@ class MartinMixin:
         kw.title("🎯 Martin Luk 动量操盘 | 27%胜率 × 7:1盈亏比 | 年赚969%")
         kw.geometry("1480x920")
         kw.configure(bg="#0f0f23")
+        try:
+            from ui.emotion_climate import attach_dialog
+            attach_dialog(kw, "Martin")
+        except Exception:
+            pass
 
         # ── 顶部: 第1行 — 股票来源 + 手动输入 ──
         tb1 = tk.Frame(kw, bg="#1a1a3e")
@@ -922,8 +927,8 @@ class MartinMixin:
                                     font=("", 10))
         quick_combo.pack(side=tk.LEFT)
 
-        def _rebuild_quick_combo():
-            """聚合多池到 combobox (代码 名称 格式)"""
+        def _collect_quick_items(with_net=False):
+            """聚合多池数据（纯数据，不碰 UI，可放后台线程）。"""
             all_items = []
             seen = set()
 
@@ -938,17 +943,19 @@ class MartinMixin:
                 except Exception:
                     pass
 
-            # 有网的才拉: 持仓/自选 (本地, 秒出), 涨停/热门 (需要网络, 失败就跳过)
+            # 本地池：秒出
             _add("持仓股", "持")
             _add("自选股", "选")
-            try:
-                _add("涨停池", "板")
-            except Exception:
-                pass
-            try:
-                _add("热门板块", "热")
-            except Exception:
-                pass
+            # 网络池：仅在后台刷新时拉，避免主线程卡死
+            if with_net:
+                try:
+                    _add("涨停池", "板")
+                except Exception:
+                    pass
+                try:
+                    _add("热门板块", "热")
+                except Exception:
+                    pass
 
             # 演示/经典票兜底 (永远有)
             demos = [
@@ -971,16 +978,24 @@ class MartinMixin:
                 if code and code not in seen:
                     seen.add(code)
                     all_items.append(f"[史] {code} {name}")
+            return all_items
 
-            quick_combo["values"] = all_items
+        def _rebuild_quick_combo(with_net=False):
+            """主线程内刷新下拉框；默认只取本地池，避免阻塞。"""
+            try:
+                quick_combo["values"] = _collect_quick_items(with_net)
+            except Exception:
+                pass
 
-        # 初始化 + 后台补网络池
+        # 初始化：只做本地聚合，窗口秒开
         _rebuild_quick_combo()
 
         def _bg_refresh_combo():
-            import time; time.sleep(0.8)  # 等网络池拉完
+            import time
+            time.sleep(0.5)
             try:
-                kw.after(0, _rebuild_quick_combo)
+                items = _collect_quick_items(True)   # 后台拉网络池
+                kw.after(0, lambda: quick_combo.configure(values=items))
             except Exception:
                 pass
 

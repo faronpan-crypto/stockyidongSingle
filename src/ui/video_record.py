@@ -15,11 +15,11 @@ from datetime import datetime
 import numpy as np
 
 
-def default_path():
+def default_path(prefix="烟花"):
     desktop = os.path.join(os.path.expanduser("~"), "Desktop")
     if not os.path.isdir(desktop):
         desktop = os.path.expanduser("~")
-    name = "烟花_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".mp4"
+    name = prefix + "_" + datetime.now().strftime("%Y%m%d_%H%M%S") + ".mp4"
     return os.path.join(desktop, name)
 
 

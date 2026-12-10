@@ -3910,6 +3910,24 @@ class BuildersMixin:
             from tkinter import messagebox
             messagebox.showerror("气候系统", f"打开失败：{e}")
 
+    def _open_emotion_climate(self):
+        """🌡 A股情绪气候：情绪周期 → 天气，自动调用。"""
+        try:
+            from ui.emotion_climate import open_emotion_climate
+            open_emotion_climate(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("情绪气候", f"打开失败：{e}")
+
+    def _open_countertrend(self):
+        """🐎 逆势黑马：历史大跌日 + 逆势选股 + 回溯统计。"""
+        try:
+            from ui.countertrend import show_countertrend_dialog
+            show_countertrend_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("逆势黑马", f"打开失败：{e}")
+
     def _build_crawler_buttons(self, row1, row2):
         """从配置文件构建爬取按钮"""
         # 清空现有按钮

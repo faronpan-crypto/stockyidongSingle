@@ -3429,6 +3429,11 @@ class StockDetailMixin:
                     win.attributes("-zoomed", True)
                 except Exception:
                     win.geometry("1300x900")
+            try:
+                from ui.emotion_climate import attach_dialog
+                attach_dialog(win, "一目均衡")
+            except Exception:
+                pass
 
             # ─── 标的下拉框 ───
             top_frame = ttk.Frame(win, padding=4)

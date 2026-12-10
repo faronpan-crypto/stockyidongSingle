@@ -24,6 +24,9 @@ import wave
 
 import numpy as np
 
+from ui.climate_scenes import (SCENES, SCENE_AUDIO, SCENE_MUSIC,
+                               draw as draw_scene)
+
 SR = 44100
 _CFG_PATH = os.path.join(os.path.expanduser("~"), ".stockyidong_climate.json")
 
@@ -45,19 +48,29 @@ KINDS = {
                       "冰雹", "飘雪"]),
     "fog": ("🌫 雾", ["薄雾", "浓雾", "霾", "平流雾"]),
     "clear": ("☀ 晴", ["晴", "多云", "阴", "彩虹", "晚霞"]),
+    "festival": ("🎆 节庆", ["过年鞭炮", "烟花大会", "跨年狂欢"]),
+    "beach": ("🏖 度假", ["热带海滩", "海岛日落", "椰风海韵"]),
+    "scene": ("🌍 场景", SCENES),
 }
-KIND_ORDER = ["rain", "wind", "thunder", "lightning", "snow", "fog", "clear"]
+KIND_ORDER = ["rain", "wind", "thunder", "lightning", "snow", "fog", "clear",
+              "festival", "beach", "scene"]
 
 DEFAULT = {
     "season": "春",
     "weather": "rain",
     "variant": {"rain": "中雨", "wind": "微风", "thunder": "远雷",
                 "lightning": "云闪", "snow": "小雪", "fog": "薄雾",
-                "clear": "晴"},
+                "clear": "晴", "scene": "高山云海"},
     "intensity": 60,
     "sound": True,
     "music": True,
+    "persona": "off",
 }
+
+# 人物像素材（气候弹窗左侧预览 + 场景内活动/烟花发射）
+_PERSONA_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "assets", "persona_hippo.jpg")
 
 
 def load_climate() -> dict:
@@ -115,78 +128,113 @@ def _write_wav(path, data):
 
 
 def _rain_loop(var="中雨", level=60):
+    """柔和雨声：粉红噪声 + 缓慢起伏，避免刺耳颗粒。"""
     secs = 8
     n = secs * SR
     t = np.arange(n) / SR
     base = np.random.randn(n)
     if var in ("毛毛雨", "小雨"):
-        x = _lp(base, 8) * 0.5
+        x = _lp(base, 14) * 0.42
     elif var in ("暴雨", "对流雨"):
-        x = _lp(base, 3) * 1.0 + np.random.randn(n) * 0.15
+        x = _lp(base, 8) * 0.72
     elif var == "梅雨":
-        x = _lp(base, 10) * 0.75
-        x *= 0.6 + 0.4 * np.sin(2 * math.pi * 0.12 * t)
+        x = _lp(base, 18) * 0.55
+        x *= 0.7 + 0.3 * np.sin(2 * math.pi * 0.1 * t)
     elif var == "太阳雨":
-        x = _lp(base, 6) * 0.6
+        x = _lp(base, 12) * 0.45
     else:
-        x = _lp(base, 5) * 0.85
-    # 雨滴颗粒
-    drops = (np.random.rand(n) > 0.9988).astype(np.float32)
-    drops = np.convolve(drops, np.exp(-np.arange(160) / 28), mode="same")
-    x = x + drops * (0.15 if level < 70 else 0.35)
-    return _norm(x, 0.55)
+        x = _lp(base, 10) * 0.6
+    # 缓慢的雨势起伏
+    x *= 0.82 + 0.18 * np.sin(2 * math.pi * 0.07 * t + 0.6)
+    # 极轻雨滴点缀
+    drops = (np.random.rand(n) > 0.9996).astype(np.float32)
+    drops = np.convolve(drops, np.exp(-np.arange(240) / 90), mode="same")
+    x = x + drops * (0.05 if level < 70 else 0.09)
+    return _norm(x, 0.34)
 
 
 def _wind_loop(var="微风", level=60):
+    """柔和风声：阵风包络 + 低音量呼啸，不刺耳。"""
     secs = 8
     n = secs * SR
     t = np.arange(n) / SR
-    base = _lp(np.random.randn(n), 18)
-    gust = 0.45 + 0.55 * (0.5 + 0.5 * np.sin(2 * math.pi * 0.09 * t))
+    base = _lp(np.random.randn(n), 26)
+    gust = 0.5 + 0.5 * (0.5 + 0.5 * np.sin(2 * math.pi * 0.075 * t))
     if var == "台风":
-        gust = gust * (1.0 + 0.7 * np.sin(2 * math.pi * 0.21 * t) ** 2)
-        whistle = np.sin(2 * math.pi * 620 * t) * 0.06
+        gust = gust * (1.0 + 0.5 * np.sin(2 * math.pi * 0.18 * t) ** 2)
+        whistle = np.sin(2 * math.pi * 540 * t) * 0.025
     elif var == "飓风":
-        gust = gust * 1.25
-        whistle = np.sin(2 * math.pi * 760 * t) * 0.08
+        gust = gust * 1.15
+        whistle = np.sin(2 * math.pi * 620 * t) * 0.032
     elif var == "龙卷风":
-        whistle = np.sin(2 * math.pi * (300 + 260 * np.sin(2 * math.pi * 0.4 * t)) * t) * 0.12
+        whistle = np.sin(2 * math.pi * (260 + 140 * np.sin(2 * math.pi * 0.3 * t)) * t) * 0.05
     elif var == "沙尘暴":
-        whistle = _lp(np.random.randn(n), 2) * 0.25
+        whistle = _lp(np.random.randn(n), 6) * 0.08
     elif var == "海风":
-        whistle = np.sin(2 * math.pi * 420 * t) * 0.03
+        whistle = np.sin(2 * math.pi * 380 * t) * 0.012
     else:
-        whistle = np.sin(2 * math.pi * 520 * t) * 0.02
-    x = base * gust * 1.1 + whistle
-    return _norm(x, 0.5)
+        whistle = np.sin(2 * math.pi * 460 * t) * 0.01
+    x = base * gust * 0.9 + whistle
+    return _norm(x, 0.3)
 
 
 def _snow_loop(var="小雪", level=60):
     n = 8 * SR
     t = np.arange(n) / SR
-    x = _lp(np.random.randn(n), 20) * 0.25
+    x = _lp(np.random.randn(n), 34) * 0.16
     if var in ("暴雪", "大雪"):
-        x = x * 2.0 + _lp(np.random.randn(n), 12) * 0.4
+        x = x * 1.7 + _lp(np.random.randn(n), 20) * 0.22
     if var == "冰雹":
-        tick = (np.random.rand(n) > 0.9975).astype(np.float32)
-        tick = np.convolve(tick, np.exp(-np.arange(500) / 70), mode="same")
-        x = x + tick * 0.9
+        tick = (np.random.rand(n) > 0.9992).astype(np.float32)
+        tick = np.convolve(tick, np.exp(-np.arange(650) / 130), mode="same")
+        x = x + tick * 0.35
     if var == "冻雨":
-        tick = (np.random.rand(n) > 0.9988).astype(np.float32)
-        tick = np.convolve(tick, np.exp(-np.arange(300) / 50), mode="same")
-        x = x + tick * 0.5
-    x *= 0.7 + 0.3 * np.sin(2 * math.pi * 0.08 * t)
-    return _norm(x, 0.4)
+        tick = (np.random.rand(n) > 0.9995).astype(np.float32)
+        tick = np.convolve(tick, np.exp(-np.arange(400) / 90), mode="same")
+        x = x + tick * 0.2
+    x *= 0.8 + 0.2 * np.sin(2 * math.pi * 0.06 * t)
+    return _norm(x, 0.26)
 
 
 def _fog_loop(var="薄雾", level=60):
     n = 8 * SR
     t = np.arange(n) / SR
-    x = _lp(np.random.randn(n), 40) * 0.12
-    x *= 0.6 + 0.4 * np.sin(2 * math.pi * 0.05 * t)
+    x = _lp(np.random.randn(n), 56) * 0.09
+    x *= 0.65 + 0.35 * np.sin(2 * math.pi * 0.045 * t)
     if var in ("浓雾", "霾"):
-        x = x * 1.6
-    return _norm(x, 0.25)
+        x = x * 1.3
+    return _norm(x, 0.18)
+
+
+def _festival_loop(var="过年鞭炮", level=60):
+    """节庆：鞭炮噼啪 + 远处烟花低鸣。"""
+    n = 8 * SR
+    t = np.arange(n) / SR
+    x = _lp(np.random.randn(n), 24) * 0.05
+    pops = np.zeros(n, dtype=np.float32)
+    rate = 0.0035 if level < 60 else (0.006 if level < 85 else 0.009)
+    idx = np.where(np.random.rand(n) > 1 - rate)[0]
+    for i in idx:
+        ln = min(n - i, int(0.09 * SR))
+        env = np.exp(-np.arange(ln) / (0.016 * SR))
+        f = np.random.uniform(900, 1800)
+        pops[i:i + ln] += (np.sin(2 * math.pi * f * np.arange(ln) / SR)
+                           * env * np.random.uniform(0.25, 0.55))
+    x = x + pops + _lp(np.random.randn(n), 40) * 0.03
+    return _norm(x, 0.42)
+
+
+def _beach_loop(var="热带海滩", level=60):
+    """海滩：缓慢海浪拍岸 + 轻柔海风。"""
+    n = 8 * SR
+    t = np.arange(n) / SR
+    surf = _lp(np.random.randn(n), 18) * 0.32
+    swell = 0.45 + 0.55 * (0.5 + 0.5 * np.sin(2 * math.pi * 0.11 * t))
+    x = surf * swell + _lp(np.random.randn(n), 30) * 0.06
+    # 浪花拍岸的低频冲击
+    hits = (np.sin(2 * math.pi * 0.11 * t) > 0.96).astype(np.float32)
+    x += _lp(hits, 6) * 0.22
+    return _norm(x, 0.3)
 
 
 def _thunder_shot(var="远雷"):
@@ -205,7 +253,7 @@ def _thunder_shot(var="远雷"):
     rumble = _lp(np.random.randn(n), 30) * np.exp(-t * 1.2) * 0.8
     crackle = (np.random.rand(n) > 0.999).astype(np.float32)
     crackle = np.convolve(crackle, np.exp(-np.arange(300) / 40), mode="same")
-    return _norm(low + rumble + crackle * crack, 0.9)
+    return _norm(low + rumble + crackle * crack, 0.58)
 
 
 def _lightning_shot(var="云闪"):
@@ -220,8 +268,110 @@ def _lightning_shot(var="云闪"):
     return _norm(x, 0.6)
 
 
+# ════════════════ 气候配乐（公有领域/原创旋律，程序化合成） ════════════════
+MUSIC = {
+    # 命运交响曲（贝多芬，公有领域）— 狂风暴雨/雷暴
+    "storm": (104, [("G4", .5), ("G4", .5), ("G4", .5), ("Eb4", 2), ("R", .4),
+                    ("F4", .5), ("F4", .5), ("F4", .5), ("D4", 2), ("R", .4),
+                    ("G4", .5), ("G4", .5), ("G4", .5), ("Eb4", 2), ("R", .4),
+                    ("Ab4", .5), ("Ab4", .5), ("Ab4", .5), ("F4", 2), ("R", .4),
+                    ("Bb4", .5), ("Bb4", .5), ("Bb4", .5), ("G4", 2), ("R", .4)]),
+    # 莫斯科郊外的晚上（舒缓）— 微风/小雨
+    "moscow": (66, [("A4", 1.5), ("C5", .5), ("E5", 1), ("D5", 1), ("C5", 1),
+                    ("A4", 1.5), ("C5", .5), ("E5", 1), ("G5", 1.5), ("E5", .5),
+                    ("D5", 1), ("C5", 1), ("B4", 1), ("A4", 1.5), ("B4", .5),
+                    ("C5", 1), ("D5", 1), ("E5", 1), ("D5", 1.5), ("C5", .5),
+                    ("A4", 3), ("R", .5)]),
+    # 贝多芬《月光》琶音（公有领域）— 雾
+    "clair": (54, [("C4", 1), ("E4", 1), ("G#4", 1), ("C5", 1), ("G#4", 1),
+                   ("E4", 1), ("C4", 1), ("E4", 1), ("A4", 1), ("C5", 1),
+                   ("E5", 1), ("C5", 1), ("A4", 1), ("E4", 1)]),
+    # 维瓦尔第《春》主题（公有领域）— 晴
+    "spring": (88, [("E5", .5), ("G#5", .5), ("G#5", .5), ("G#5", .5),
+                    ("F#5", .5), ("E5", .5), ("B4", 1.5), ("R", .5),
+                    ("E5", .5), ("F#5", .5), ("G#5", .5), ("F#5", .5),
+                    ("E5", .5), ("B4", 1.5), ("R", .5)]),
+    # 铃儿响叮当（公有领域）— 暴雪
+    "jingle": (108, [("E4", 1), ("E4", 1), ("E4", 2), ("E4", 1), ("E4", 1),
+                     ("E4", 2), ("E4", 1), ("G4", 1), ("C4", 1.5), ("D4", .5),
+                     ("E4", 4)]),
+    # 勃拉姆斯摇篮曲（公有领域）— 雪/夜
+    "lullaby": (62, [("F4", 1), ("F4", 1), ("G4", 2), ("F4", 1), ("Bb4", 1),
+                     ("A4", 2), ("F4", 1), ("F4", 1), ("G4", 1), ("F4", 1),
+                     ("C5", 1), ("Bb4", 2)]),
+    # 原创五声音阶慢板 — 晚霞/晴好
+    "nocturne": (60, [("C5", 1), ("D5", 1), ("E5", 1.5), ("D5", .5),
+                      ("C5", 1), ("A4", 1), ("G4", 2), ("A4", 1), ("C5", 1),
+                      ("D5", 1.5), ("C5", .5), ("A4", 1), ("G4", 2)]),
+    # 原创五声音阶喜庆旋律 — 节庆/过年
+    "festive": (120, [("E5", 1), ("D5", .5), ("E5", .5), ("G5", 1), ("A5", 1),
+                      ("G5", 1), ("E5", 1), ("D5", 1), ("C5", 1), ("D5", .5),
+                      ("E5", .5), ("G5", 1), ("E5", 2), ("R", .5), ("A5", 1),
+                      ("G5", .5), ("E5", .5), ("D5", 1), ("E5", 1), ("G5", 2)]),
+}
+
+
+def _music_path(key):
+    try:
+        from ui.firework_audio import _melody, _write_wav
+    except Exception:
+        return ""
+    bpm, seq = MUSIC.get(key) or MUSIC["nocturne"]
+    d = os.path.join(os.path.expanduser("~"), ".cache", "deepsea_climate")
+    try:
+        os.makedirs(d, exist_ok=True)
+    except Exception:
+        d = tempfile.gettempdir()
+    p = os.path.join(d, f"music_{key}.wav")
+    if not os.path.exists(p):
+        try:
+            _write_wav(p, _melody(bpm, seq) * 0.9)
+        except Exception as e:
+            print(f"[气候] 配乐合成失败 {key}: {e}", flush=True)
+            return ""
+    return p
+
+
+def music_key_for(cfg):
+    """按天气挑选配乐（支持人工对应表指定 music_key）。"""
+    if cfg.get("music_key"):
+        return cfg["music_key"]
+    kind = cfg.get("weather", "rain")
+    var = (cfg.get("variant") or {}).get(kind, "")
+    lvl = int(cfg.get("intensity", 60))
+    if kind == "scene":
+        return SCENE_MUSIC.get(var, "nocturne")
+    if kind == "festival":
+        return "festive"
+    if kind == "beach":
+        return "nocturne"
+    if kind in ("thunder", "lightning"):
+        return "storm"
+    if kind == "rain":
+        if lvl >= 75 or var in ("暴雨", "对流雨"):
+            return "storm"
+        if lvl >= 55:
+            return "moscow"
+        return "moscow"
+    if kind == "wind":
+        if lvl >= 72 or var in ("台风", "飓风", "龙卷风", "沙尘暴"):
+            return "storm"
+        return "moscow"
+    if kind == "snow":
+        if var in ("暴雪", "大雪"):
+            return "jingle"
+        return "lullaby"
+    if kind == "fog":
+        return "clair"
+    if var == "晚霞":
+        return "nocturne"
+    if var in ("彩虹", "晴"):
+        return "spring"
+    return "nocturne"
+
+
 class ClimateAudio:
-    """气候环境音：循环环境音 + 雷声/闪电一次性音效。"""
+    """气候环境音：柔和环境音 + 场景配乐 + 雷声/闪电一次性音效。"""
 
     def __init__(self):
         self._dir = os.path.join(os.path.expanduser("~"), ".cache",
@@ -236,9 +386,15 @@ class ClimateAudio:
         self._shots = []
         self.enabled = True
         self._paths = {}
+        self._m_playing = False
+        self._m_proc = None
+        self._m_thread = None
+        self.music_on = True
 
     # ── 音频文件 ──
     def _path(self, kind, var, level):
+        if kind == "scene":
+            kind, var = SCENE_AUDIO.get(var, ("wind", "微风"))
         key = f"{kind}_{var}_{int(level // 20)}"
         p = os.path.join(self._dir, f"{key}.wav")
         if key in self._paths:
@@ -253,6 +409,10 @@ class ClimateAudio:
                     data = _snow_loop(var, level)
                 elif kind == "fog":
                     data = _fog_loop(var, level)
+                elif kind == "festival":
+                    data = _festival_loop(var, level)
+                elif kind == "beach":
+                    data = _beach_loop(var, level)
                 elif kind == "thunder":
                     data = _thunder_shot(var)
                 elif kind == "lightning":
@@ -269,7 +429,7 @@ class ClimateAudio:
         return p
 
     def start(self, cfg):
-        """按配置开始循环播放环境音。"""
+        """按配置开始循环环境音与配乐。"""
         self.stop()
         if not self.enabled:
             return
@@ -277,26 +437,70 @@ class ClimateAudio:
         var = (cfg.get("variant") or {}).get(kind, "")
         level = int(cfg.get("intensity", 60))
         if kind in ("thunder", "lightning", "clear"):
-            # 雷/电/晴：仅播放轻风声底噪
+            # 雷/电/晴：仅播放柔和空气底噪
             path = self._path("fog", "薄雾", 40)
         else:
             path = self._path(kind, var, level)
-        if not path:
+        if path:
+            self._playing = True
+            self._thread = threading.Thread(target=self._loop, args=(path,),
+                                            daemon=True)
+            self._thread.start()
+        if self.music_on and cfg.get("music", True):
+            self.start_music(cfg)
+
+    def start_music(self, cfg):
+        self.stop_music()
+        if not self.enabled or not self.music_on:
             return
-        self._playing = True
-        self._thread = threading.Thread(target=self._loop, args=(path,),
-                                        daemon=True)
-        self._thread.start()
+        key = music_key_for(cfg)
+        self._m_playing = True
+        self._m_thread = threading.Thread(target=self._music_worker,
+                                          args=(key,), daemon=True)
+        self._m_thread.start()
+
+    def _music_worker(self, key):
+        p = _music_path(key)
+        if p and self._m_playing:
+            self._music_loop(p)
+
+    def _music_loop(self, path):
+        while self._m_playing:
+            try:
+                self._m_proc = subprocess.Popen(
+                    ["afplay", "-v", "0.22", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                break
+            while self._m_playing:
+                p = self._m_proc
+                if p is None or p.poll() is not None:
+                    break
+                time.sleep(0.1)
+            if not self._m_playing:
+                break
+
+    def stop_music(self):
+        self._m_playing = False
+        try:
+            if self._m_proc and self._m_proc.poll() is None:
+                self._m_proc.terminate()
+        except Exception:
+            pass
+        self._m_proc = None
 
     def _loop(self, path):
         while self._playing:
             try:
                 self._proc = subprocess.Popen(
-                    ["afplay", "-v", "0.45", path],
+                    ["afplay", "-v", "0.30", path],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except Exception:
                 break
-            while self._playing and self._proc.poll() is None:
+            while self._playing:
+                p = self._proc
+                if p is None or p.poll() is not None:
+                    break
                 time.sleep(0.1)
             if not self._playing:
                 break
@@ -309,20 +513,21 @@ class ClimateAudio:
         except Exception:
             pass
         self._proc = None
+        self.stop_music()
 
     def thunder(self, var="远雷"):
         if not self.enabled:
             return
         p = self._path("thunder", var, 60)
         if p:
-            self._shot(p, 0.7)
+            self._shot(p, 0.42)
 
     def zap(self, var="云闪"):
         if not self.enabled:
             return
         p = self._path("lightning", var, 60)
         if p:
-            self._shot(p, 0.5)
+            self._shot(p, 0.3)
 
     def _shot(self, path, vol):
         try:
@@ -357,6 +562,13 @@ class ClimateOverlay:
         level = self.cfg.get("intensity", 60)
         self.drops, self.flakes, self.streaks = [], [], []
         self.bolts, self.fog, self.stars = [], [], []
+        self.fx = []
+        self.rockets = []
+        self.scene_state = {}
+        self._scene_key = None
+        self._persona_imgs = {}
+        self._persona_t0 = 0.0
+        self._fx_next = 0.2
         self._t = 0.0
         self._next_bolt = random.uniform(0.6, 2.2)
         self._spawn()
@@ -387,6 +599,10 @@ class ClimateOverlay:
             self.fog = [[random.uniform(-w * 0.3, w), random.uniform(0, h),
                          random.uniform(w * 0.4, w * 0.9),
                          random.uniform(30, 90)] for _ in range(n)]
+        elif kind == "festival":
+            self.fx = []
+            self.rockets = []
+            self._fx_next = 0.2
         if kind == "clear" and self.cfg.get("variant", {}).get("clear") in (
                 "晴", "晚霞"):
             self.stars = [[random.uniform(0, w), random.uniform(0, h * 0.55),
@@ -423,12 +639,22 @@ class ClimateOverlay:
         c.delete("climbg")
         season = self.cfg.get("season", "春")
         top, bot = SEASON_COLORS.get(season, SEASON_COLORS["春"])
-        bands = 24
+        bands = 36
         for i in range(bands):
             f = i / (bands - 1)
-            col = _mix(top, bot, f)
+            col = _mix(top, bot, f ** 0.9)
             c.create_rectangle(0, h * i / bands, w, h * (i + 1) / bands + 1,
                                fill=col, outline="", tags="climbg")
+        # 地平线柔光
+        c.create_oval(-w * 0.3, h * 0.78, w * 1.3, h * 1.35,
+                      fill=_mix(bot, "#ffffff", 0.18), outline="",
+                      stipple="gray12", tags="climbg")
+        # 暗角，增加层次
+        vw, vh = max(60, w // 7), max(50, h // 7)
+        for x0, y0, x1, y1 in ((0, 0, vw, h), (w - vw, 0, w, h),
+                               (0, 0, w, vh), (0, h - vh, w, h)):
+            c.create_rectangle(x0, y0, x1, y1, fill="#000000",
+                               outline="", stipple="gray12", tags="climbg")
         c.tag_lower("climbg")
 
     def _tick(self):
@@ -465,6 +691,17 @@ class ClimateOverlay:
             self._draw_bolts(c, w, h, level, var, "lightning")
         elif kind == "clear":
             self._draw_clear(c, w, h, var)
+        elif kind == "festival":
+            self._draw_festival(c, w, h, level, var)
+        elif kind == "beach":
+            self._draw_beach(c, w, h, var)
+        elif kind == "scene":
+            if self._scene_key != var:
+                self._scene_key = var
+                self.scene_state = {}
+            draw_scene(c, w, h, var, level, self._t, self.scene_state)
+        # 人物入景（活动 / 烟花发射）
+        self._draw_persona(c, w, h)
         # 闪电白光
         if self._flash > 0:
             c.create_rectangle(0, 0, w, h, fill="white",
@@ -477,74 +714,196 @@ class ClimateOverlay:
                       font=("PingFang SC", 13, "bold"))
         self._after = c.after(33, self._tick)
 
+    # ── 人物入景 ──
+    def _persona_photo(self, height, flip=False):
+        """人物像：等比缩放 + 圆角卡片 + 金色描边，带缓存。"""
+        key = (int(height), bool(flip))
+        if key in self._persona_imgs:
+            return self._persona_imgs[key]
+        from PIL import Image, ImageDraw, ImageTk
+        img = Image.open(_PERSONA_PATH).convert("RGB")
+        nw = max(1, int(img.width * height / img.height))
+        img = img.resize((nw, int(height)), Image.LANCZOS)
+        if flip:
+            img = img.transpose(Image.FLIP_LEFT_RIGHT)
+        rad = max(8, int(height) // 8)
+        mask = Image.new("L", img.size, 0)
+        ImageDraw.Draw(mask).rounded_rectangle(
+            [0, 0, img.size[0] - 1, img.size[1] - 1],
+            radius=rad, fill=255)
+        card = Image.new("RGBA", img.size, (0, 0, 0, 0))
+        card.paste(img, (0, 0), mask)
+        ImageDraw.Draw(card).rounded_rectangle(
+            [0, 0, img.size[0] - 1, img.size[1] - 1], radius=rad,
+            outline=(255, 213, 79, 255), width=max(2, int(height) // 45))
+        photo = ImageTk.PhotoImage(card)
+        self._persona_imgs[key] = photo
+        return photo
+
+    def _draw_persona(self, c, w, h):
+        mode = self.cfg.get("persona", "off")
+        if mode not in ("walk", "firework"):
+            return
+        try:
+            hgt = int(max(80, min(150, h * 0.24)) // 10 * 10)
+            img = self._persona_photo(hgt)
+            img_f = self._persona_photo(hgt, True)
+        except Exception:
+            return
+        if mode == "walk":
+            # 往返漫步：三角波 + 上下轻微起伏 + 影子
+            cyc = (self._t / 16.0) % 2.0
+            tri = cyc if cyc <= 1 else 2 - cyc
+            x = w * (0.08 + 0.84 * tri)
+            y = h * 0.86 + math.sin(self._t * 5.5) * 4
+            flip = cyc > 1
+            c.create_oval(x - hgt * 0.34, y - 8, x + hgt * 0.34, y + 4,
+                          fill="#000000", outline="", stipple="gray25",
+                          tags="climate")
+            c.create_image(x, y, image=img_f if flip else img,
+                           anchor="s", tags="climate")
+        else:
+            # 烟花发射：升空 → 爆裂 → 等待
+            period = 5.2
+            ph = self._t % period
+            cx = w * 0.5
+            top_y = h * 0.26
+            if ph < 1.25:
+                prog = ph / 1.25
+                y = (h - 40) - (h - 40 - top_y) * (prog ** 0.85)
+                for i in range(9):
+                    yy = y + i * 15
+                    r = max(1.0, 3.2 - i * 0.3)
+                    c.create_oval(cx - r, yy - r, cx + r, yy + r,
+                                  fill="#ffd54f" if i % 2 else "#ffab40",
+                                  outline="", tags="climate")
+                c.create_image(cx, y, image=img, anchor="s",
+                               tags="climate")
+            elif ph < 3.6:
+                el = ph - 1.25
+                cols = ("#ff5252", "#ffd54f", "#4fc3f7", "#b39ddb",
+                        "#80cbc4", "#f48fb1")
+                for i in range(30):
+                    ang = i * (math.tau / 30)
+                    sp = 95 + (i % 5) * 22
+                    px = cx + math.cos(ang) * sp * el
+                    py = (top_y + math.sin(ang) * sp * el
+                          + 55 * el * el)
+                    r = max(1.0, 4.2 - el * 1.1)
+                    c.create_oval(px - r, py - r, px + r, py + r,
+                                  fill=cols[i % len(cols)], outline="",
+                                  tags="climate")
+                if el < 0.3:
+                    c.create_oval(cx - 26, top_y - 26, cx + 26,
+                                  top_y + 26, fill="#ffffff", outline="",
+                                  stipple="gray50", tags="climate")
+
     def _draw_rain(self, c, w, h, level, var):
         speed = {"毛毛雨": 0.5, "小雨": 0.7, "中雨": 1.0, "大雨": 1.3,
                  "暴雨": 1.7, "梅雨": 0.9, "太阳雨": 0.9,
                  "对流雨": 1.5}.get(var, 1.0)
-        slant = 3.5 if var in ("暴雨", "对流雨") else 2.0
-        col = "#8ecbe8" if level < 75 else "#b3dff5"
+        slant = 2.6 if var in ("暴雨", "对流雨") else 1.6
+        col = {"梅雨": "#a9c4d4", "毛毛雨": "#c3dceb",
+               "暴雨": "#9ec9e6", "对流雨": "#a6d0ea"}.get(var, "#b7d9ea")
         for d in self.drops:
             d[0] += slant * speed
             d[1] += d[3] * speed
             if d[1] > h:
-                d[1] = random.uniform(-40, 0)
-                d[0] = random.uniform(-h, w)
-            c.create_line(d[0], d[1], d[0] - slant * 2, d[1] - d[2],
+                d[1] = random.uniform(-60, -10)
+                d[0] = random.uniform(-h * 0.3, w)
+            c.create_line(d[0], d[1], d[0] - slant * 1.6, d[1] - d[2] * 0.8,
                           fill=col, width=1, tags="climate")
+        # 地面涟漪
+        if var not in ("毛毛雨",):
+            for i in range(9):
+                rx = (self._t * 26 * (1 + i % 3) + i * 191) % (w + 40) - 20
+                ry = h * (0.88 + 0.09 * ((i * 37) % 10) / 10)
+                rr = 6 + 4 * math.sin(self._t * 1.6 + i)
+                c.create_arc(rx - rr, ry - 2, rx + rr, ry + 5,
+                             start=200, extent=140, style="arc",
+                             outline=col, width=1, tags="climate")
 
     def _draw_snow(self, c, w, h, level, var):
         speed = {"小雪": 0.7, "中雪": 1.0, "大雪": 1.3, "暴雪": 1.7,
                  "雨夹雪": 1.1, "冻雨": 1.4, "冰雹": 2.2,
                  "飘雪": 0.8}.get(var, 1.0)
-        r_base = 3.0 if var == "冰雹" else 2.4
-        for f in self.flakes:
+        hail = var == "冰雹"
+        for i, f in enumerate(self.flakes):
             f[4] += 0.05
             f[0] += math.sin(f[4]) * 0.9
             f[1] += f[3] * speed
             if f[1] > h or f[0] < -10 or f[0] > w + 10:
                 f[0] = random.uniform(0, w)
-                f[1] = random.uniform(-30, 0)
-            r = f[2] * r_base / 2.4
-            c.create_oval(f[0] - r, f[1] - r, f[0] + r, f[1] + r,
-                          fill="#e8f4ff", outline="", tags="climate")
+                f[1] = random.uniform(-40, -10)
+            r = (3.2 if hail else f[2] * 0.9)
+            col = "#dfeefc" if hail else "#f6fbff"
+            x, y = f[0], f[1]
+            if i % 7 == 0 and not hail:
+                # 六角雪花
+                for k in range(3):
+                    a = math.pi * k / 3 + self._t * 0.02
+                    c.create_line(x - r * 2 * math.cos(a),
+                                  y - r * 2 * math.sin(a),
+                                  x + r * 2 * math.cos(a),
+                                  y + r * 2 * math.sin(a),
+                                  fill=col, width=1, tags="climate")
+            else:
+                c.create_oval(x - r, y - r, x + r, y + r, fill=col,
+                              outline="", tags="climate")
 
     def _draw_wind(self, c, w, h, level, var):
-        col = "#b0bec5"
+        col = "#b9d3e2"
         if var == "沙尘暴":
-            col = "#c9a26b"
+            col = "#d2b183"
+        strong = var in ("台风", "飓风", "龙卷风", "大风")
         for s in self.streaks:
-            s[0] += s[3] * (1.5 + level / 60)
-            if s[0] > w + 60:
-                s[0] = -random.uniform(20, 160)
+            s[0] += s[3] * (1.3 + level / 70)
+            if s[0] > w + 80:
+                s[0] = -random.uniform(30, 200)
                 s[1] = random.uniform(0, h)
-            c.create_line(s[0], s[1], s[0] - s[2], s[1] + 3,
-                          fill=col, width=1, tags="climate")
-        # 飘叶/沙
-        for i in range(14 if level > 60 else 7):
-            x = (self._t * 120 * (1 + i % 3) + i * 137) % (w + 80) - 40
-            y = (i * 71 + self._t * 30 * (1 + i % 2)) % h
-            c.create_oval(x, y, x + 4, y + 4, fill=col, outline="",
+            x, y, ln = s[0], s[1], s[2]
+            c.create_line(x, y, x - ln * .35, y - 4 + math.sin(self._t + y) * 3,
+                          x - ln * .7, y + 2, x - ln, y - 2,
+                          fill=col, width=1 + (1 if strong else 0),
+                          smooth=True, tags="climate")
+        # 飘叶 / 花瓣
+        season = self.cfg.get("season", "春")
+        leaf = {"春": "#f4b6c2", "夏": "#9ccc9c", "秋": "#e0b06a",
+                "冬": "#cfd8dc"}.get(season, "#cfd8dc")
+        if var == "沙尘暴":
+            leaf = "#cbb08a"
+        for i in range(16 if level > 60 else 8):
+            x = (self._t * 110 * (1 + i % 3) + i * 137) % (w + 80) - 40
+            y = (i * 71 + self._t * 26 * (1 + i % 2)
+                 + 10 * math.sin(self._t * 1.2 + i)) % h
+            c.create_oval(x, y, x + 5, y + 3, fill=leaf, outline="",
                           tags="climate")
 
     def _draw_fog(self, c, w, h, level, var):
         alpha = {"薄雾": 1, "浓雾": 2, "霾": 2, "平流雾": 1}.get(var, 1)
+        tone = "#c3ccd4" if var != "霾" else "#bdb49f"
         for band in self.fog:
-            band[0] += 0.35 * alpha
+            band[0] += 0.28 * alpha
             if band[0] > w:
                 band[0] = -band[2]
             c.create_oval(band[0], band[1] - band[3], band[0] + band[2],
-                          band[1] + band[3], fill="#cfd8dc", outline="",
-                          stipple="gray25" if alpha == 1 else "gray50",
+                          band[1] + band[3], fill=tone, outline="",
+                          stipple="gray12" if alpha == 1 else "gray25",
                           tags="climate")
+        # 低层雾带
+        for i in range(4):
+            y = h * (0.62 + i * 0.08) + 6 * math.sin(self._t * 0.3 + i)
+            c.create_rectangle(0, y, w, y + 26, fill=tone, outline="",
+                               stipple="gray12", tags="climate")
 
     def _draw_bolts(self, c, w, h, level, var, kind):
         self._next_bolt -= 0.033
         if self._next_bolt <= 0:
-            self._next_bolt = random.uniform(0.5, 3.0) * (100 / max(20, level))
+            self._next_bolt = random.uniform(1.6, 4.5) * (100 / max(20, level))
             pts = _bolt_points(random.uniform(w * 0.15, w * 0.85), 0,
                               random.uniform(h * 0.45, h * 0.85), w, h)
-            self.bolts.append([pts, 2])
-            self._flash = min(1.0, 0.6 + level / 200)
+            self.bolts.append([pts, 3])
+            self._flash = min(0.7, 0.35 + level / 260)
             if kind == "thunder":
                 if self.audio:
                     self.audio.thunder(var)
@@ -557,42 +916,218 @@ class ClimateOverlay:
                     self.on_event("lightning", var)
         alive = []
         for pts, life in self.bolts:
-            c.create_line(*[v for p in pts for v in p], fill="white",
-                          width=2, tags="climate")
-            c.create_line(*[v for p in pts for v in p], fill="#fff59d",
-                          width=1, tags="climate")
+            flat = [v for p in pts for v in p]
+            c.create_line(*flat, fill="#e3f2fd", width=7,
+                          stipple="gray25", tags="climate")
+            c.create_line(*flat, fill="#fffde7", width=3, tags="climate")
+            c.create_line(*flat, fill="#ffffff", width=1, tags="climate")
             life -= 1
             if life > 0:
                 alive.append([pts, life])
         self.bolts = alive
 
+    def _festival_burst(self, x, y, hue, level, var):
+        """礼花爆裂：多色牡丹 + 长拖尾柳枝 + 中心闪光。"""
+        if var == "过年鞭炮":
+            palette = ("#ff5252", "#ffd54f", "#ff8a65", "#fff59d")
+        elif var == "烟花大会":
+            palette = ("#4fc3f7", "#e1bee7", "#69f0ae", "#ffd54f",
+                       "#f48fb1", "#ffffff")
+        else:
+            palette = ("#ff5252", "#ffd54f", "#4fc3f7", "#ba68c8",
+                       "#69f0ae", "#ffab40")
+        n = random.randint(20, 32) + int(level / 12)
+        for _ in range(n):
+            a = random.uniform(0, 2 * math.pi)
+            sp = random.uniform(1.4, 4.8) * (1 + level / 280)
+            willow = var != "过年鞭炮" and random.random() < 0.4
+            self.fx.append({
+                "x": x, "y": y,
+                "vx": math.cos(a) * sp * (0.55 if willow else 1.0),
+                "vy": math.sin(a) * sp * (0.55 if willow else 1.0),
+                "life": random.uniform(1.2, 1.6) if willow
+                else random.uniform(0.65, 1.0),
+                "color": (random.choice(palette) if random.random() > 0.2
+                          else hue),
+                "r": random.uniform(1.3, 2.4),
+                "g": 0.012 if willow else 0.06,
+                "px": None, "py": None,
+            })
+        self.fx.append({"x": x, "y": y, "vx": 0.0, "vy": 0.0,
+                        "life": 0.35, "color": "#ffffff", "r": 8.0,
+                        "g": 0.0, "px": None, "py": None})
+
+    def _draw_festival(self, c, w, h, level, var):
+        """过年鞭炮 / 烟花大会：礼花升空 + 拖尾 + 多色爆裂 + 灯笼。"""
+        # 1) 发射礼花火箭（强度越高越密）
+        self._fx_next -= 0.033
+        if self._fx_next <= 0:
+            self._fx_next = random.uniform(0.35, 0.9) * (
+                70 / max(35, level))
+            rx = random.uniform(w * 0.10, w * 0.90)
+            hue = random.choice(("#ff5252", "#ffd54f", "#4fc3f7",
+                                 "#ba68c8", "#69f0ae", "#ffab40"))
+            self.rockets.append({
+                "x": rx, "y": h + 4, "px": rx, "py": h + 4,
+                "vy": -random.uniform(3.4, 5.2) * (1 + level / 320),
+                "ty": random.uniform(h * 0.10, h * 0.42),
+                "hue": hue,
+            })
+
+        # 2) 火箭升空 + 尾焰
+        alive_r = []
+        for r in self.rockets:
+            r["px"], r["py"] = r["x"], r["y"]
+            r["y"] += r["vy"]
+            r["vy"] += 0.055
+            for _ in range(2):
+                self.fx.append({
+                    "x": r["x"] + random.uniform(-1.6, 1.6),
+                    "y": r["y"] + random.uniform(0, 4),
+                    "vx": random.uniform(-0.6, 0.6),
+                    "vy": random.uniform(0.5, 1.6),
+                    "life": random.uniform(0.3, 0.55),
+                    "color": "#ffb74d", "r": 1.6, "g": 0.0,
+                    "px": None, "py": None,
+                })
+            c.create_line(r["px"], r["py"], r["x"], r["y"],
+                          fill="#ffe082", width=2, tags="climate")
+            c.create_oval(r["x"] - 2.2, r["y"] - 2.2, r["x"] + 2.2,
+                          r["y"] + 2.2, fill="#fffde7", outline="",
+                          tags="climate")
+            if r["y"] <= r["ty"] or r["vy"] >= 0:
+                self._festival_burst(r["x"], r["y"], r["hue"],
+                                     level, var)
+                continue
+            alive_r.append(r)
+        self.rockets = alive_r
+
+        # 3) 爆裂粒子：拖尾 + 下落 + 渐隐
+        alive = []
+        for p in self.fx:
+            p["px"], p["py"] = p["x"], p["y"]
+            p["x"] += p["vx"]
+            p["y"] += p["vy"]
+            p["vy"] += p["g"]
+            p["vx"] *= 0.985
+            p["life"] -= 0.02
+            if p["life"] <= 0:
+                continue
+            r = p["r"] * p["life"]
+            if r < 0.4:
+                continue
+            if p["px"] is not None and p["life"] > 0.25:
+                c.create_line(p["px"], p["py"], p["x"], p["y"],
+                              fill=p["color"], width=1, tags="climate")
+            c.create_oval(p["x"] - r, p["y"] - r, p["x"] + r,
+                          p["y"] + r, fill=p["color"], outline="",
+                          tags="climate")
+            alive.append(p)
+        self.fx = alive[:1400]
+
+        # 4) 灯笼
+        for i in range(4):
+            lx = w * (0.12 + i * 0.25)
+            ly = h * 0.12 + 8 * math.sin(self._t * 0.9 + i)
+            c.create_line(lx, 0, lx, ly, fill="#8d6e63", width=1,
+                          tags="climate")
+            c.create_oval(lx - 12, ly, lx + 12, ly + 26,
+                          fill="#e53935", outline="#ffd54f",
+                          width=1, tags="climate")
+            c.create_line(lx - 10, ly + 10, lx + 10, ly + 10,
+                          fill="#ffd54f", width=1, tags="climate")
+
+    def _draw_beach(self, c, w, h, var):
+        """热带海滩度假：阳光、渐变海水、浪花、椰树、海鸥。"""
+        # 海水
+        sea_top = int(h * 0.55)
+        bands = 12
+        for i in range(bands):
+            f = i / (bands - 1)
+            col = _mix("#4dd0e1", "#0277bd", f)
+            c.create_rectangle(0, sea_top + (h - sea_top) * i / bands, w,
+                               sea_top + (h - sea_top) * (i + 1) / bands + 1,
+                               fill=col, outline="", tags="climate")
+        # 浪花
+        for i in range(6):
+            y = sea_top + 10 + i * 16
+            amp = 4 + i
+            pts = []
+            for x in range(0, w + 20, 20):
+                pts += [x, y + amp * math.sin(x / 60 + self._t * 1.2 + i)]
+            c.create_line(*pts, fill="#e0f7fa", width=1, smooth=True,
+                          tags="climate")
+        # 太阳
+        cx, cy = w * 0.76, h * 0.2
+        for rr, st in ((90, "gray12"), (64, "gray25")):
+            c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr, fill="#fff3c4",
+                          outline="", stipple=st, tags="climate")
+        c.create_oval(cx - 30, cy - 30, cx + 30, cy + 30, fill="#ffe082",
+                      outline="", tags="climate")
+        # 椰树（左右各一）
+        for sx, flip in ((w * 0.06, 1), (w * 0.94, -1)):
+            base_y = h * 0.94
+            top_y = h * 0.45
+            c.create_line(sx, base_y, sx + flip * 14, top_y, fill="#6d4c41",
+                          width=6, tags="climate")
+            for k in range(5):
+                a = -0.9 + k * 0.45
+                ex = sx + flip * 14 + flip * 70 * math.cos(a) * 1.2
+                ey = top_y + 46 * math.sin(a) - 6
+                c.create_line(sx + flip * 14, top_y, ex, ey, fill="#2e7d32",
+                              width=4, smooth=True, tags="climate")
+        # 海鸥
+        for i in range(3):
+            gx = (self._t * 40 * (1 + i % 2) + i * 300) % (w + 120) - 60
+            gy = h * (0.18 + i * 0.05) + 6 * math.sin(self._t + i)
+            c.create_line(gx - 8, gy, gx, gy - 4, gx + 8, gy,
+                          fill="#eceff1", width=2, smooth=True, tags="climate")
+
     def _draw_clear(self, c, w, h, var):
         if var == "晴":
-            cx, cy = w * 0.8, h * 0.18
-            c.create_oval(cx - 34, cy - 34, cx + 34, cy + 34,
-                          fill="#ffe082", outline="", tags="climate")
+            cx, cy = w * 0.78, h * 0.2
+            for k, rr in ((3, 92), (2, 66), (1, 44)):
+                c.create_oval(cx - rr, cy - rr, cx + rr, cy + rr,
+                              fill="#fff3c4", outline="",
+                              stipple="gray12" if k == 3 else "gray25",
+                              tags="climate")
+            c.create_oval(cx - 26, cy - 26, cx + 26, cy + 26,
+                          fill="#ffe9a8", outline="", tags="climate")
         elif var == "晚霞":
-            for i in range(10):
-                c.create_rectangle(0, h * (0.35 + i * 0.03), w,
-                                   h * (0.38 + i * 0.03),
-                                   fill="#ef9a9a", outline="",
-                                   stipple="gray12", tags="climate")
+            for i in range(12):
+                f = i / 11
+                c.create_rectangle(0, h * (0.3 + f * 0.28), w,
+                                   h * (0.33 + f * 0.28),
+                                   fill=_mix("#f7c1c8", "#8e6f9e", f),
+                                   outline="", stipple="gray12",
+                                   tags="climate")
+            cx, cy = w * 0.24, h * 0.42
+            c.create_oval(cx - 30, cy - 30, cx + 30, cy + 30,
+                          fill="#ffd9a0", outline="", tags="climate")
         elif var == "彩虹":
-            cols = ["#e57373", "#ffb74d", "#fff176", "#81c784", "#64b5f6",
-                    "#ba68c8"]
+            cols = ["#f3b6b6", "#ffd7a1", "#fbf3b0", "#bfe3bd", "#b7d7f5",
+                    "#d6c4e8"]
             for i, col in enumerate(cols):
-                c.create_arc(w * 0.15, h * 0.18, w * 0.85, h * 0.9,
+                c.create_arc(w * 0.12, h * 0.2, w * 0.88, h * 0.95,
                              start=0, extent=180, style="arc",
-                             outline=col, width=10 - i, tags="climate")
+                             outline=col, width=8 - i, tags="climate")
         elif var == "多云":
             for i in range(5):
-                x = (self._t * 22 + i * 260) % (w + 260) - 130
-                y = h * (0.12 + 0.06 * (i % 3))
-                c.create_oval(x, y, x + 190, y + 70, fill="#eceff1",
-                              outline="", stipple="gray50", tags="climate")
+                x = (self._t * 20 + i * 250) % (w + 300) - 150
+                y = h * (0.1 + 0.07 * (i % 3))
+                for dx, dy, rw, rh in ((0, 22, 210, 64), (40, 0, 130, 66),
+                                       (120, 18, 120, 54)):
+                    c.create_oval(x + dx, y + dy, x + dx + rw, y + dy + rh,
+                                  fill="#f2f5f7", outline="",
+                                  stipple="gray25", tags="climate")
         elif var == "阴":
-            c.create_rectangle(0, 0, w, h, fill="#546e7a", outline="",
+            c.create_rectangle(0, 0, w, h, fill="#5d7480", outline="",
                                stipple="gray25", tags="climate")
+            for i in range(4):
+                x = (self._t * 14 + i * 300) % (w + 300) - 150
+                c.create_oval(x, h * 0.08, x + 260, h * 0.08 + 90,
+                              fill="#455a64", outline="", stipple="gray25",
+                              tags="climate")
         # 星
         for x, y, r in self.stars:
             c.create_oval(x - r, y - r, x + r, y + r, fill="#ffffff",
@@ -689,6 +1224,44 @@ def show_climate_dialog(parent):
         b.pack(side=tk.LEFT, padx=3)
         season_btns[s] = b
 
+    # ── 人物像（左侧预览 + 入景方式）──
+    tk.Label(panel, text="👤 人物入景", bg="#0f1620", fg="#4fc3f7",
+             font=("", 13, "bold"), anchor="w").pack(fill=tk.X, padx=10,
+                                                     pady=(12, 4))
+    prow = tk.Frame(panel, bg="#0f1620")
+    prow.pack(fill=tk.X, padx=10)
+    try:
+        from PIL import Image, ImageTk
+        _pi = Image.open(_PERSONA_PATH).convert("RGB")
+        _th = 86
+        _pi = _pi.resize((max(1, int(_pi.width * _th / _pi.height)), _th),
+                         Image.LANCZOS)
+        _thumb = ImageTk.PhotoImage(_pi)
+        _tl = tk.Label(prow, image=_thumb, bg="#0f1620", bd=1,
+                       relief=tk.SOLID)
+        _tl.pack(side=tk.LEFT)
+        _tl.image = _thumb
+    except Exception:
+        pass
+    pbox = tk.Frame(prow, bg="#0f1620")
+    pbox.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
+    pmap = {"不出现": "off", "场景中活动": "walk", "烟花发射": "firework"}
+    pvar = tk.StringVar(value={v: k for k, v in pmap.items()}.get(
+        cfg.get("persona", "off"), "不出现"))
+
+    def set_persona(_e=None):
+        cfg["persona"] = pmap.get(pvar.get(), "off")
+        apply()
+
+    from tkinter import ttk as _pttk
+    _pcb = _pttk.Combobox(pbox, textvariable=pvar, state="readonly",
+                          values=list(pmap.keys()), font=("", 12))
+    _pcb.pack(fill=tk.X)
+    _pcb.bind("<<ComboboxSelected>>", set_persona)
+    tk.Label(pbox, text="选中后人物会走进场景，\n或像烟花一样升空爆裂",
+             bg="#0f1620", fg="#78909c", font=("", 10),
+             justify=tk.LEFT, anchor="w").pack(fill=tk.X, pady=(4, 0))
+
     tk.Label(panel, text="🌤 天气类型", bg="#0f1620", fg="#4fc3f7",
              font=("", 13, "bold"), anchor="w").pack(fill=tk.X, padx=10,
                                                      pady=(12, 4))
@@ -710,15 +1283,28 @@ def show_climate_dialog(parent):
         grid = tk.Frame(var_frame, bg="#0f1620")
         grid.pack(fill=tk.X)
         cur = cfg["variant"].get(k, "")
-        for i, v in enumerate(KINDS[k][1]):
-            bb = tk.Button(
-                grid, text=v, bg="#2e7d32" if v == cur else "#1b2735",
-                fg="white" if v == cur else "#cfd8dc", relief=tk.FLAT,
-                font=("", 11), padx=6, pady=2,
-                command=lambda x=v: set_variant(k, x))
-            bb.grid(row=i // 3, column=i % 3, padx=2, pady=2, sticky="ew")
-        for cc in range(3):
-            grid.columnconfigure(cc, weight=1)
+        if k == "scene":
+            from tkinter import ttk as _ttk
+            cb = _ttk.Combobox(grid, values=KINDS[k][1], state="readonly",
+                               font=("", 11))
+            cb.set(cur or KINDS[k][1][0])
+            cb.pack(fill=tk.X, padx=2, pady=2)
+            cb.bind("<<ComboboxSelected>>",
+                    lambda e, x=cb: set_variant(k, x.get()))
+            tk.Label(grid, text="30 种生活场景 · 月球/太空/大江大河/雨巷…",
+                     bg="#0f1620", fg="#546e7a", font=("", 9),
+                     anchor="w").pack(fill=tk.X, padx=2)
+        else:
+            for i, v in enumerate(KINDS[k][1]):
+                bb = tk.Button(
+                    grid, text=v, bg="#2e7d32" if v == cur else "#1b2735",
+                    fg="white" if v == cur else "#cfd8dc", relief=tk.FLAT,
+                    font=("", 11), padx=6, pady=2,
+                    command=lambda x=v: set_variant(k, x))
+                bb.grid(row=i // 3, column=i % 3, padx=2, pady=2,
+                        sticky="ew")
+            for cc in range(3):
+                grid.columnconfigure(cc, weight=1)
         apply()
 
     def set_variant(k, v):
@@ -754,13 +1340,14 @@ def show_climate_dialog(parent):
     def toggle():
         cfg["sound"] = bool(v_sound.get())
         cfg["music"] = bool(v_music.get())
+        audio.music_on = cfg["music"]
         apply(rebuild=False)
 
     tk.Checkbutton(opt, text="🔊 环境音", variable=v_sound, bg="#0f1620",
                    fg="#cfd8dc", selectcolor="#1b2735",
                    activebackground="#0f1620", activeforeground="white",
                    font=("", 12), command=toggle).pack(side=tk.LEFT)
-    tk.Checkbutton(opt, text="🎵 雷声", variable=v_music, bg="#0f1620",
+    tk.Checkbutton(opt, text="🎵 配乐", variable=v_music, bg="#0f1620",
                    fg="#cfd8dc", selectcolor="#1b2735",
                    activebackground="#0f1620", activeforeground="white",
                    font=("", 12), command=toggle).pack(side=tk.LEFT, padx=8)
@@ -777,6 +1364,11 @@ def show_climate_dialog(parent):
               relief=tk.FLAT, font=("", 12),
               command=lambda: audio.thunder(
                   cfg["variant"].get("thunder", "远雷"))).pack(
+        fill=tk.X, padx=10, pady=2)
+    tk.Button(panel, text="🎵 试听配乐", bg="#37474F", fg="white",
+              relief=tk.FLAT, font=("", 12),
+              command=lambda: (setattr(audio, "music_on", True),
+                               audio.start_music(cfg))).pack(
         fill=tk.X, padx=10, pady=2)
     tk.Button(panel, text="⏹ 停止声音", bg="#37474F", fg="white",
               relief=tk.FLAT, font=("", 12),

@@ -1280,12 +1280,20 @@ class HotMoneyDialog:
                 print(f"[游资K] 打开链接失败: {ex}", flush=True)
 
     def _show_logic(self, info, name, code):
-        self.logic_title.config(
-            text=f"🧩 选股逻辑 · {info.get('kind', '')}"
-                 f"　{name}({code})")
+        info = info or {}
+        kind = info.get("kind", "")
+        if kind in ("妖股", "主线"):
+            self.logic_title.config(
+                text=f"🧩 选股逻辑 · {kind}　{name}({code})")
+        else:
+            self.logic_title.config(text=f"📰 个股资讯　{name}({code})")
         for w in self.tag_bar.winfo_children():
             w.destroy()
-        badges = ["🌡妖股" if info.get("kind") == "妖股" else "🧭主线"]
+        badges = []
+        if kind == "妖股":
+            badges.append("🌡妖股")
+        elif kind == "主线":
+            badges.append("🧭主线")
         try:
             badges += _stock_tags(code, name)
         except Exception:
@@ -1305,6 +1313,9 @@ class HotMoneyDialog:
                 lines.append(f"【{d or ''} {src or '逻辑库'}】{logic}")
         except Exception:
             pass
+        if not lines:
+            lines.append("（该股未命中妖股/主线标签，本地暂无逻辑记录；"
+                         "下方为相关新闻）")
         self.logic_txt.config(state="normal")
         self.logic_txt.delete("1.0", "end")
         self.logic_txt.insert("end", "\n".join(lines) or "（暂无选股逻辑记录）")
@@ -1339,13 +1350,10 @@ class HotMoneyDialog:
 
     def _check_logic(self, code, name):
         info = (getattr(self, "_pick_info", {}) or {}).get(str(code)[-6:])
-        if info and info.get("kind") in ("妖股", "主线"):
-            try:
-                self._show_logic(info, name, str(code)[-6:])
-            except Exception as e:
-                print(f"[游资K] 逻辑面板失败: {e}", flush=True)
-        else:
-            self._hide_logic()
+        try:
+            self._show_logic(info or {}, name, str(code)[-6:])
+        except Exception as e:
+            print(f"[游资K] 资讯面板失败: {e}", flush=True)
 
     # ── 字体 / 说明 ──
     def _font(self, d):

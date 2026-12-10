@@ -192,6 +192,7 @@ class FireworkAudio:
         self._paths = {}
         self.music_enabled = True
         self._music_idx = 0
+        self._music_file = None
         self._music_stop = None
         self._build()
 
@@ -263,8 +264,20 @@ class FireworkAudio:
         threading.Thread(target=self._music_loop, args=(idx, stop),
                          daemon=True).start()
 
+    def play_file(self, path):
+        """循环播放导入的歌曲（mp3/m4a/aac/wav/flac 等，交给 afplay）"""
+        self.stop_music()
+        if not self.music_enabled or not path or not os.path.exists(path):
+            return
+        self._music_file = path
+        stop = threading.Event()
+        self._music_stop = stop
+        threading.Thread(target=self._file_loop, args=(path, stop),
+                         daemon=True).start()
+
     def stop_music(self):
         self._music_idx = 0
+        self._music_file = None
         ev = self._music_stop
         self._music_stop = None
         if ev is not None:
@@ -298,6 +311,38 @@ class FireworkAudio:
                         pass
                     return
 
+    def _file_loop(self, path, stop):
+        """循环播放本地歌曲文件（单曲循环）。"""
+        while not stop.is_set() and self.music_enabled:
+            try:
+                p = subprocess.Popen(
+                    ["afplay", "-v", "0.5", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            except Exception:
+                return
+            while p.poll() is None:
+                if stop.wait(0.2):
+                    try:
+                        p.terminate()
+                    except Exception:
+                        pass
+                    return
+
+    def _decode_to_wav(self, src):
+        """把 mp3/m4a 等解码为 44.1k 单声道 wav，供录制混音。"""
+        out = os.path.join(self._dir, "import_music_dec.wav")
+        try:
+            import imageio_ffmpeg
+            exe = imageio_ffmpeg.get_ffmpeg_exe()
+            subprocess.run([exe, "-y", "-loglevel", "error", "-i", src,
+                            "-ac", "1", "-ar", str(SR), out],
+                           check=True, stdout=subprocess.DEVNULL,
+                           stderr=subprocess.DEVNULL, timeout=180)
+            return out
+        except Exception as e:
+            print(f"[音效] 解码歌曲失败: {e}", flush=True)
+            return None
+
     # ── 录制音轨 ──
     def start_record(self):
         with self._lock:
@@ -318,8 +363,12 @@ class FireworkAudio:
                 self._events.append((time.time() - self._rec_t0, name, vol))
 
     def export_wav(self, events, duration, out_path, music_idx=None,
-                   music_vol=0.3):
-        """把事件 + 循环背景音乐混成一条音轨（用于给录制视频配音）"""
+                   music_file=None, music_vol=0.3):
+        """把事件 + 循环背景音乐混成一条音轨（用于给录制视频配音）
+
+        music_idx  内置旋律序号（1~10）
+        music_file 导入的歌曲路径（优先于 music_idx）
+        """
         try:
             total = max(0.5, float(duration))
             n = int(total * SR) + SR // 2
@@ -333,12 +382,20 @@ class FireworkAudio:
                     continue
                 j = min(n, i + len(data))
                 mix[i:j] += data[:j - i] * float(vol)
-            if music_idx:
+            mpath, mvol = None, music_vol
+            if music_file and os.path.exists(music_file):
+                mpath, mvol = self._decode_to_wav(music_file), 0.45
+            elif music_idx:
                 try:
-                    with wave.open(self._music_path(music_idx)) as w:
+                    mpath = self._music_path(music_idx)
+                except Exception:
+                    mpath = None
+            if mpath:
+                try:
+                    with wave.open(mpath) as w:
                         raw = np.frombuffer(w.readframes(w.getnframes()),
                                             dtype=np.int16)
-                    mdata = (raw.astype(np.float32) / 32768.0) * music_vol
+                    mdata = (raw.astype(np.float32) / 32768.0) * mvol
                     i = 0
                     while i < n and len(mdata):
                         j = min(n, i + len(mdata))

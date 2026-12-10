@@ -5025,34 +5025,23 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # ═══════════════════════════════════════════════════════════
         # 🗂️ 按钮分类排序 (按使用频率 + 功能分区)
         # ═══════════════════════════════════════════════════════════
-        # Row1: 🌍 大盘 / AI / 一键咨询 (最高频)
+        # Row1: 最高频（大盘 / 妖股 / 主线 / 烟花 / 实时 / 见盘）
         _ROW1 = [
             ("全", 5, self.show_market_situation),
+            ("🐉妖股", 8, self.open_yaogu_scan),
+            ("🧭主线", 8, self.open_mainline_scan),
             ("🎆烟花", 8, self._open_firework_scan),
-            ("🌦气候", 8, self._open_climate),
             ("📺实时", 8, self._show_combined_realtime_dialog),
             ("👁️见盘", 8, self._show_combined_jianpan_dialog),
-            ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
-            ("🌍全球资产", 9, self._show_global_assets_dialog),
             ("📖见文", 8, self._show_market_read),
-            ("🤖AI设置", 9, self._show_ai_settings),
-            ("🌪️金融危机", 9, self._show_crisis_dialog),
+            ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
             ("🧠一键咨询", 9, self.show_one_click_thinking),
         ]
         for _idx, (txt, w, cmd) in enumerate(_ROW1):
             _pad = {"side": tk.LEFT, "padx": (0 if _idx == 0 else tp, 0)}
             ttk.Button(self._toolbar_row1, text=txt, width=w, command=cmd).pack(**_pad)
         # Row1 末尾: 📝文章生成
-        # Row1 末尾: 📡 RSS 订阅中心
-        ttk.Button(self._toolbar_row1, text="📡RSS", width=7,
-                   command=self._open_rss_center).pack(
-            side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(self._toolbar_row1, text="🐉妖股", width=7,
-                   command=self.open_yaogu_scan).pack(
-            side=tk.RIGHT, padx=(4, 0))
-        ttk.Button(self._toolbar_row1, text="🧭主线", width=7,
-                   command=self.open_mainline_scan).pack(
-            side=tk.RIGHT, padx=(4, 0))
+        # 低频按钮已移至「工具」Tab（全球资产/金融危机/一键咨询/AI设置/RSS）
         try:
             from ui.speculator_watch import _article_output_dialog as _aod1
             def _click_row1():
@@ -5149,7 +5138,6 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("📈均线买入", 8, self.show_ma_buy_monitor_dialog),
                 ("🧊冰点修复", 8, self.show_freeze_repair_monitor_dialog),
                 ("🌤️气候面板", 8, lambda: show_market_climate_dialog(self.root)),
-                ("🏛️国家队追踪", 8, lambda: show_team_national_dialog(self.root)),
             ]
         except Exception as _e4:
             print(f"[📰Row4❌] 按钮定义炸了: {_e4}", flush=True)
@@ -5171,8 +5159,6 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                 ("🌀ETF周期", 9, self._show_etf_cycle_dialog),
                 ("📊ETF联动", 10, self._show_etf_link_dialog),
                 ("🤖量化总览", 8, self._show_quant_dialog),
-                ("🕷️爬取", 6, self.show_web_crawler),
-                ("📊Tushare", 9, self.show_tushare_skills_dialog),
                 ("📖问财", 7, self.show_iwencai_skillhub_dialog),
                 ("🎲选股器", 7, self.show_stock_analysis_engine_dialog),
                 ("🎯策略", 6, self.show_quant_strategy_dialog),
@@ -5274,62 +5260,74 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         except Exception as _fe:
             import traceback as _tb; _tb.print_exc()
             ttk.Label(fund_frame, text=f"❌ 基金持仓加载失败: {_fe}").pack(pady=20)
-        # ── 工具 Tab 按钮 ──
-        tools_row_a = ttk.Frame(tools_frame); tools_row_a.pack(fill=tk.X, pady=2)
-        _tools_pad = {"side": tk.LEFT, "padx": 2, "pady": 2}
-        ttk.Button(tools_row_a, text="🏛️ 机构公私募", command=self._show_institution_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_a, text="📊 机构重仓追踪", command=self._show_institution_holdings).pack(**_tools_pad)
-        ttk.Button(tools_row_a, text="🎯 量化因子体系", command=self._show_factor_catalog_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_a, text="📚 机构知识体系", command=self._show_institution_knowledge_dialog).pack(**_tools_pad)
-        # 从左侧工具栏迁移过来的 3 个按钮
-        tools_row_b = ttk.Frame(tools_frame); tools_row_b.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_b, text="🔔 信号检测", command=self.show_signal_all_holdings_detection).pack(**_tools_pad)
-        ttk.Button(tools_row_b, text="🔄 回测/回撤分析", command=self.show_backtest_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_b, text="🔍 新闻搜索", command=self.launch_keyword_search_app).pack(**_tools_pad)
-        ttk.Button(tools_row_b, text="📋 操盘面板", command=self._show_caochuan_panel).pack(**_tools_pad)
-        # 从 toolbar_row1 迁入的按钮
-        tools_row_c = ttk.Frame(tools_frame); tools_row_c.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_c, text="📋自选股管理", command=self.show_stock_management_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_c, text="🔍最新N条分析", command=self.analyze_latest_n_stocks).pack(**_tools_pad)
-        ttk.Button(tools_row_c, text="🌱成长扫描",
-                   command=lambda: crawler_control_notebook.select(growth_tab),
-                   width=14).pack(**_tools_pad)
-        # AI用量监控 + 批量股票分析 + 龙虎榜 + 通缩通胀 (从 toolbar_row1 迁入)
-        tools_row_d = ttk.Frame(tools_frame); tools_row_d.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_d, text="📉 通缩通胀",
-                   command=self._show_inflation_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_d, text="📊 AI用量监控",
-                   command=self._show_ai_usage_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_d, text="📊 批量股票分析",
-                   command=self.show_batch_stock_analyzer).pack(**_tools_pad)
-        ttk.Button(tools_row_d, text="🐉 龙虎榜",
-                   command=self.show_top_list_dialog).pack(**_tools_pad)
-        # 宏观/全球类 (从 toolbar_row1 迁入)
-        tools_row_e = ttk.Frame(tools_frame); tools_row_e.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_e, text="🏛️ 美联储",
-                   command=self._show_fed_analysis_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_e, text="🌏 纳指套利",
-                   command=self._show_etf_holiday_dialog).pack(**_tools_pad)
-        # 从 Row4 迁移: 回测/数据库 (低频功能, 一键咨询已移到 Row1)
-        tools_row_g = ttk.Frame(tools_frame); tools_row_g.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_g, text="📊 回测",
-                   command=self.show_backtest_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_g, text="🗄️ 数据库",
-                   command=self.show_unified_db_display).pack(**_tools_pad)
-        # 五星跟随 (低频, 主工具栏没放)
-        tools_row_h = ttk.Frame(tools_frame); tools_row_h.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_h, text="⭐ 五星跟随",
-                   command=self.show_five_star_follow_dialog).pack(**_tools_pad)
-        # 多站设置 + 新闻数据 (管理类, 主工具栏没放)
-        tools_row_i = ttk.Frame(tools_frame); tools_row_i.pack(fill=tk.X, pady=2)
-        ttk.Button(tools_row_i, text="🌐 多站设置",
-                   command=self._open_web_settings).pack(**_tools_pad)
-        ttk.Button(tools_row_i, text="📰 新闻数据",
-                   command=self.show_news_data_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_i, text="🔧 基础信息",
-                   command=self._show_base_info_dialog).pack(**_tools_pad)
-        ttk.Button(tools_row_i, text="🧾 税法",
-                   command=self._show_tax_law_dialog).pack(**_tools_pad)
+        # 工具页按钮：所有按钮放进同一张 4 列等宽网格，
+        # 与主界面工具区一致（列宽统一、左右对齐、行距一致）。
+        _tools_items = [
+            ("🏛️ 机构公私募", self._show_institution_dialog),
+            ("📊 机构重仓追踪", self._show_institution_holdings),
+            ("🎯 量化因子体系", self._show_factor_catalog_dialog),
+            ("📚 机构知识体系", self._show_institution_knowledge_dialog),
+            ("🔔 信号检测", self.show_signal_all_holdings_detection),
+            ("🔄 回测/回撤分析", self.show_backtest_dialog),
+            ("🔍 新闻搜索", self.launch_keyword_search_app),
+            ("📋 操盘面板", self._show_caochuan_panel),
+            ("📋自选股管理", self.show_stock_management_dialog),
+            ("🔍最新N条分析", self.analyze_latest_n_stocks),
+            ("🌱成长扫描", lambda: crawler_control_notebook.select(growth_tab)),
+            ("📉 通缩通胀", self._show_inflation_dialog),
+            ("📊 AI用量监控", self._show_ai_usage_dialog),
+            ("📊 批量股票分析", self.show_batch_stock_analyzer),
+            ("🐉 龙虎榜", self.show_top_list_dialog),
+            ("🏛️ 美联储", self._show_fed_analysis_dialog),
+            ("🌏 纳指套利", self._show_etf_holiday_dialog),
+            ("🌦 气候", self._open_climate),
+            ("🌡 情绪气候", self._open_emotion_climate),
+            ("🐎 逆势黑马", self._open_countertrend),
+            ("🌍 全球资产", self._show_global_assets_dialog),
+            ("🌪️ 金融危机", self._show_crisis_dialog),
+            ("🤖 AI设置", self._show_ai_settings),
+            ("📡 RSS", self._open_rss_center),
+            ("🏛️ 国家队追踪", lambda: show_team_national_dialog(self.root)),
+            ("🕷️ 爬取", self.show_web_crawler),
+            ("📊 Tushare", self.show_tushare_skills_dialog),
+            ("📊 回测", self.show_backtest_dialog),
+            ("🗄️ 数据库", self.show_unified_db_display),
+            ("⭐ 五星跟随", self.show_five_star_follow_dialog),
+            ("🌐 多站设置", self._open_web_settings),
+            ("📰 新闻数据", self.show_news_data_dialog),
+            ("🔧 基础信息", self._show_base_info_dialog),
+            ("🧾 税法", self._show_tax_law_dialog),
+        ]
+        tools_grid = ttk.Frame(tools_frame)
+        tools_grid.pack(fill=tk.X, pady=(2, 4))
+        # 按归类分行：文字长的类别 4 个一行，文字短的类别 8 个一行
+        _cmd_map = dict(_tools_items)
+        _tool_rows = [
+            (4, ["🏛️ 机构公私募", "📊 机构重仓追踪",
+                 "🎯 量化因子体系", "📚 机构知识体系"]),
+            (4, ["🔔 信号检测", "🔄 回测/回撤分析",
+                 "🔍 新闻搜索", "📋 操盘面板"]),
+            (4, ["📋自选股管理", "🔍最新N条分析",
+                 "🌱成长扫描", "📉 通缩通胀"]),
+            (4, ["📊 AI用量监控", "📊 批量股票分析",
+                 "🐉 龙虎榜", "🏛️ 美联储"]),
+            (4, ["🌏 纳指套利", "🌦 气候",
+                 "🌡 情绪气候", "🐎 逆势黑马"]),
+            (8, ["🌍 全球资产", "🌪️ 金融危机", "🤖 AI设置", "📡 RSS",
+                 "🏛️ 国家队追踪", "🕷️ 爬取", "📊 Tushare",
+                 "📊 回测"]),
+            (8, ["🗄️ 数据库", "⭐ 五星跟随", "🌐 多站设置",
+                 "📰 新闻数据", "🔧 基础信息", "🧾 税法"]),
+        ]
+        for _n, _items in _tool_rows:
+            _row = ttk.Frame(tools_grid)
+            _row.pack(fill=tk.X, pady=1)
+            for _c, _txt in enumerate(_items):
+                _row.grid_columnconfigure(_c, weight=1,
+                                          uniform="toolrow")
+                ttk.Button(_row, text=_txt,
+                           command=_cmd_map[_txt]).grid(
+                    row=0, column=_c, padx=3, pady=2, sticky="ew")
         # 将咨询分析、投资、系统、赌博、交易体系、交割单分析按钮移到交易标签页
         trading_buttons_frame = ttk.LabelFrame(trading_tab, text="交易功能", padding=3)
         trading_buttons_frame.pack(fill=tk.X, expand=False, pady=2)

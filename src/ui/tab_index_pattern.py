@@ -3504,6 +3504,11 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
         win.minsize(980, 700)
         win.configure(bg="#F8FAFC")
         win.transient(parent)
+        try:
+            from ui.emotion_climate import attach_dialog
+            attach_dialog(win, "指数日走势")
+        except Exception:
+            pass
 
     # ── 顶栏: 选择标的 + 时间窗口 + 阈值 ──
     top = tk.Frame(win, bg="#1565C0", height=56)
@@ -3719,18 +3724,18 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     tab6 = tk.Frame(nb, bg="#FFF3E0")
     nb.add(tab6, text="🦅 奇迹日预警")
 
-    # 🆕 Tab 7: 🌍 外围大涨 (隔夜美股/日经早盘大涨 → A股当日走势统计)
+    # 🆕 Tab 7: 🌍 外围大涨 (置顶第 1 个)
     tab7 = tk.Frame(nb, bg="#F1F8E9")
-    nb.add(tab7, text="🌍 外围大涨")
+    nb.insert(0, tab7, text="🌍 外围大涨")
     try:
         _build_overseas_tab(tab7, win, mode="up",
                         get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osr:
         print(f"[📊index_pattern] ❌ Tab7 外围大涨构建失败: {_e_osr}", flush=True)
 
-    # 🆕 Tab 8: 🌍 外围大跌 (隔夜美股/日经早盘大跌 → A股当日走势统计)
+    # 🆕 Tab 8: 🌍 外围大跌 (置顶第 2 个)
     tab8 = tk.Frame(nb, bg="#FFF3E0")
-    nb.add(tab8, text="🌍 外围大跌")
+    nb.insert(1, tab8, text="🌍 外围大跌")
     try:
         _build_overseas_tab(tab8, win, mode="down",
                         get_target=lambda: _parse_selection(combo_var.get()))

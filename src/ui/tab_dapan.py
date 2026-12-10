@@ -18021,6 +18021,11 @@ AI 将基于实时市场数据生成深度分析报告
             except Exception:
                 try: dlg.attributes("-zoomed", True)
                 except Exception: pass
+            try:
+                from ui.emotion_climate import attach_dialog
+                attach_dialog(dlg, "见盘")
+            except Exception as _e:
+                print(f"[情绪气候] 见盘挂载失败: {_e}", flush=True)
 
             # ═══════ Notebook 十二个 Tab ═══════
             nb = ttk.Notebook(dlg)

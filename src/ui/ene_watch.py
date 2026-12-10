@@ -565,6 +565,11 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         dlg.attributes("-topmost", True)
     except Exception:
         pass
+    try:
+        from ui.emotion_climate import attach_dialog
+        attach_dialog(dlg, "ENE")
+    except Exception:
+        pass
 
     q: queue.Queue = queue.Queue()
     post = q.put

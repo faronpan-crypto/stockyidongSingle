@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import queue
@@ -219,24 +220,50 @@ def scan_market() -> dict:
 
 # ── 烟花画布 ──────────────────────────────────────────────────────────
 
-def _fresh_rec_path(opts):
+_MUSIC_CFG = os.path.join(os.path.expanduser("~"),
+                          ".stockyidong_firework_music.json")
+
+
+def _load_music_files():
+    """读取用户导入的烟花配乐列表"""
+    try:
+        with open(_MUSIC_CFG, encoding="utf-8") as f:
+            data = json.load(f)
+        return [p for p in data.get("files", [])
+                if isinstance(p, str) and os.path.exists(p)]
+    except Exception:
+        return []
+
+
+def _save_music_files(files):
+    try:
+        with open(_MUSIC_CFG, "w", encoding="utf-8") as f:
+            json.dump({"files": list(files)}, f, ensure_ascii=False,
+                      indent=2)
+    except Exception as e:
+        print(f"[烟花] 保存歌曲列表失败: {e}", flush=True)
+
+
+def _fresh_rec_path(opts, prefix="烟花"):
     """复用录制参数时，为默认文件名生成新的时间戳，避免覆盖"""
     try:
         from ui.video_record import default_path
-        if os.path.basename(opts.get("path", "")).startswith("烟花_"):
+        if os.path.basename(opts.get("path", "")).startswith(prefix + "_"):
             o = dict(opts)
-            o["path"] = default_path()
+            o["path"] = default_path(prefix)
             return o
     except Exception:
         pass
     return opts
 
 
-def _record_options_dialog(parent):
-    """录制参数弹窗（撒网窗口与全屏烟花共用），返回 dict 或 None"""
+def _record_options_dialog(parent, title="录制烟花视频", prefix="烟花",
+                           initial=None):
+    """录制参数弹窗（烟花 / 气候 / 妖股气候共用），返回 dict 或 None"""
     from ui.video_record import default_path
+    pre = dict(initial or {})
     dlg = tk.Toplevel(parent)
-    dlg.title("🎬 录制烟花视频")
+    dlg.title("🎬 " + title)
     dlg.configure(bg="#0f1620")
     dlg.geometry("560x380")
     try:
@@ -245,15 +272,21 @@ def _record_options_dialog(parent):
     except Exception:
         pass
 
-    tk.Label(dlg, text="🎬 录制烟花视频", bg="#0f1620", fg=_GOLD,
+    tk.Label(dlg, text="🎬 " + title, bg="#0f1620", fg=_GOLD,
              font=("", 16, "bold")).grid(
         row=0, column=0, columnspan=2, sticky="w", padx=16, pady=(14, 8))
 
-    res_var = tk.StringVar(value="720P")
-    q_var = tk.StringVar(value="标准")
-    fps_var = tk.StringVar(value="15")
-    dur_var = tk.StringVar(value="30秒")
-    path_var = tk.StringVar(value=default_path())
+    res_var = tk.StringVar(value={
+        1080: "1080P", 720: "720P", 540: "540P",
+        0: "原始窗口"}.get(pre.get("target_h"), "720P"))
+    q_var = tk.StringVar(value={20: "高清", 24: "标准",
+                                28: "流畅"}.get(pre.get("crf"), "标准"))
+    fps_var = tk.StringVar(value=str(pre.get("fps", 15)))
+    _d = pre.get("dur")
+    dur_var = tk.StringVar(
+        value=f"{_d}秒" if _d in (15, 30, 60) else
+        ("手动停止" if pre else "30秒"))
+    path_var = tk.StringVar(value=default_path(prefix))
 
     def _row(r, label, widget):
         tk.Label(dlg, text=label, bg="#0f1620", fg=_FG,
@@ -1458,11 +1491,13 @@ class FireworkScan:
             audio = getattr(self.canvas, "audio", None)
             events = audio.stop_record() if audio is not None else []
             music_idx = getattr(audio, "_music_idx", 0) if audio else 0
-            if ok and (events or music_idx):
+            music_file = getattr(audio, "_music_file", None) if audio else None
+            if ok and (events or music_idx or music_file):
                 wav = path + ".wav"
                 dur_v = max(1.0, frames / max(1, fps))
                 if audio.export_wav(events, dur_v, wav,
-                                    music_idx=music_idx or None):
+                                    music_idx=music_idx or None,
+                                    music_file=music_file):
                     mux_audio(path, wav)
                 try:
                     os.remove(wav)
@@ -1602,6 +1637,8 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
         audio.play_music(idx)
 
     state = {"loop": False, "mix": False, "rand_music": True,
+             "auto_music": False, "music_choice": None,
+             "music_label": "随机轮换（每 20 秒）",
              "idx": idx, "loop_job": None, "music_job": None,
              "recording": False, "rec_stop": None, "rec_job": None,
              "rec_pending": None, "rec_t0": 0.0, "last_opts": None}
@@ -1617,6 +1654,25 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
         hud.config(text=("多场景同放 · 随机烟花" if state["mix"]
                          else f"场景：{PRESETS[state['idx'] - 1]['name']}"))
 
+    def resume_music():
+        """按当前模式恢复配乐：随机 / 跟随场景 / 指定内置曲 / 导入歌曲"""
+        if audio is None:
+            return
+        if state["rand_music"]:
+            state["music_label"] = "随机轮换（每 20 秒）"
+            audio.play_music(random.randint(1, len(PRESETS)))
+        elif state["auto_music"]:
+            state["music_label"] = "跟随场景（自动切换）"
+            audio.play_music(state["idx"])
+        elif state["music_choice"]:
+            kind, val = state["music_choice"]
+            if kind == "preset":
+                state["music_label"] = f"内置 {val} · {PRESETS[val - 1]['name']}"
+                audio.play_music(val)
+            else:
+                state["music_label"] = f"我的歌曲 · {os.path.basename(val)}"
+                audio.play_file(val)
+
     def cycle():
         if not state["loop"]:
             return
@@ -1626,7 +1682,7 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
             return
         state["idx"] = state["idx"] % len(PRESETS) + 1
         set_hud()
-        if audio is not None and not state["rand_music"]:
+        if audio is not None and state["auto_music"]:
             audio.play_music(state["idx"])
         state["loop_job"] = win.after(
             interval_ms(), cycle)
@@ -1655,14 +1711,7 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
         canvas.mix_mode = state["mix"]
         mix_btn.config(text="🎆 同放:开" if state["mix"] else "🎆 同放:关",
                        bg="#E65100" if state["mix"] else "#1b2735")
-        if state["mix"]:
-            set_hud()
-            if audio is not None and state["rand_music"]:
-                audio.play_music(random.randint(1, len(PRESETS)))
-        else:
-            set_hud()
-            if audio is not None and not state["rand_music"]:
-                audio.play_music(state["idx"])
+        set_hud()
 
     def rotate_music():
         # 录制中不切换配乐
@@ -1673,13 +1722,122 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
 
     def toggle_rand_music():
         state["rand_music"] = not state["rand_music"]
+        if state["rand_music"]:
+            state["auto_music"] = False
+            state["music_choice"] = None
+        else:
+            if not state["auto_music"] and not state["music_choice"]:
+                state["auto_music"] = True
         rand_btn.config(
             text="🎲 随机音乐:开" if state["rand_music"] else "🎲 随机音乐:关",
             bg="#4A148C" if state["rand_music"] else "#1b2735")
-        if state["rand_music"] and audio is not None:
-            audio.play_music(random.randint(1, len(PRESETS)))
-        elif audio is not None:
-            audio.play_music(state["idx"])
+        resume_music()
+
+    def music_dialog():
+        """🎵 选曲：内置旋律 / 跟随场景 / 随机 / 导入本地歌曲"""
+        from tkinter import filedialog
+        dlg = tk.Toplevel(win)
+        dlg.title("🎵 烟花配乐")
+        dlg.configure(bg="#0f1620")
+        dlg.geometry("560x300")
+        try:
+            dlg.transient(win)
+            dlg.grab_set()
+        except Exception:
+            pass
+        tk.Label(dlg, text="🎵 烟花配乐", bg="#0f1620", fg=_GOLD,
+                 font=("", 15, "bold")).pack(anchor="w", padx=16,
+                                             pady=(14, 4))
+        tk.Label(dlg, text="选择内置旋律，或导入自己喜欢的歌曲（mp3/m4a/wav…）",
+                 bg="#0f1620", fg=_DIM, font=("", 10)).pack(
+            anchor="w", padx=16)
+
+        files = _load_music_files()
+        opts = [("auto", 0, "跟随场景（自动切换）"),
+                ("random", 0, "随机轮换（每 20 秒）")]
+        for i, p in enumerate(PRESETS):
+            opts.append(("preset", i + 1,
+                         f"内置 {i + 1} · {p['name']}"))
+        for p in files:
+            opts.append(("file", p, f"我的歌曲 · {os.path.basename(p)}"))
+        labels = [t for _, _, t in opts]
+
+        var = tk.StringVar(value=state["music_label"])
+        cb = ttk.Combobox(dlg, textvariable=var, state="readonly",
+                          values=labels, width=44)
+        cb.pack(anchor="w", padx=16, pady=(10, 6))
+        if var.get() not in labels:
+            i = 1 if state["rand_music"] else 0
+            cb.current(i)
+            var.set(labels[i])
+
+        def apply(i):
+            if i < 0 or i >= len(opts):
+                return
+            kind, val, label = opts[i]
+            state["music_label"] = label
+            state["rand_music"] = (kind == "random")
+            state["auto_music"] = (kind == "auto")
+            state["music_choice"] = (None if kind in ("auto", "random")
+                                     else (kind, val))
+            rand_btn.config(
+                text="🎲 随机音乐:开" if state["rand_music"]
+                else "🎲 随机音乐:关",
+                bg="#4A148C" if state["rand_music"] else "#1b2735")
+            if audio is None:
+                return
+            if kind == "random":
+                audio.play_music(random.randint(1, len(PRESETS)))
+            elif kind == "auto":
+                audio.play_music(state["idx"])
+            elif kind == "preset":
+                audio.play_music(val)
+            else:
+                audio.play_file(val)
+
+        cb.bind("<<ComboboxSelected>>", lambda e: apply(cb.current()))
+
+        btns = tk.Frame(dlg, bg="#0f1620")
+        btns.pack(anchor="w", padx=12, pady=8)
+
+        def import_songs():
+            ps = filedialog.askopenfilenames(
+                parent=dlg, title="导入喜欢的歌曲",
+                filetypes=[("音频文件",
+                            "*.mp3 *.m4a *.aac *.wav *.flac *.ogg"),
+                           ("所有文件", "*.*")])
+            if not ps:
+                return
+            cur = _load_music_files()
+            new = list(cur)
+            for p in ps:
+                if p not in new:
+                    new.append(p)
+            if len(new) != len(cur):
+                _save_music_files(new)
+            dlg.destroy()
+            win.after(80, music_dialog)
+
+        def remove_song():
+            i = cb.current()
+            if i < 0 or i >= len(opts) or opts[i][0] != "file":
+                return
+            p = opts[i][1]
+            _save_music_files([x for x in _load_music_files() if x != p])
+            state["music_label"] = "跟随场景（自动切换）"
+            apply(0)
+            dlg.destroy()
+            win.after(80, music_dialog)
+
+        tk.Button(btns, text="＋ 导入歌曲…", bg="#1f6feb", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=import_songs).pack(side=tk.LEFT, padx=4)
+        tk.Button(btns, text="🗑 移除导入", bg="#37474F", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=remove_song).pack(side=tk.LEFT, padx=4)
+        tk.Button(btns, text="关闭", bg="#37474F", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=dlg.destroy).pack(side=tk.LEFT, padx=4)
 
     def rec_click():
         if state["recording"]:
@@ -1737,10 +1895,12 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
                 geo=geo)
             ev = audio.stop_record() if audio is not None else []
             mi = getattr(audio, "_music_idx", 0) if audio is not None else 0
-            if ok and (ev or mi):
+            mf = getattr(audio, "_music_file", None) if audio is not None else None
+            if ok and (ev or mi or mf):
                 wav = opts["path"] + ".wav"
                 dv = max(1.0, frames / max(1, opts["fps"]))
-                if audio.export_wav(ev, dv, wav, music_idx=mi or None):
+                if audio.export_wav(ev, dv, wav, music_idx=mi or None,
+                                    music_file=mf):
                     mux_audio(opts["path"], wav)
                 try:
                     os.remove(wav)
@@ -1840,6 +2000,7 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
     loop_btn = mk("🔁 循环:关", toggle_loop)
     mix_btn = mk("🎆 同放:关", toggle_mix)
     rand_btn = mk("🎲 随机音乐:开", toggle_rand_music, "#4A148C")
+    mk("🎵 选曲", music_dialog, "#4A148C")
     rec_btn = mk("🎬 录制", rec_click, "#C62828")
     mk("⚙", rec_settings, "#37474F")
     mk("↩ 返回", close, "#37474F")

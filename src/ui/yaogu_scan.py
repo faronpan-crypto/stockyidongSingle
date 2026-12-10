@@ -1554,8 +1554,21 @@ def open_yaogu_scan(parent, mode="yaogu"):
             return fallback()
         return _h
 
+    def _open_yaogu_detail(tv):
+        sel = tv.selection()
+        if not sel:
+            return
+        v = tv.item(sel[0], "values")
+        if not v or len(v) < 2:
+            return
+        try:
+            from ui.yaogu_detail import show_yaogu_detail
+            show_yaogu_detail(win, str(v[1]), str(v[0]))
+        except Exception as e:
+            print(f"[妖股详情] 打开失败: {e}", flush=True)
+
     tv_lt.bind("<Double-1>",
-               _cal_dbl(tv_lt, lambda: _open_wc_stock(tv_lt, "name", "code")))
+               _cal_dbl(tv_lt, lambda: _open_yaogu_detail(tv_lt)))
 
     # ── 个股评分 ──
     tab_score = tk.Frame(nb, bg="white")
@@ -1572,7 +1585,7 @@ def open_yaogu_scan(parent, mode="yaogu"):
         tv_sc.column(c, width=w, anchor="center")
     tv_sc.pack(fill=tk.BOTH, expand=True)
     tv_sc.bind("<Double-1>", _cal_dbl(tv_sc,
-                                      lambda: _show_score_detail(tv_sc)))
+                                      lambda: _open_yaogu_detail(tv_sc)))
 
     # ── 妖股判别 ──
     tab_disc = tk.Frame(nb, bg="white")
@@ -2929,11 +2942,55 @@ def open_yaogu_scan(parent, mode="yaogu"):
 
     nb.bind("<<NotebookTabChanged>>", _na_on_tab)
 
+    def _load_last():
+        """打开弹窗先展示上次存档，不必等资讯抓取（仅妖股模式）。"""
+        if mode != "yaogu":
+            return
+        try:
+            from ui import yaogu_profile as yp
+            rows = yp.load_recent(7, 200)
+        except Exception as e:
+            print(f"[妖股存档] 读取失败: {e}", flush=True)
+            return
+        if not rows:
+            status_var.set(f"就绪：暂无历史存档，点「开始扫描」抓取{cfg['prefix']}资讯")
+            return
+        tv_lt.delete(*tv_lt.get_children())
+        tv_sc.delete(*tv_sc.get_children())
+        seen = set()
+        for r in rows:
+            c = str(r["code"])
+            if c in seen:
+                continue
+            seen.add(c)
+            tv_lt.insert("", tk.END, values=(
+                r["name"], c, "—", "—", r["boards"],
+                f"{float(r['score']):.0f}", r["score"], r["role"],
+                _cal_tag(c, r["name"]), _fund_tag(c, r["name"])))
+            tv_sc.insert("", tk.END, values=(
+                r["name"], c, f"{float(r['score']):.0f}", r["role"],
+                r["role"], r["strength"], r["industry"], "—",
+                _cal_tag(c, r["name"]), _fund_tag(c, r["name"])))
+        top = rows[0]["date"]
+        status_var.set(
+            f"已载入上次妖股存档 {len(seen)} 只（{top}）；"
+            f"双击查看K线+情绪气候，点「开始扫描/刷新监测」实时更新")
+        _log(f"📂 已载入历史妖股 {len(seen)} 只（最近日期 {top}）")
+
+    win.after(300, _load_last)
+
     def _render(items, counter, rows):
         state["items"] = items
         state["counter"] = counter
         state["rows"] = rows
         state["scores"] = rows
+        try:
+            from ui import yaogu_profile as yp
+            n_saved = yp.save_rows(rows)
+            if n_saved:
+                _log(f"💾 妖股画像已落库：{n_saved} 只（供下次打开直接展示）")
+        except Exception as e:
+            print(f"[妖股存档] 保存失败: {e}", flush=True)
         # 资讯表
         tv_news.delete(*tv_news.get_children())
         for it in sorted(items, key=lambda x: x["published"], reverse=True)[:300]:
