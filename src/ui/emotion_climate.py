@@ -385,6 +385,10 @@ class EmotionClimatePanel:
             bar, text="🎬 录制", bg="#8E24AA", fg="white", relief=tk.FLAT,
             font=("", 11, "bold"), command=self._toggle_record)
         self.btn_rec.pack(side=tk.RIGHT, padx=4)
+        self.btn_sticker = tk.Button(
+            bar, text="💟 表情", bg="#D81B60", fg="white", relief=tk.FLAT,
+            font=("", 11, "bold"), command=self._save_sticker)
+        self.btn_sticker.pack(side=tk.RIGHT, padx=4)
         self.btn_rec_opt = tk.Button(
             bar, text="⚙", bg="#37474F", fg="white", relief=tk.FLAT,
             font=("", 11, "bold"), command=self._rec_options)
@@ -529,6 +533,22 @@ class EmotionClimatePanel:
         self.btn_full.config(text="🗗 退出全屏" if self._is_full else "🖥 全屏")
 
     # ── 录制 ──
+    def _save_sticker(self):
+        """把当前气候画面保存为微信表情（GIF/PNG/MP4）。"""
+        if self._recording:
+            self.lbl_hint.config(text="⚠ 正在录像，请先停止录制")
+            return
+        try:
+            from ui.wx_sticker import open_sticker_dialog
+            geo = (self.canvas.winfo_rootx(), self.canvas.winfo_rooty(),
+                   self.canvas.winfo_width(), self.canvas.winfo_height(),
+                   self.win.winfo_screenwidth(),
+                   self.win.winfo_screenheight())
+            open_sticker_dialog(self.win, geo, "情绪气候表情",
+                                pos_fn=self.overlay.persona_pos)
+        except Exception as e:
+            self.lbl_hint.config(text=f"⚠ 表情保存失败：{e}")
+
     def _toggle_record(self):
         if self._recording:
             self._stop_record()

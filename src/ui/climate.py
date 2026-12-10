@@ -568,6 +568,8 @@ class ClimateOverlay:
         self._scene_key = None
         self._persona_imgs = {}
         self._persona_t0 = 0.0
+        self._last_w = 0
+        self._last_h = 0
         self._fx_next = 0.2
         self._t = 0.0
         self._next_bolt = random.uniform(0.6, 2.2)
@@ -665,6 +667,7 @@ class ClimateOverlay:
         if w < 50 or h < 50:
             self._after = c.after(60, self._tick)
             return
+        self._last_w, self._last_h = w, h
         if (w, h) != (self._w, self._h) or not self._bg_done:
             self._w, self._h = w, h
             self._bg_done = True
@@ -715,6 +718,29 @@ class ClimateOverlay:
         self._after = c.after(33, self._tick)
 
     # ── 人物入景 ──
+    def persona_pos(self):
+        """人物在画布中的归一化位置 (x, y)，无人物时返回 None。
+
+        供表情包「跟随人物」跟拍取景使用；只读数值，可在录制线程调用。
+        """
+        mode = self.cfg.get("persona", "off")
+        w, h = self._last_w, self._last_h
+        if mode not in ("walk", "firework") or w <= 1 or h <= 1:
+            return None
+        if mode == "walk":
+            cyc = (self._t / 16.0) % 2.0
+            tri = cyc if cyc <= 1 else 2 - cyc
+            x = w * (0.08 + 0.84 * tri)
+            y = h * 0.86
+        else:
+            ph = self._t % 5.2
+            x = w * 0.5
+            if ph < 1.25:
+                y = (h - 40) - (h - 40 - h * 0.26) * ((ph / 1.25) ** 0.85)
+            else:
+                y = h * 0.26
+        return (x / w, y / h)
+
     def _persona_photo(self, height, flip=False):
         """人物像：等比缩放 + 圆角卡片 + 金色描边，带缓存。"""
         key = (int(height), bool(flip))

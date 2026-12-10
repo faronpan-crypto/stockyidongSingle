@@ -3732,6 +3732,11 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
                         get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osr:
         print(f"[📊index_pattern] ❌ Tab7 外围大涨构建失败: {_e_osr}", flush=True)
+    # 打开窗口默认显示「外围大涨」
+    try:
+        nb.select(tab7)
+    except Exception:
+        pass
 
     # 🆕 Tab 8: 🌍 外围大跌 (置顶第 2 个)
     tab8 = tk.Frame(nb, bg="#FFF3E0")
