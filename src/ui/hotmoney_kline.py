@@ -996,6 +996,7 @@ class HotMoneyDialog:
         self.skill_txt.configure(yscrollcommand=sb.set)
         self.skill_txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         sb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.skill_txt.bind("<Double-1>", lambda e: self._open_skill_text())
         gr = tk.Frame(inner, bg=_BG)
         inner.add(gr, text=" 🧠 图形化 ")
         self.skill_cv = tk.Canvas(gr, bg="#0b1220", highlightthickness=0)
@@ -1004,7 +1005,9 @@ class HotMoneyDialog:
         self.skill_cv.configure(yscrollcommand=gsb.set)
         self.skill_cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         gsb.pack(side=tk.RIGHT, fill=tk.Y)
+        self.skill_cv.bind("<Double-1>", lambda e: self._open_skill_graph())
         self._skill_rows = {}
+        self._cur_skill = ""
 
     def _refresh_tabs(self):
         """按当前游资刷新文档与 Skill 列表。"""
@@ -1043,7 +1046,7 @@ class HotMoneyDialog:
                         str(ts).replace("T", " ")[:16]))
         self.skill_hint.config(
             text=f"🧠 {key} · 已提取 Skill {len(skills)} 个"
-                 "（点选查看文本 / 图形化）")
+                 "（点选查看；双击文本/图形化可全屏 + 字调）")
         if skills:
             first = f"s{skills[0][0]}"
             self.skill_tv.selection_set(first)
@@ -1059,6 +1062,7 @@ class HotMoneyDialog:
         if not sel:
             return
         content = self._skill_rows.get(sel[0], "")
+        self._cur_skill = content
         self.skill_txt.delete("1.0", "end")
         self.skill_txt.insert("end", content or "（空）")
         cv = self.skill_cv
@@ -1071,6 +1075,112 @@ class HotMoneyDialog:
         H = max(160, cv.winfo_height())
         _mind_tree_draw(cv, root, W, H, max(9, self.size - 6),
                         max(180, int(W / 3.2)), 30, 8, 14)
+
+    def _open_skill_text(self):
+        """文本双击 → 全屏弹窗，带字调。"""
+        content = getattr(self, "_cur_skill", "") or ""
+        name = MODES[self.mode_idx]["name"]
+        win = tk.Toplevel(self.win)
+        win.title(f"📄 {name} · Skill 文本")
+        try:
+            win.state("zoomed")
+        except Exception:
+            win.geometry("1400x900")
+        win.configure(bg="#0b1220")
+        state = {"size": max(11, self.size)}
+        bar = tk.Frame(win, bg="#132033")
+        bar.pack(fill=tk.X)
+        tk.Label(bar, text=f"📄 {name} · Skill 文本（双击列表项可全屏）",
+                 bg="#132033", fg=_GOLD, font=("", 15, "bold")).pack(
+            side=tk.LEFT, padx=10, pady=6)
+        box = tk.Frame(win, bg="#0b1220")
+        box.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+        txt = tk.Text(box, bg="#0b1220", fg="#d5dde5", bd=0,
+                      highlightthickness=0, wrap=tk.WORD, padx=10, pady=8)
+        sb = ttk.Scrollbar(box, orient="vertical", command=txt.yview)
+        txt.configure(yscrollcommand=sb.set)
+        txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        sb.pack(side=tk.RIGHT, fill=tk.Y)
+        txt.insert("end", content or "（空）")
+        txt.config(state="disabled")
+        size_lbl = tk.Label(bar, text=str(state["size"]), bg="#132033",
+                            fg=_GOLD, font=("", 12, "bold"), width=3)
+        size_lbl.pack(side=tk.RIGHT, padx=2)
+
+        def apply():
+            txt.configure(font=("PingFang SC", state["size"]))
+            txt.configure(state="normal")
+            txt.configure(state="disabled")
+            size_lbl.config(text=str(state["size"]))
+
+        def bump(d):
+            state["size"] = max(10, min(36, state["size"] + d))
+            apply()
+
+        for text_, cmd in (("A+", lambda: bump(1)), ("A-", lambda: bump(-1))):
+            tk.Button(bar, text=text_, bg="#37474F", fg="white", width=3,
+                      relief=tk.FLAT, font=("", 11, "bold"),
+                      command=cmd).pack(side=tk.RIGHT, padx=2)
+        tk.Button(bar, text="✕ 关闭", bg="#455A64", fg="white",
+                  relief=tk.FLAT, font=("", 11),
+                  command=win.destroy).pack(side=tk.RIGHT, padx=8)
+        apply()
+
+    def _open_skill_graph(self):
+        """图形化双击 → 全屏弹窗，带字调与滚动。"""
+        content = getattr(self, "_cur_skill", "") or ""
+        name = MODES[self.mode_idx]["name"]
+        win = tk.Toplevel(self.win)
+        win.title(f"🧠 {name} · Skill 图形化")
+        try:
+            win.state("zoomed")
+        except Exception:
+            win.geometry("1500x900")
+        win.configure(bg="#0b1220")
+        state = {"size": max(11, self.size)}
+        bar = tk.Frame(win, bg="#132033")
+        bar.pack(fill=tk.X)
+        tk.Label(bar, text=f"🧠 {name} · Skill 图形化",
+                 bg="#132033", fg=_GOLD, font=("", 15, "bold")).pack(
+            side=tk.LEFT, padx=10, pady=6)
+        wrap = tk.Frame(win, bg="#0b1220")
+        wrap.pack(fill=tk.BOTH, expand=True, padx=8, pady=8)
+        cv = tk.Canvas(wrap, bg="#0b1220", highlightthickness=0)
+        xsb = ttk.Scrollbar(wrap, orient="horizontal", command=cv.xview)
+        ysb = ttk.Scrollbar(wrap, orient="vertical", command=cv.yview)
+        cv.configure(xscrollcommand=xsb.set, yscrollcommand=ysb.set)
+        xsb.pack(side=tk.BOTTOM, fill=tk.X)
+        ysb.pack(side=tk.RIGHT, fill=tk.Y)
+        cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        root = _md_tree((content or "").splitlines(), name + " Skill")
+
+        def redraw(_e=None):
+            cv.delete("all")
+            W = max(400, cv.winfo_width())
+            H = max(300, cv.winfo_height())
+            _mind_tree_draw(cv, root, W, H, max(9, state["size"] - 4),
+                            max(200, min(340, int(W / 4.0))), 46, 12, 18)
+
+        def apply():
+            size_lbl.config(text=str(state["size"]))
+            redraw()
+
+        def bump(d):
+            state["size"] = max(10, min(34, state["size"] + d))
+            apply()
+
+        size_lbl = tk.Label(bar, text=str(state["size"]), bg="#132033",
+                            fg=_GOLD, font=("", 12, "bold"), width=3)
+        size_lbl.pack(side=tk.RIGHT, padx=2)
+        for text_, cmd in (("A+", lambda: bump(1)), ("A-", lambda: bump(-1))):
+            tk.Button(bar, text=text_, bg="#37474F", fg="white", width=3,
+                      relief=tk.FLAT, font=("", 11, "bold"),
+                      command=cmd).pack(side=tk.RIGHT, padx=2)
+        tk.Button(bar, text="✕ 关闭", bg="#455A64", fg="white",
+                  relief=tk.FLAT, font=("", 11),
+                  command=win.destroy).pack(side=tk.RIGHT, padx=8)
+        cv.bind("<Configure>", redraw)
+        win.after(120, redraw)
 
     def _open_doc_text(self):
         sel = self.doc_tv.selection()

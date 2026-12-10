@@ -3901,6 +3901,15 @@ class BuildersMixin:
             from tkinter import messagebox
             messagebox.showerror("烟花撒网", f"打开失败：{e}")
 
+    def _open_climate(self):
+        """🌦 气候系统：四季 / 风雨雷电雪雾 设置与模拟。"""
+        try:
+            from ui.climate import show_climate_dialog
+            show_climate_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("气候系统", f"打开失败：{e}")
+
     def _build_crawler_buttons(self, row1, row2):
         """从配置文件构建爬取按钮"""
         # 清空现有按钮

@@ -5029,6 +5029,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         _ROW1 = [
             ("全", 5, self.show_market_situation),
             ("🎆烟花", 8, self._open_firework_scan),
+            ("🌦气候", 8, self._open_climate),
             ("📺实时", 8, self._show_combined_realtime_dialog),
             ("👁️见盘", 8, self._show_combined_jianpan_dialog),
             ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
