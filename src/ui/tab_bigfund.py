@@ -234,7 +234,20 @@ class BigFundTab:
         self.note.insert("1.0", "选择左侧持股方后，右侧展示个股资金与量价；"
                                 "双击个股查看一目均衡图。")
         self.note.config(state=tk.DISABLED)
-        right.add(self.note, minsize=140)
+        right.add(self.note, minsize=120)
+
+        # 右下角：所选个股的一目均衡图（ENE 轨道 + 附图指标）
+        self.chart = tk.Frame(right, bg="white")
+        tk.Label(self.chart,
+                 text="📈 一目均衡 · ENE 轨道 · 附图(成交量/MACD/KDJ)",
+                 bg="#EDE7F6", fg="#4A148C", font=("", 10, "bold"),
+                 anchor="w").pack(fill=tk.X)
+        self.chart_body = tk.Frame(self.chart, bg="white")
+        self.chart_body.pack(fill=tk.BOTH, expand=True)
+        tk.Label(self.chart_body, text="选中上方个股即自动画出该股一目均衡图",
+                 bg="white", fg="#90A4AE", font=("", 10)).pack(expand=True)
+        right.add(self.chart, minsize=320)
+        self.stree.bind("<<TreeviewSelect>>", self._on_stock_pick)
 
     def _fill_groups(self):
         self.gtree.delete(*self.gtree.get_children())
@@ -367,6 +380,185 @@ class BigFundTab:
         sub = (f"{self._group['name']}（{self._group['cat']}）"
                if self._group else "")
         open_kline_dialog(self.root, code, name, peers=peers, subtitle=sub)
+
+    # ── 右下角：一目均衡图（ENE + 附图）──
+    def _on_stock_pick(self, _e=None):
+        sel = self.stree.selection()
+        if not sel:
+            return
+        code = sel[0]
+        name = str(self.stree.item(code, "values")[0])
+        if getattr(self, "_chart_code", None) == code:
+            return
+        self._chart_code = code
+        job = getattr(self, "_chart_job", None)
+        if job:
+            try:
+                self.root.after_cancel(job)
+            except Exception:
+                pass
+        self._chart_job = self.root.after(
+            250, lambda: self._draw_stock_chart(code, name))
+
+    def _draw_stock_chart(self, code, name):
+        for w in self.chart_body.winfo_children():
+            w.destroy()
+        tk.Label(self.chart_body, text=f"⏳ 加载 {name}({code}) 日K…",
+                 bg="white", fg="#78909C", font=("", 10)).pack(expand=True)
+
+        def worker():
+            df = None
+            try:
+                from ui.tab_index_pattern import fetch_kline
+                df = fetch_kline(code, "stock", days=220)
+            except Exception as e:
+                print(f"[大基金] {code} 日K失败: {e}", flush=True)
+            self._q.put(lambda: self._render_stock_chart(code, name, df))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _render_stock_chart(self, code, name, df):
+        for w in self.chart_body.winfo_children():
+            w.destroy()
+        if df is None or len(df) < 40:
+            tk.Label(self.chart_body, text=f"❌ {name}({code}) 日K取不到/不足",
+                     bg="white", fg="#C62828",
+                     font=("", 10)).pack(expand=True)
+            return
+        try:
+            import numpy as np
+            import matplotlib
+            matplotlib.use("TkAgg")
+            from matplotlib.figure import Figure
+            from matplotlib.patches import Rectangle
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            matplotlib.rcParams["font.sans-serif"] = [
+                "PingFang SC", "Arial Unicode MS", "Microsoft YaHei"]
+            matplotlib.rcParams["axes.unicode_minus"] = False
+
+            d = df.tail(160).reset_index(drop=True)
+            o = d["open"].astype(float).values
+            h = d["high"].astype(float).values
+            lo = d["low"].astype(float).values
+            c = d["close"].astype(float).values
+            v = d["volume"].astype(float).values
+            dates = [str(x)[:10] for x in d["date"]] if "date" in d else []
+            n = len(c)
+            x = np.arange(n)
+
+            def _rmax(a, p):
+                return np.array([a[max(0, i - p + 1):i + 1].max()
+                                 for i in range(len(a))])
+
+            def _rmin(a, p):
+                return np.array([a[max(0, i - p + 1):i + 1].min()
+                                 for i in range(len(a))])
+
+            # 一目均衡（先行带 +26，迟行线 -26）
+            tenkan = (_rmax(h, 9) + _rmin(lo, 9)) / 2
+            kijun = (_rmax(h, 26) + _rmin(lo, 26)) / 2
+            sa = (tenkan + kijun) / 2
+            sb = (_rmax(h, 52) + _rmin(lo, 52)) / 2
+            chikou = c
+            # ENE 轨道：MA10 ± 11%
+            _cum = np.cumsum(np.insert(c, 0, 0.0))
+            _ma10 = (_cum[10:] - _cum[:-10]) / 10
+            mid = np.concatenate([np.full(9, np.nan), _ma10])
+            ene_u, ene_l = mid * 1.11, mid * 0.89
+
+            fig = Figure(figsize=(7.4, 4.8), dpi=92, facecolor="white")
+            gs = fig.add_gridspec(4, 1, height_ratios=[4.2, 1.0, 1.2, 1.2],
+                                  hspace=0.07)
+            ax = fig.add_subplot(gs[0])
+            axv = fig.add_subplot(gs[1], sharex=ax)
+            axm = fig.add_subplot(gs[2], sharex=ax)
+            axk = fig.add_subplot(gs[3], sharex=ax)
+
+            colors = ["#E53935" if c[i] >= o[i] else "#2E7D32"
+                      for i in range(n)]
+            ax.vlines(x, lo, h, color=colors, linewidth=0.6)
+            ax.bar(x, np.abs(c - o), bottom=np.minimum(c, o), width=0.62,
+                   color=colors, edgecolor=colors, linewidth=0.4)
+
+            ax.plot(x + 26, sa, color="#2E7D32", lw=1.0, label="先行A")
+            ax.plot(x + 26, sb, color="#EF6C00", lw=1.0, label="先行B")
+            ax.fill_between(x + 26, sa, sb, where=sa >= sb,
+                            color="#A5D6A7", alpha=0.35)
+            ax.fill_between(x + 26, sa, sb, where=sa < sb,
+                            color="#FFAB91", alpha=0.35)
+            ax.plot(x, tenkan, color="#1E88E5", lw=1.0, label="转换线9")
+            ax.plot(x, kijun, color="#8E24AA", lw=1.0, label="基准线26")
+            ax.plot(x - 26, chikou, color="#6D4C41", lw=0.9, ls="--",
+                    label="迟行线")
+            ax.plot(x, ene_u, color="#D81B60", lw=1.0, ls="-.", label="ENE上轨")
+            ax.plot(x, mid, color="#F9A825", lw=0.9, label="ENE中轨")
+            ax.plot(x, ene_l, color="#00897B", lw=1.0, ls="-.", label="ENE下轨")
+            ax.set_xlim(-28, n + 28)
+            ax.set_title(f"{name}({code}) · 一目均衡 + ENE 轨道", fontsize=9)
+            ax.legend(loc="upper left", fontsize=6, ncol=6)
+            ax.grid(alpha=0.25)
+
+            axv.bar(x, v, color=colors, width=0.62)
+            axv.set_ylabel("量", fontsize=7)
+            axv.grid(alpha=0.2)
+
+            def _ema(a, p):
+                out = np.empty(len(a))
+                out[0] = a[0]
+                k = 2 / (p + 1)
+                for i in range(1, len(a)):
+                    out[i] = a[i] * k + out[i - 1] * (1 - k)
+                return out
+            dif = _ema(c, 12) - _ema(c, 26)
+            dea = _ema(dif, 9)
+            macd = (dif - dea) * 2
+            axm.bar(x, macd, color=["#E53935" if m >= 0 else "#2E7D32"
+                                    for m in macd], width=0.62)
+            axm.plot(x, dif, color="#1E88E5", lw=0.9, label="DIF")
+            axm.plot(x, dea, color="#F9A825", lw=0.9, label="DEA")
+            axm.axhline(0, color="#90A4AE", lw=0.5)
+            axm.set_ylabel("MACD", fontsize=7)
+            axm.legend(loc="upper left", fontsize=6, ncol=2)
+            axm.grid(alpha=0.2)
+
+            ll9, hh9 = _rmin(lo, 9), _rmax(h, 9)
+            rsv = (c - ll9) / np.where(hh9 - ll9 == 0, 1e-9, hh9 - ll9) * 100
+            kv = np.full(n, 50.0)
+            dv = np.full(n, 50.0)
+            for i in range(1, n):
+                kv[i] = kv[i - 1] * 2 / 3 + rsv[i] / 3
+                dv[i] = dv[i - 1] * 2 / 3 + kv[i] / 3
+            jv = 3 * kv - 2 * dv
+            axk.plot(x, kv, color="#1E88E5", lw=0.9, label="K")
+            axk.plot(x, dv, color="#F9A825", lw=0.9, label="D")
+            axk.plot(x, jv, color="#8E24AA", lw=0.9, label="J")
+            axk.axhline(80, color="#B0BEC5", lw=0.5, ls="--")
+            axk.axhline(20, color="#B0BEC5", lw=0.5, ls="--")
+            axk.set_ylabel("KDJ", fontsize=7)
+            axk.legend(loc="upper left", fontsize=6, ncol=3)
+            axk.grid(alpha=0.2)
+
+            step = max(1, n // 8)
+            ticks = list(range(0, n, step))
+            axk.set_xticks(ticks)
+            if dates:
+                axk.set_xticklabels([dates[i][5:] for i in ticks],
+                                    fontsize=6, rotation=30)
+            else:
+                axk.set_xticklabels([str(i) for i in ticks], fontsize=6)
+            for a in (ax, axv, axm):
+                a.set_xticks([])
+            for a in (ax, axv, axm, axk):
+                a.tick_params(labelsize=7)
+
+            canvas = FigureCanvasTkAgg(fig, master=self.chart_body)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+        except Exception as e:
+            print(f"[大基金] 绘图失败 {code}: {e}", flush=True)
+            tk.Label(self.chart_body, text=f"❌ 绘图失败：{e}", bg="white",
+                     fg="#C62828", font=("", 9), wraplength=560,
+                     justify="left").pack(expand=True)
 
     # ── AI ──
     def _ai_analyze(self):

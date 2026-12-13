@@ -3928,6 +3928,42 @@ class BuildersMixin:
             from tkinter import messagebox
             messagebox.showerror("逆势黑马", f"打开失败：{e}")
 
+    def _open_bottom_strong(self):
+        """🏗 底部强庄：空中加油形态选股 + 历史形态胜率。"""
+        try:
+            from ui.bottom_strong import show_bottom_strong_dialog
+            show_bottom_strong_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("底部强庄", f"打开失败：{e}")
+
+    def _open_wozaoma(self):
+        """🏇 卧槽马：低位箱体放量突破选股 + 历史形态胜率。"""
+        try:
+            from ui.wozaoma import show_wozaoma_dialog
+            show_wozaoma_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("卧槽马", f"打开失败：{e}")
+
+    def _open_mainwave(self):
+        """🌊 主升浪：启动点狙击选股 + 历史形态胜率。"""
+        try:
+            from ui.mainwave import show_mainwave_dialog
+            show_mainwave_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("主升浪", f"打开失败：{e}")
+
+    def _open_hotmoney_skill_scan(self):
+        """🎯 游资Skill选股：选择已提取 Skill，按其实战逻辑选股。"""
+        try:
+            from ui.hotmoney_skill_scan import show_skill_scan_dialog
+            show_skill_scan_dialog(self.root)
+        except Exception as e:
+            from tkinter import messagebox
+            messagebox.showerror("游资Skill选股", f"打开失败：{e}")
+
     def _build_crawler_buttons(self, row1, row2):
         """从配置文件构建爬取按钮"""
         # 清空现有按钮

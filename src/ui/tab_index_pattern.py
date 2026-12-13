@@ -397,6 +397,30 @@ _AN_SLOTS = ["10:00", "10:30", "11:00", "11:30",
              "13:30", "14:00", "14:30", "15:00"]
 
 
+def _slot_of(t):
+    """把分钟 K 线时间归到最近的半小时槽位。"""
+    t = str(t)[:5]
+    if t in _AN_SLOTS:
+        return t
+    try:
+        hh, mm = int(t[:2]), int(t[3:5])
+        cur = hh * 60 + mm
+        best, bestd = _AN_SLOTS[0], 9999
+        for s in _AN_SLOTS:
+            sh, sm = int(s[:2]), int(s[3:5])
+            d = abs(cur - (sh * 60 + sm))
+            if d < bestd:
+                best, bestd = s, d
+        return best
+    except Exception:
+        return _AN_SLOTS[-1]
+
+
+def _top_slot(cnt):
+    """出现次数最多的槽位；次数相同时取更早的时段。"""
+    return max(cnt, key=lambda s: (cnt[s], -_AN_SLOTS.index(s)))
+
+
 def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
     """按当日（或指定日期）已完成的半小时路径，找历史上最相似的类比日并统计。
 
@@ -426,12 +450,24 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
         slots = {str(t): float(c) for t, c in zip(g["time"], g["close"])}
         if not slots:
             continue
+        # 盘中最高/最低点用 30 分钟 K 线的 high/low 判定，
+        # 不能用收盘价：上午冲高、下午收盘更高的情况会被误判成下午见高点
+        hi_slot = lo_slot = None
+        try:
+            if "high" in g.columns and "low" in g.columns:
+                gh = g["high"].astype(float)
+                gl = g["low"].astype(float)
+                hi_slot = _slot_of(g.loc[gh.idxmax(), "time"])
+                lo_slot = _slot_of(g.loc[gl.idxmin(), "time"])
+        except Exception:
+            hi_slot = lo_slot = None
         try:
             wd = "一二三四五六日"[_dt.date.fromisoformat(d).weekday()]
         except Exception:
             wd = ""
         rows.append({
             "date": d, "wd": wd,
+            "hi_slot": hi_slot, "lo_slot": lo_slot,
             "vals": {s: round((slots[s] / pc - 1) * 100, 2)
                      for s in _AN_SLOTS if s in slots},
         })
@@ -476,8 +512,8 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
         vals = r.get("vals") or {}
         if not vals:
             continue
-        hi_slot = max(vals, key=lambda k: vals[k])
-        lo_slot = min(vals, key=lambda k: vals[k])
+        hi_slot = r.get("hi_slot") or max(vals, key=lambda k: vals[k])
+        lo_slot = r.get("lo_slot") or min(vals, key=lambda k: vals[k])
         analogs.append({
             "date": r["date"], "wd": r.get("wd", ""),
             "half": vals.get("11:30"), "close": vals.get("15:00"),
@@ -519,8 +555,8 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
     for a in analogs:
         hi_cnt[a["high_slot"]] = hi_cnt.get(a["high_slot"], 0) + 1
         lo_cnt[a["low_slot"]] = lo_cnt.get(a["low_slot"], 0) + 1
-    hi_slot = max(hi_cnt, key=hi_cnt.get)
-    lo_slot = max(lo_cnt, key=lo_cnt.get)
+    hi_slot = _top_slot(hi_cnt)
+    lo_slot = _top_slot(lo_cnt)
 
     mean_dist = sum(a["dist"] for a in analogs) / len(analogs)
     match = max(0, min(100, int(round(100 - mean_dist * 25))))
@@ -529,15 +565,23 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
     if cur is not None and cs:
         cur_pos = int(round(sum(1 for v in cs if v <= cur) / n * 100))
 
+    n_an = len(analogs)
+    hi_top = sorted(hi_cnt.items(),
+                    key=lambda kv: (-kv[1], _AN_SLOTS.index(kv[0])))[:3]
+    lo_top = sorted(lo_cnt.items(),
+                    key=lambda kv: (-kv[1], _AN_SLOTS.index(kv[0])))[:3]
+
     up_prob = round(sum(1 for v in closes if v > 0) / n * 100)
     q25, q50, q75 = _q(0.25), _q(0.5), _q(0.75)
     summary = {
         "avg_close": round(sum(closes) / n, 2), "up_prob": up_prob,
         "q25": round(q25, 2), "median": round(q50, 2), "q75": round(q75, 2),
         "high_slot": hi_slot,
-        "high_prob": round(hi_cnt[hi_slot] / len(analogs) * 100),
+        "high_prob": round(hi_cnt[hi_slot] / n_an * 100),
         "low_slot": lo_slot,
-        "low_prob": round(lo_cnt[lo_slot] / len(analogs) * 100),
+        "low_prob": round(lo_cnt[lo_slot] / n_an * 100),
+        "high_dist": [(s, round(c / n_an * 100)) for s, c in hi_top],
+        "low_dist": [(s, round(c / n_an * 100)) for s, c in lo_top],
         "match": match, "cur": cur, "cur_pos": cur_pos,
         "mean_dist": round(mean_dist, 2),
     }
@@ -549,6 +593,8 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
                f"均值 {summary['avg_close']:+.2f}%），上涨概率 {up_prob}%")
     sug.append(f"⏰ 最高点大概率在 {hi_slot}（{summary['high_prob']}%），"
                f"最低点大概率在 {lo_slot}（{summary['low_prob']}%）")
+    sug.append("📊 类比日盘中高点分布：" + " / ".join(
+        f"{s} {p}%" for s, p in summary["high_dist"]))
     if cur is not None and cur_pos is not None:
         sug.append(f"📈 当前进度 {cur:+.2f}%，位于类比日区间 {cur_pos}% 分位")
         if cur_pos >= 80:
@@ -2512,12 +2558,42 @@ def _infer_path(events, today, g, mode, today_evt=None, k=10):
 
     q25, q75 = ((float(_np.percentile(close_vals, 25)),
                  float(_np.percentile(close_vals, 75))) if close_vals else (0.0, 0.0))
-    hb = _C(_time_bucket(e.get("time")) for e in ranked if e.get("time"))
-    lb = _C(_time_bucket(e.get("low_time")) for e in ranked if e.get("low_time"))
-    hi_win, hi_n = hb.most_common(1)[0] if hb else ("—", 0)
-    lo_win, lo_n = lb.most_common(1)[0] if lb else ("—", 0)
-    hi_share = hi_n / sum(hb.values()) * 100 if hb else 0.0
-    lo_share = lo_n / sum(lb.values()) * 100 if lb else 0.0
+    # 时段统计：优先用分钟级精确高/低点；60 分钟K线只能给粗时段，
+    # 少量粗数据会把 11:00-11:30 的高点误报成 13:00-14:00
+    _prec = [e for e in ranked if e.get("precise")]
+    _use = _prec if len(_prec) >= max(3, len(ranked) // 2) else ranked
+    _order = ["10:30前", "10:30-11:30", "13:00-14:00", "14:00后"]
+    hb, lb = _C(), _C()
+    for e, w in zip(ranked, ws):
+        th = _time_bucket(e.get("time"))
+        tl = _time_bucket(e.get("low_time"))
+        if e in _use and th in _order:
+            hb[th] += w
+        if e in _use and tl in _order:
+            lb[tl] += w
+    if not hb:
+        hb = _C(_time_bucket(e.get("time")) for e in _use if e.get("time"))
+    if not lb:
+        lb = _C(_time_bucket(e.get("low_time")) for e in _use
+                if e.get("low_time"))
+
+    def _pick(cnt):
+        if not cnt:
+            return "—", 0.0
+        tot = sum(cnt.values()) or 1.0
+        # 权重相近时取更早的时段，避免同票时随机落到下午
+        best = max(cnt, key=lambda k: (round(cnt[k], 6),
+                                       -_order.index(k) if k in _order else -9))
+        return best, cnt[best] / tot * 100
+
+    hi_win, hi_share = _pick(hb)
+    lo_win, lo_share = _pick(lb)
+    hi_dist = sorted(((k, round(v / (sum(hb.values()) or 1) * 100))
+                      for k, v in hb.items() if k in _order),
+                     key=lambda kv: (-kv[1], _order.index(kv[0])))[:3]
+    lo_dist = sorted(((k, round(v / (sum(lb.values()) or 1) * 100))
+                      for k, v in lb.items() if k in _order),
+                     key=lambda kv: (-kv[1], _order.index(kv[0])))[:3]
 
     if cur_pct is not None:
         remain = _wavg([e["hh"].get("15:00", e["chg"]) - cur_pct for e in ranked])
@@ -2555,6 +2631,7 @@ def _infer_path(events, today, g, mode, today_evt=None, k=10):
         "q25": q25, "q75": q75,
         "hi_win": hi_win, "hi_share": hi_share,
         "lo_win": lo_win, "lo_share": lo_share,
+        "hi_dist": hi_dist, "lo_dist": lo_dist,
         "remain": remain,
         "exp_close": exp_close,
         "pctile": pctile,
@@ -3305,6 +3382,9 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
                     _w("—— 时点预测 ——", "s")
                     _w(f"最高点 {inf_['hi_win']}"
                        f"（{inf_['hi_share']:.0f}%）", "hi")
+                    _w("高点分布 " + " / ".join(
+                        f"{b} {p}%" for b, p in inf_.get("hi_dist") or []),
+                       "dim")
                     _w(f"最低点 {inf_['lo_win']}"
                        f"（{inf_['lo_share']:.0f}%）", "lo")
                     if inf_["cur_pct"] is not None:
@@ -3746,6 +3826,17 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
                         get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osd:
         print(f"[📊index_pattern] ❌ Tab8 外围大跌构建失败: {_e_osd}", flush=True)
+
+    # 🆕 Tab: 🐟 个股涨跌 (指数形态类比 + 个股自身分时类比)
+    tab_stock = tk.Frame(nb, bg="#F8FAFC")
+    nb.insert(2, tab_stock, text="🐟 个股涨跌")
+    try:
+        from ui.tab_stock_analog import build_stock_analog_tab
+        build_stock_analog_tab(
+            tab_stock, win,
+            lambda: _parse_selection(combo_var.get()))
+    except Exception as _e_sa:
+        print(f"[📊index_pattern] ❌ Tab 个股涨跌构建失败: {_e_sa}", flush=True)
 
     # ── Tab5 配置控件 ──
     t5_ctrl = tk.Frame(tab5, bg="#E0F2F1")

@@ -470,7 +470,10 @@ class EmotionTab:
                              f"上涨概率 {sm['up_prob']}%，匹配度 {sm['match']}%\n")
             self.note.insert("end", f"最高点时段 {sm['high_slot']}"
                                     f"（{sm['high_prob']}%），最低点时段 "
-                                    f"{sm['low_slot']}（{sm['low_prob']}%）\n\n")
+                                    f"{sm['low_slot']}（{sm['low_prob']}%）\n")
+            if sm.get("high_dist"):
+                self.note.insert("end", "高点分布 " + " / ".join(
+                    f"{s} {p}%" for s, p in sm["high_dist"]) + "\n\n")
         self.note.insert("end", f"📰 政策/舆情情绪：利好标题 {tone.get('pos', 0)} 条，"
                                 f"利空 {tone.get('neg', 0)} 条\n")
         for s in (tone.get("samples") or [])[:5]:

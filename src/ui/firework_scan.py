@@ -244,6 +244,227 @@ def _save_music_files(files):
         print(f"[烟花] 保存歌曲列表失败: {e}", flush=True)
 
 
+# ── 🌐 50 首热门中文歌曲（点歌名可跳正版平台搜索，再导入本地文件）──
+POPULAR_50 = [
+    ("广岛之恋", "莫文蔚/张洪量"), ("后来", "刘若英"), ("童话", "光良"),
+    ("江南", "林俊杰"), ("七里香", "周杰伦"), ("晴天", "周杰伦"),
+    ("稻香", "周杰伦"), ("青花瓷", "周杰伦"), ("简单爱", "周杰伦"),
+    ("告白气球", "周杰伦"), ("演员", "薛之谦"), ("丑八怪", "薛之谦"),
+    ("认真的雪", "薛之谦"), ("小幸运", "田馥甄"), ("岁月神偷", "金玟岐"),
+    ("平凡之路", "朴树"), ("生如夏花", "朴树"), ("夜空中最亮的星", "逃跑计划"),
+    ("追光者", "岑宁儿"), ("体面", "于文文"), ("说散就散", "袁娅维"),
+    ("我们不一样", "大壮"), ("春天里", "汪峰"), ("存在", "汪峰"),
+    ("北京北京", "汪峰"), ("怒放的生命", "汪峰"), ("蓝莲花", "许巍"),
+    ("曾经的你", "许巍"), ("成都", "赵雷"), ("南方姑娘", "赵雷"),
+    ("理想三旬", "陈鸿宇"), ("斑马斑马", "宋冬野"), ("董小姐", "宋冬野"),
+    ("安和桥", "宋冬野"), ("消愁", "毛不易"), ("像我这样的人", "毛不易"),
+    ("慢慢喜欢你", "莫文蔚"), ("爱情转移", "陈奕迅"), ("十年", "陈奕迅"),
+    ("好久不见", "陈奕迅"), ("浮夸", "陈奕迅"), ("红豆", "王菲"),
+    ("传奇", "王菲"), ("匆匆那年", "王菲"), ("我愿意", "王菲"),
+    ("至少还有你", "林忆莲"), ("爱如潮水", "张信哲"), ("过火", "张信哲"),
+    ("朋友", "周华健"), ("花心", "周华健"),
+]
+
+_MUSIC_EXTS = (".mp3", ".m4a", ".aac", ".wav", ".flac", ".ogg", ".wma")
+
+
+def _norm_txt(s):
+    import re
+    return re.sub(r"[\s_\-—·()（）\[\]【】]", "", str(s or "")).lower()
+
+
+def _music_scan_dirs():
+    home = os.path.expanduser("~")
+    cands = [os.path.join(home, x) for x in
+             ("Music", "Downloads", "Desktop", "Movies", "Documents")]
+    return [p for p in cands if os.path.isdir(p)]
+
+
+def _list_audio_files(dirs, cap=20000):
+    out = []
+    for d in dirs:
+        try:
+            for root, _ds, fs in os.walk(d):
+                for fn in fs:
+                    if fn.lower().endswith(_MUSIC_EXTS):
+                        out.append(os.path.join(root, fn))
+                        if len(out) >= cap:
+                            return out
+        except Exception:
+            continue
+    return out
+
+
+def _open_popular_library(parent, on_done=None):
+    """🌐 50 首热门曲库：搜索正版平台 / 自动匹配本机音乐 / 文件夹批量导入"""
+    import threading as _th
+    import webbrowser
+    from tkinter import filedialog
+    from urllib.parse import quote
+
+    dlg = tk.Toplevel(parent)
+    dlg.title("🌐 50 首热门曲库")
+    dlg.configure(bg="#0f1620")
+    dlg.geometry("720x600")
+    try:
+        dlg.transient(parent)
+    except Exception:
+        pass
+
+    tk.Label(dlg, text="🌐 50 首热门中文歌曲", bg="#0f1620", fg=_GOLD,
+             font=("", 16, "bold")).pack(anchor="w", padx=16, pady=(14, 2))
+    tk.Label(dlg, text="版权歌曲请通过 QQ音乐/网易云 等正版平台试听下载，"
+                       "再点「导入歌曲」选中本地文件；也可自动匹配你电脑里的音乐。",
+             bg="#0f1620", fg=_DIM, font=("", 10), wraplength=680,
+             justify=tk.LEFT).pack(anchor="w", padx=16)
+
+    status = tk.Label(dlg, text="双击歌名 = QQ音乐搜索；勾选后可批量搜索",
+                      bg="#0f1620", fg="#4fc3f7", font=("", 10))
+    status.pack(anchor="w", padx=16, pady=(6, 4))
+
+    mid = tk.Frame(dlg, bg="#0f1620")
+    mid.pack(fill=tk.BOTH, expand=True, padx=12)
+    cols = ("no", "title", "artist", "state")
+    tree = ttk.Treeview(mid, columns=cols, show="headings",
+                        selectmode="extended")
+    for c, h, w, a in (("no", "#", 38, "center"),
+                       ("title", "歌名", 240, "w"),
+                       ("artist", "歌手", 170, "w"),
+                       ("state", "本地状态", 150, "center")):
+        tree.heading(c, text=h)
+        tree.column(c, width=w, anchor=a)
+    vs = ttk.Scrollbar(mid, orient="vertical", command=tree.yview)
+    tree.configure(yscrollcommand=vs.set)
+    tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    vs.pack(side=tk.RIGHT, fill=tk.Y)
+
+    state = {"files": _load_music_files()}
+
+    def _imported(title):
+        nt = _norm_txt(title)
+        return any(nt and nt in _norm_txt(os.path.basename(p))
+                   for p in state["files"])
+
+    def _fill():
+        tree.delete(*tree.get_children())
+        for i, (t, a) in enumerate(POPULAR_50, 1):
+            tree.insert("", "end", iid=str(i),
+                        values=(i, t, a,
+                                "✅ 已导入" if _imported(t) else "—"))
+
+    _fill()
+
+    def _selected():
+        out = []
+        for iid in tree.selection():
+            try:
+                i = int(iid) - 1
+                if 0 <= i < len(POPULAR_50):
+                    out.append(POPULAR_50[i])
+            except Exception:
+                pass
+        return out
+
+    def _search(netease=False):
+        items = _selected()
+        if not items:
+            status.config(text="请先在列表里选中歌曲")
+            return
+        for t, a in items[:5]:
+            q = quote(f"{t} {a}")
+            url = (f"https://music.163.com/#/search/m/?s={q}&type=1"
+                   if netease else
+                   f"https://y.qq.com/n/ryqq/search?w={q}")
+            try:
+                webbrowser.open(url)
+            except Exception:
+                pass
+        status.config(text=f"已在浏览器打开 {min(len(items), 5)} 首的搜索页，"
+                           "下载后请点「＋ 导入歌曲」")
+
+    def _merge(paths):
+        new = list(state["files"])
+        n0 = len(new)
+        for p in paths:
+            if p not in new:
+                new.append(p)
+        if len(new) != n0:
+            state["files"] = new
+            _save_music_files(new)
+        return len(new) - n0
+
+    def _auto_match():
+        status.config(text="🔍 正在扫描本机音乐目录（Music/下载/桌面/影片/文稿）…")
+        dirs = _music_scan_dirs()
+
+        def worker():
+            files = _list_audio_files(dirs)
+            picked = []
+            cur = list(state["files"])
+            for t, _a in POPULAR_50:
+                nt = _norm_txt(t)
+                for p in files:
+                    if nt and nt in _norm_txt(os.path.basename(p)):
+                        if p not in cur and p not in picked:
+                            picked.append(p)
+                        break
+            added = _merge(picked)
+            dlg.after(0, lambda: _after_match(added, len(files)))
+
+        _th.Thread(target=worker, daemon=True).start()
+
+    def _after_match(added, scanned):
+        _fill()
+        status.config(text=f"✅ 匹配到 {added} 首并已导入"
+                           f"（扫描音频 {scanned} 个）；可在配乐下拉里选择")
+
+    def _pick_folder():
+        d = filedialog.askdirectory(parent=dlg, title="选择音乐文件夹")
+        if not d:
+            return
+        status.config(text="🔍 正在扫描文件夹…")
+
+        def worker():
+            files = _list_audio_files([d], cap=600)
+            added = _merge(files)
+            dlg.after(0, lambda: (_fill(), status.config(
+                text=f"✅ 已从文件夹导入 {added} 首（共 {len(files)} 个音频）")))
+
+        _th.Thread(target=worker, daemon=True).start()
+
+    def _close():
+        try:
+            dlg.destroy()
+        except Exception:
+            pass
+        if on_done:
+            try:
+                on_done()
+            except Exception:
+                pass
+
+    tree.bind("<Double-Button-1>", lambda _e: _search(False))
+
+    btns = tk.Frame(dlg, bg="#0f1620")
+    btns.pack(fill=tk.X, padx=12, pady=10)
+    tk.Button(btns, text="🔍 QQ音乐搜索", bg="#1f6feb", fg="white",
+              relief=tk.FLAT, font=("", 11, "bold"),
+              command=lambda: _search(False)).pack(side=tk.LEFT, padx=3)
+    tk.Button(btns, text="🔍 网易云搜索", bg="#C62828", fg="white",
+              relief=tk.FLAT, font=("", 11, "bold"),
+              command=lambda: _search(True)).pack(side=tk.LEFT, padx=3)
+    tk.Button(btns, text="📥 自动匹配本机音乐", bg="#2E7D32", fg="white",
+              relief=tk.FLAT, font=("", 11, "bold"),
+              command=_auto_match).pack(side=tk.LEFT, padx=3)
+    tk.Button(btns, text="📁 文件夹批量导入…", bg="#37474F", fg="white",
+              relief=tk.FLAT, font=("", 11, "bold"),
+              command=_pick_folder).pack(side=tk.LEFT, padx=3)
+    tk.Button(btns, text="关闭", bg="#37474F", fg="white",
+              relief=tk.FLAT, font=("", 11, "bold"),
+              command=_close).pack(side=tk.RIGHT, padx=3)
+    dlg.protocol("WM_DELETE_WINDOW", _close)
+
+
 def _fresh_rec_path(opts, prefix="烟花"):
     """复用录制参数时，为默认文件名生成新的时间戳，避免覆盖"""
     try:
@@ -1829,6 +2050,13 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
             dlg.destroy()
             win.after(80, music_dialog)
 
+        tk.Button(btns, text="🌐 50首热门曲库", bg="#6A1B9A", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=lambda: _open_popular_library(
+                      dlg,
+                      lambda: (dlg.destroy(),
+                               win.after(80, music_dialog)))).pack(
+            side=tk.LEFT, padx=4)
         tk.Button(btns, text="＋ 导入歌曲…", bg="#1f6feb", fg="white",
                   relief=tk.FLAT, font=("", 11, "bold"),
                   command=import_songs).pack(side=tk.LEFT, padx=4)
@@ -2005,7 +2233,7 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
     mk("⚙", rec_settings, "#37474F")
     mk("↩ 返回", close, "#37474F")
 
-    # 控制条默认收起：点击右上角「☰」展开/收起，按钮固定不动
+    # 控制条默认展开（点击右上角「☰」收起/展开）
     hint = tk.Button(win, text="☰", bg="#0b1220", fg="#90A4AE",
                      font=("", 14, "bold"), relief=tk.FLAT, bd=0,
                      padx=8, pady=0, cursor="hand2",
@@ -2037,7 +2265,7 @@ def open_fireworks_fullscreen(parent, preset_idx=1, on_close=None):
     tk.Button(bar, text="✕ 收起", bg="#37474F", fg="white",
               font=("", 10, "bold"), relief=tk.FLAT, cursor="hand2",
               command=hide_bar).pack(side=tk.RIGHT, padx=(2, 6))
-    bar.place_forget()
+    show_bar()
     win.bind("<Escape>", lambda e: close())
     win.protocol("WM_DELETE_WINDOW", close)
     state["music_job"] = win.after(20000, rotate_music)

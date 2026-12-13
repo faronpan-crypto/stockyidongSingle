@@ -3838,6 +3838,51 @@ def _show_multi_kline_comparison(parent_root, app=None, parent_frame=None):
 # 数据源: 新浪 CN_MarketData.getKLineData
 # ═════════════════════════════════════════════════════════════════════════
 
+# ── 指数池 6060 广度/乖离 缓存 (K 线附图「6060广度」「6060乖离」用) ──
+_6060_ROWS_CACHE = {}
+_6060_ROWS_BUSY = set()
+_6060_ROWS_TTL = 1800.0
+
+
+def _get_6060_pool_rows(pool="沪深300", on_ready=None):
+    """返回指数池「按日 6060 广度 + 平均乖离」行 (同 ENE 弹窗口径)。
+
+    命中缓存直接返回; 未命中则返回旧缓存并后台拉取, 拉完回调 on_ready。
+    """
+    import time as _time
+    import threading as _th
+    pool = pool or "沪深300"
+    cur = _6060_ROWS_CACHE.get(pool) or {}
+    rows = cur.get("rows") or []
+    if rows and _time.time() - cur.get("ts", 0) < _6060_ROWS_TTL:
+        return rows
+    if pool in _6060_ROWS_BUSY:
+        return rows
+
+    def _bg():
+        got = []
+        try:
+            try:
+                from ui.tab_6060 import get_pool_daily
+            except Exception:
+                from src.ui.tab_6060 import get_pool_daily
+            got = get_pool_daily(pool) or []
+        except Exception as _e:
+            print(f"[6060] {pool} 拉取失败: {_e}")
+        if got:
+            _6060_ROWS_CACHE[pool] = {"rows": got, "ts": _time.time()}
+        _6060_ROWS_BUSY.discard(pool)
+        if got and on_ready is not None:
+            try:
+                on_ready()
+            except Exception:
+                pass
+
+    _6060_ROWS_BUSY.add(pool)
+    _th.Thread(target=_bg, daemon=True).start()
+    return rows
+
+
 def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=None):
     """双击股票弹日K线 — 轻量版, 支持周期切换.
        stock_list: [(code6, name), ...] 可选, 有则左侧显示 Listbox 快速切换"""
@@ -3988,11 +4033,30 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
                    activebackground=_BG_TOOLBAR, activeforeground="#26C6DA",
                    command=lambda: _reload()).pack(side=tk.LEFT, padx=4)
 
+    # 🆕 主图叠加指标 (参照 ENE 弹窗 K 线): SuperTrend / VWAP+σ带 / TD序列 / Camarilla
+    st_var = tk.BooleanVar(value=False)
+    vwap_band_var = tk.BooleanVar(value=False)
+    td_var = tk.BooleanVar(value=False)
+    cam_var = tk.BooleanVar(value=False)
+    for _txt, _vv, _cc in (("📈ST", st_var, "#EF5350"),
+                           ("💰VWAP带", vwap_band_var, "#FFB74D"),
+                           ("9️⃣TD", td_var, "#EF9A9A"),
+                           ("🧱Camarilla", cam_var, "#80CBC4")):
+        tk.Checkbutton(top2, text=_txt, variable=_vv,
+                       bg=_BG_TOOLBAR, fg=_cc, selectcolor=_BG_DEEP,
+                       activebackground=_BG_TOOLBAR, activeforeground=_cc,
+                       command=lambda: _reload()).pack(side=tk.LEFT, padx=2)
+
+    # 🆕 第三行: 副图指标多选 (避免与主图叠加挤在同一行)
+    top3 = tk.Frame(dlg, bg=_BG_TOOLBAR, height=28); top3.pack(fill=tk.X)
+    top3.pack_propagate(False)
+
     # 🆕 副图指标多选: MACD/KDJ/RSI/BIAS/BOLL/OBV/ENE + SAR/BBI
-    tk.Label(top2, text="副图:", bg=_BG_TOOLBAR, fg=_FG_DIM,
+    tk.Label(top3, text="副图:", bg=_BG_TOOLBAR, fg=_FG_DIM,
              font=("", 9)).pack(side=tk.LEFT, padx=(16, 2))
     _sub_defs = [
         ("MACD", True,  "#4FC3F7"),
+        ("VW-MACD", False, "#4DD0E1"),  # 🆕 量能加权 MACD (柱=MACD×√量比)
         ("KDJ",  False, "#CE93D8"),
         ("RSI",  False, "#AB47BC"),
         ("BIAS", False, "#FFB74D"),
@@ -4001,17 +4065,54 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
         ("ENE",  False, "#EF9A9A"),
         ("SAR",  False, "#F06292"),  # 🆕 抛物线
         ("BBI",  False, "#BA68C8"),  # 🆕 多空指标
+        ("主力成本", False, "#FFD54F"),  # 🆕 筹码主力成本 (同 ENE 弹窗)
+        ("缠论", False, "#FF8A65"),   # 🆕 缠论笔/中枢 (同 ENE 弹窗)
+        ("6060广度", False, "#FFAB91"),  # 🆕 指数池 6060 广度 (同 ENE 弹窗)
+        ("6060乖离", False, "#90CAF9"),  # 🆕 指数池 6060 平均乖离
     ]
     _sub_vars = {}
     for _name, _default, _color in _sub_defs:
         _v = tk.BooleanVar(value=_default)
         _sub_vars[_name] = _v
-        tk.Checkbutton(top2, text=_name, variable=_v,
+        tk.Checkbutton(top3, text=_name, variable=_v,
                        bg=_BG_TOOLBAR, fg=_color, selectcolor=_BG_DEEP,
                        activebackground=_BG_TOOLBAR, activeforeground=_color,
                        command=lambda: _reload()).pack(side=tk.LEFT, padx=2)
+
+    # 🆕 6060 指数池选择 (供「6060广度 / 6060乖离」附图)
+    tk.Label(top3, text="6060池:", bg=_BG_TOOLBAR, fg=_FG_DIM,
+             font=("", 9)).pack(side=tk.LEFT, padx=(10, 2))
+    pool6060_var = tk.StringVar(value="沪深300")
+    _om6060 = tk.OptionMenu(top3, pool6060_var, "上证50", "沪深300",
+                            "中证500", "中证1000", "创业板指", "科创50")
+    _om6060.configure(bg=_BG_PANEL, fg=_FG_GOLD, activebackground=_BG_CARD,
+                      activeforeground=_FG_GOLD, relief="flat",
+                      highlightthickness=0, bd=0, font=("", 9))
+    try:
+        _om6060["menu"].configure(bg=_BG_PANEL, fg=_FG_TEXT, font=("", 9))
+    except Exception:
+        pass
+    _om6060.pack(side=tk.LEFT, padx=2)
+    pool6060_var.trace_add("write", lambda *_: _reload())
+
+    # 🆕 模式1 一键勾选 (同 ENE 弹窗预设: KDJ + MACD + 主力成本 + 缠论
+    #    + 指数 6060 广度 / 乖离)
+    _MODE1_SUBS = ("KDJ", "MACD", "主力成本", "缠论", "6060广度", "6060乖离")
+
+    def _apply_mode1(_sv=None):
+        for _nm, _v in _sub_vars.items():
+            _v.set(_nm in _MODE1_SUBS)
+        try:
+            _reload()
+        except Exception:
+            pass
+    tk.Button(top3, text="⭐模式1", command=_apply_mode1,
+              bg=_BG_PANEL, fg=_FG_GOLD, activebackground=_BG_CARD,
+              activeforeground=_FG_GOLD, relief="flat", font=("", 9),
+              bd=0, padx=6).pack(side=tk.LEFT, padx=(8, 2))
+
     # ❓按钮
-    _btn_help = tk.Label(top2, text="❓", bg=_BG_TOOLBAR, fg=_FG_GOLD,
+    _btn_help = tk.Label(top3, text="❓", bg=_BG_TOOLBAR, fg=_FG_GOLD,
                          font=("", 10, "bold"), cursor="hand2")
     _btn_help.pack(side=tk.LEFT, padx=(4, 2))
     # ── 🎨 副图指标帮助卡片 (结构化, 三列网格) ──
@@ -4019,6 +4120,9 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
         {"title":"💫 MACD 指数平滑异同移动平均线", "color":"#1565C0",
          "define":"DIF = EMA12 - EMA26 (快慢线差值)\nDEA = DIF 的 EMA9 (信号线)\nHIST = 2 × (DIF - DEA) (柱状图)",
          "signals":["🟢 DIF 上穿 DEA = 金叉 = 买入信号","🔴 DIF 下穿 DEA = 死叉 = 卖出信号","📈 DIF 向上拐头 = 动能转强","📉 DIF 向下拐头 = 动能转弱","⚠ DIF 新高但价格未新高 = 顶背离 (卖出)","⚠ DIF 新低但价格未新低 = 底背离 (买入)"]},
+        {"title":"🌊 VW-MACD 量能加权 MACD", "color":"#00838F",
+         "define":"DIF / DEA 同 MACD\n量比 = 当日成交量 / 20日均量 (截断 0.1~5)\n柱 = 2×(DIF-DEA) × √量比",
+         "signals":["🟢 放量金叉 (柱被放大) = 有资金共振, 信号更可靠","🔴 缩量金叉 (柱被压扁) = 无量反弹, 谨慎追","📈 红柱持续放大 = 量价齐升","📉 绿柱持续放大 = 放量杀跌","⚠ 价格新高但 VW-MACD 柱缩小 = 量能背离"]},
         {"title":"🎲 KDJ 随机指标 (9-3-3)", "color":"#2E7D32",
          "define":"RSV = (收盘 - 9日最低) / (9日最高 - 9日最低) × 100\nK = 2/3 × K + 1/3 × RSV\nD = 2/3 × D + 1/3 × K\nJ = 3K - 2D",
          "signals":["🟢 K 上穿 D = 金叉 = 买入信号","🔴 K 下穿 D = 死叉 = 卖出信号","⬆ J > 100 = 超买 (谨慎追高)","⬇ J < 0 = 超卖 (关注反弹机会)"]},
@@ -4043,6 +4147,15 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
         {"title":"⚖️ BBI 多空指标", "color":"#283593",
          "define":"BBI = (MA3 + MA6 + MA12 + MA24) / 4",
          "signals":["🟢 收盘价在 BBI 之上 = 多头市场, 持股","🔴 收盘价在 BBI 之下 = 空头市场, 持币","⚠ BBI 方向改变 = 趋势反转信号","✨ 最适合判断大趋势多空, 过滤假突破"]},
+        {"title":"💊 主力成本 (筹码分布)", "color":"#F9A825",
+         "define":"按日换手衰减统计筹码分布, 取 P50 作为主力成本线\n黄带 = 90% 筹码成本区 (P5~P95)\n同 ENE 弹窗「主力成本」附图",
+         "signals":["🟢 现价站上主力成本 = 主力浮盈, 筹码锁定","🔴 现价跌破主力成本 = 主力浮亏, 易砸盘","📉 90% 成本区收窄 = 筹码集中 (方向选择在即)","📈 90% 成本区扩散 = 筹码发散 (分歧加大)"]},
+        {"title":"🧩 缠论 (笔 / 中枢)", "color":"#5D4037",
+         "define":"分型 → 笔 → 中枢, 自动识别结构\n同 ENE 弹窗「缠论」附图",
+         "signals":["🟢 三买 (回调不进中枢) = 最强买点","🔴 三卖 (反弹不进中枢) = 最强卖点","📦 中枢上沿突破 + 回踩不破 = 趋势延续","⚠ 中枢内反复 = 震荡市, 高抛低吸为主"]},
+        {"title":"📈 主图叠加四件套", "color":"#37474F",
+         "define":"SuperTrend: ATR10 × 3 的移动止损线\nVWAP20 带: 滚动 20 根成交量加权均价 ± 1σ / 2σ\nTD 序列: 连续 9 计数 (DeMark)\nCamarilla: 前一日 H3/H4/L3/L4 枢轴",
+         "signals":["📈ST 红色 = 多头趋势持有, 绿色 = 空头离场, 三角 = 翻向","💰VWAP 现价在上方 = 多头成本占优, 触 2σ = 短期过热","9️⃣TD 出现 9 = 阶段性衰竭 (反弹/回调在即)","🧱Camarilla H4/L4 = 当日最强压力/支撑, H3/L3 = 常规枢轴"]},
         {"title":"💡 实战组合建议", "color":"#F57F17",
          "define":"经典指标组合 = 信号双确认, 大幅提升胜率",
          "signals":["MACD + KDJ = 中短期买卖信号双确认","ENE + BIAS = 短线超买超卖精准捕捉","RSI + BOLL%B = 反转概率最高的超卖识别","SAR + BBI = BBI 定方向 + SAR 定止损 (黄金搭档!)","SAR + MACD = MACD 确认动能 + SAR 保护利润"]},
@@ -4185,6 +4298,9 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
     # hover tooltip 连接 + 浮动窗口引用 (避免被 gc)
     _hover_conn = None
     _hover_win = None
+    _hover_lbl = None
+    _hover_pos = [None, None]   # 鼠标拖动后的固定位置 (None=自动锚在主图左下角)
+    _hover_press = [0, 0]       # 拖动按下时 光标-窗口 偏移
     # generation counter — embed 模式下防止旧 bg draw 到新 canvas
     _gen = [0]
 
@@ -4807,8 +4923,9 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
             _selected_subs = [_n for _n, _v in _sub_vars.items() if _v.get()]
             if not _selected_subs:
                 _selected_subs = ["MACD"]  # 默认至少一个
-            n_sub = min(len(_selected_subs), 4)
-            _sub_h = 0.085; _sub_gap = 0.010; _vol_h = 0.10; _b_margin = 0.02; _t_margin = 0.90
+            n_sub = min(len(_selected_subs), 6)
+            _sub_h = 0.085 if n_sub <= 4 else 0.062
+            _sub_gap = 0.010; _vol_h = 0.10; _b_margin = 0.02; _t_margin = 0.90
             _sub_area_h = n_sub * _sub_h + max(0, n_sub - 1) * _sub_gap
             _sub_top = _b_margin + _sub_area_h
             _vol_b = _sub_top + _sub_gap; _vol_t = _vol_b + _vol_h
@@ -4908,6 +5025,149 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
                          transform=ax1.transAxes, fontsize=6.5, ha="right", va="bottom",
                          color=_FG_DIM, bbox=dict(boxstyle="round,pad=0.2",
                          fc=_BG_PANEL, ec=_FG_DIM, alpha=0.7))
+
+            # ══════════════════════════════════════════════════════════
+            # 🆕 主图叠加指标 (SuperTrend / VWAP+σ带 / TD序列 / Camarilla)
+            # ══════════════════════════════════════════════════════════
+            _p_rng = float(np.nanmax(highs) - np.nanmin(lows)) if n else 1.0
+            _p_rng = _p_rng if _p_rng > 0 else 1.0
+            _ovl_txt = []  # 叠加指标状态文字 (统一画在左下角, 避免互相压字)
+
+            # ── 📈 SuperTrend (ATR10 × 3) ──
+            if st_var.get() and n >= 20:
+                _st_p, _st_m = 10, 3.0
+                _tr = np.zeros(n)
+                _tr[0] = highs[0] - lows[0]
+                for _i in range(1, n):
+                    _tr[_i] = max(highs[_i] - lows[_i],
+                                  abs(highs[_i] - closes[_i-1]),
+                                  abs(lows[_i] - closes[_i-1]))
+                _atr = np.full(n, np.nan)
+                _atr[_st_p-1] = np.mean(_tr[:_st_p])
+                for _i in range(_st_p, n):
+                    _atr[_i] = (_atr[_i-1] * (_st_p - 1) + _tr[_i]) / _st_p
+                _hl2 = (highs + lows) / 2.0
+                _ub0 = _hl2 + _st_m * _atr
+                _lb0 = _hl2 - _st_m * _atr
+                _fub = np.full(n, np.nan); _flb = np.full(n, np.nan)
+                _stdir = np.ones(n, dtype=int)
+                _s0 = _st_p - 1
+                _fub[_s0] = _ub0[_s0]; _flb[_s0] = _lb0[_s0]
+                for _i in range(_s0 + 1, n):
+                    _fub[_i] = (_ub0[_i] if (_ub0[_i] < _fub[_i-1]
+                                             or closes[_i-1] > _fub[_i-1])
+                                else _fub[_i-1])
+                    _flb[_i] = (_lb0[_i] if (_lb0[_i] > _flb[_i-1]
+                                             or closes[_i-1] < _flb[_i-1])
+                                else _flb[_i-1])
+                    if _stdir[_i-1] == 1:
+                        _stdir[_i] = -1 if closes[_i] < _flb[_i] else 1
+                    else:
+                        _stdir[_i] = 1 if closes[_i] > _fub[_i] else -1
+                _st_line = np.where(_stdir == 1, _flb, _fub)
+                _seg0 = _s0
+                for _i in range(_s0 + 1, n):
+                    if _stdir[_i] != _stdir[_i-1]:
+                        ax1.plot(x[_seg0:_i+1], _st_line[_seg0:_i+1],
+                                 color="#EF5350" if _stdir[_seg0] == 1 else "#26A69A",
+                                 lw=1.4, zorder=5)
+                        _seg0 = _i
+                ax1.plot(x[_seg0:n], _st_line[_seg0:n],
+                         color="#EF5350" if _stdir[_seg0] == 1 else "#26A69A",
+                         lw=1.4, zorder=5)
+                # 多空翻转点
+                _flip = [i for i in range(_s0 + 1, n)
+                         if _stdir[i] != _stdir[i-1]]
+                for _i in _flip:
+                    _bull_f = _stdir[_i] == 1
+                    ax1.scatter([x[_i]], [_st_line[_i]], s=26,
+                                marker="^" if _bull_f else "v",
+                                color="#EF5350" if _bull_f else "#26A69A",
+                                zorder=7, edgecolors="none")
+                _st_txt = f"📈ST{'多' if _stdir[-1] == 1 else '空'} " \
+                          f"{_st_line[-1]:.2f}"
+                _ovl_txt.append(_st_txt)
+
+            # ── 💰 VWAP + σ 带 (滚动 20 根成交量加权均价, 带同窗口) ──
+            if vwap_band_var.get() and n >= 20:
+                _tp = (highs + lows + closes) / 3.0
+                _win = 20
+                _vwap = np.full(n, np.nan)
+                _sig = np.full(n, np.nan)
+                for _i in range(_win - 1, n):
+                    _s = _i - _win + 1
+                    _w_ = vols[_s:_i+1]; _p_ = _tp[_s:_i+1]
+                    _tw = float(_w_.sum())
+                    if _tw <= 0:
+                        continue
+                    _mu = float((_p_ * _w_).sum() / _tw)
+                    _vwap[_i] = _mu
+                    _sig[_i] = math.sqrt(
+                        float(((_p_ - _mu) ** 2 * _w_).sum() / _tw))
+                for _k, _al in ((2, 0.10), (1, 0.16)):
+                    ax1.fill_between(x, _vwap - _k * _sig, _vwap + _k * _sig,
+                                     color="#FFB74D", alpha=_al,
+                                     linewidth=0, zorder=3)
+                ax1.plot(x, _vwap, color="#FFB74D", lw=1.2, zorder=6)
+                if np.isfinite(_vwap[-1]):
+                    _ovl_txt.append(f"💰VWAP{_win} {_vwap[-1]:.2f}")
+
+            # ── 9️⃣ TD 序列 (Demark 9 计数) ──
+            if td_var.get() and n >= 14:
+                _td_up = np.zeros(n, dtype=int)
+                _td_dn = np.zeros(n, dtype=int)
+                for _i in range(4, n):
+                    if closes[_i] > closes[_i-4]:
+                        _td_up[_i] = (_td_up[_i-1] + 1
+                                      if 0 < _td_up[_i-1] < 9 else 1)
+                        _td_dn[_i] = 0
+                    elif closes[_i] < closes[_i-4]:
+                        _td_dn[_i] = (_td_dn[_i-1] + 1
+                                      if 0 < _td_dn[_i-1] < 9 else 1)
+                        _td_up[_i] = 0
+                _off = _p_rng * 0.018
+                for _i in range(n):
+                    if _td_up[_i] >= 5:
+                        _done = _td_up[_i] >= 9
+                        ax1.text(x[_i], highs[_i] + _off, str(_td_up[_i]),
+                                 color="#FF1744" if _done else "#EF9A9A",
+                                 fontsize=6.5 if not _done else 8,
+                                 fontweight="bold" if _done else "normal",
+                                 ha="center", va="bottom", zorder=7)
+                    elif _td_dn[_i] >= 5:
+                        _done = _td_dn[_i] >= 9
+                        ax1.text(x[_i], lows[_i] - _off, str(_td_dn[_i]),
+                                 color="#00E676" if _done else "#80CBC4",
+                                 fontsize=6.5 if not _done else 8,
+                                 fontweight="bold" if _done else "normal",
+                                 ha="center", va="top", zorder=7)
+                _ovl_txt.append("9️⃣TD")
+
+            # ── 🧱 Camarilla 枢轴 (前一日 H3/H4/L3/L4) ──
+            if cam_var.get() and n >= 2:
+                _ch, _cl, _cc0 = float(highs[-2]), float(lows[-2]), float(closes[-2])
+                _c_rng = _ch - _cl
+                _lvls = (
+                    ("H4", _cc0 + _c_rng * 1.1 / 2, "#EF5350"),
+                    ("H3", _cc0 + _c_rng * 1.1 / 4, "#FF8A65"),
+                    ("L3", _cc0 - _c_rng * 1.1 / 4, "#80CBC4"),
+                    ("L4", _cc0 - _c_rng * 1.1 / 2, "#26A69A"),
+                )
+                _yt = ax1.get_yaxis_transform()
+                for _nm_c, _val_c, _col_c in _lvls:
+                    ax1.axhline(_val_c, color=_col_c, lw=0.7, ls="--",
+                                alpha=0.8, zorder=3)
+                    ax1.text(1.004, _val_c, f"{_nm_c} {_val_c:.2f}",
+                             transform=_yt, fontsize=6, ha="left", va="center",
+                             color=_col_c, clip_on=False)
+
+            # 叠加指标状态合并成一行 (左下角)
+            if _ovl_txt:
+                ax1.text(0.01, 0.02, "  ｜  ".join(_ovl_txt),
+                         transform=ax1.transAxes, fontsize=7, ha="left",
+                         va="bottom", color=_FG_GOLD,
+                         bbox=dict(boxstyle="round,pad=0.25", fc=_BG_PANEL,
+                                   ec=_FG_DIM, alpha=0.75))
 
             ax1.set_facecolor(_BG_PANEL)
             for spine in ax1.spines.values(): spine.set_color(_FG_DIM)
@@ -5197,8 +5457,9 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
                 else:
                     _verdict, _v_col, _v_bg = "⚪ 中性震荡", "#FFD54F", "#3A3A1B"
                 _summary = f"{_verdict}  得分{_cs:+.1f}\n" + "  ".join(_reasons[:4])
-                ax1.text(0.98, 0.98, _summary, transform=ax1.transAxes,
-                         fontsize=7.5, color=_v_col, ha="right", va="top",
+                # 🆕 浮窗改到主图左下角 (原右上角会压住顶部工具条/模式1 按钮)
+                ax1.text(0.01, 0.08, _summary, transform=ax1.transAxes,
+                         fontsize=7.5, color=_v_col, ha="left", va="bottom",
                          bbox=dict(boxstyle="round,pad=0.4", fc=_v_bg, ec=_v_col, alpha=0.9))
             except Exception as _e:
                 print(f"[综合判断] err={_e}", flush=True)
@@ -5215,10 +5476,10 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
             ax2.tick_params(colors=_FG_DIM, labelsize=7)
             ax2.set_ylabel("VOL", color=_FG_DIM, fontsize=8)
 
-            # 🆕 副图指标: 根据勾选的列表从下往上堆叠 (支持 1~4 个同时显示)
+            # 🆕 副图指标: 根据勾选的列表从下往上堆叠 (支持 1~6 个同时显示)
             _sub_ax_list = []
             _sub_biases = {}  # 缓存计算结果, 避免重复算
-            for _si, _sname in enumerate(reversed(_selected_subs[:4])):
+            for _si, _sname in enumerate(reversed(_selected_subs[:6])):
                 # 从下往上排: reversed 让第一个选中的在最上面
                 _ax_bottom = _b_margin + _si * (_sub_h + _sub_gap)
                 _ax = fig.add_axes([0.08, _ax_bottom, 0.88, _sub_h],
@@ -5238,6 +5499,20 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
                     _ax.plot(x, dea, color="#FFB74D", lw=0.8)
                     _ax.axhline(y=0, color=_FG_DIM, lw=0.6)
                     _ax.set_ylabel("MACD", color=_FG_DIM, fontsize=8)
+
+                # ── 🆕 VW-MACD 量能加权 (柱 = MACD × √量比) ──
+                elif _sname == "VW-MACD":
+                    _v_ma20 = _ma(vols, 20)
+                    _vr = np.where(_v_ma20 > 0, vols / np.maximum(_v_ma20, 1.0), 1.0)
+                    _vr = np.clip(_vr, 0.1, 5.0)
+                    _vw_hist = hist * np.sqrt(_vr)
+                    _vw_colors = ["#EF5350" if _h >= 0 else "#66BB6A"
+                                  for _h in _vw_hist]
+                    _ax.bar(x, _vw_hist, color=_vw_colors, width=w, alpha=0.9)
+                    _ax.plot(x, dif, color="#FFD54F", lw=0.8)
+                    _ax.plot(x, dea, color="#42A5F5", lw=0.8)
+                    _ax.axhline(y=0, color=_FG_DIM, lw=0.6)
+                    _ax.set_ylabel("VW-MACD", color=_FG_DIM, fontsize=8)
 
                 # ── RSI(14) ──
                 elif _sname == "RSI":
@@ -5378,6 +5653,111 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
                     _ax.plot(x, _ma(obv, 5), color="#FFB74D", lw=0.8)
                     _ax.set_ylabel("OBV", color=_FG_DIM, fontsize=8)
 
+                # ── 🆕 主力成本 (同 ENE 弹窗: 筹码 P50 + 90% 成本区) ──
+                elif _sname == "主力成本":
+                    try:
+                        try:
+                            from ui.chip_cost import compute_main_cost, plot_main_cost
+                        except Exception:
+                            from src.ui.chip_cost import compute_main_cost, plot_main_cost
+                        _cost = compute_main_cost(
+                            opens, highs, lows, closes,
+                            vols if len(vols) == n else np.ones(n))
+                        plot_main_cost(_ax, x, _cost, closes, dark=True)
+                        _ax.set_ylabel("主力成本", color=_FG_DIM, fontsize=8)
+                    except Exception as _e:
+                        _ax.text(0.5, 0.5, f"主力成本计算失败: {_e}",
+                                 transform=_ax.transAxes, ha="center",
+                                 va="center", color=_FG_DIM, fontsize=8)
+
+                # ── 🆕 缠论 (同 ENE 弹窗: 笔/中枢/分型) ──
+                elif _sname == "缠论":
+                    try:
+                        try:
+                            from ui.chan_theory import compute_chan, plot_chan
+                        except Exception:
+                            from src.ui.chan_theory import compute_chan, plot_chan
+                        _chan = compute_chan(opens, highs, lows, closes)
+                        plot_chan(_ax, x, closes, _chan, dark=True)
+                        _ax.set_ylabel("缠论", color=_FG_DIM, fontsize=8)
+                    except Exception as _e:
+                        _ax.text(0.5, 0.5, f"缠论计算失败: {_e}",
+                                 transform=_ax.transAxes, ha="center",
+                                 va="center", color=_FG_DIM, fontsize=8)
+
+                # ── 🆕 指数池 6060 广度 / 平均乖离 (同 ENE 弹窗口径) ──
+                elif _sname in ("6060广度", "6060乖离"):
+                    _pool = pool6060_var.get() or "沪深300"
+                    _rows6060 = _get_6060_pool_rows(
+                        _pool,
+                        on_ready=lambda: _bg_q.put(
+                            (_cache.get("data"), _cache.get("period"))))
+                    _dmap6060 = {str(_r.get("date"))[:10]: _r
+                                 for _r in (_rows6060 or [])}
+                    _xs6060, _vs6060 = [], []
+                    for _i in range(n):
+                        _r = _dmap6060.get(str(dates[_i])[:10])
+                        if _r:
+                            _xs6060.append(_i); _vs6060.append(_r)
+                    if not _xs6060:
+                        _ax.text(0.5, 0.5,
+                                 (f"{_pool} 6060 拉取中…" if not _rows6060
+                                  else f"{_pool} 6060 与K线无重叠日期"),
+                                 transform=_ax.transAxes, ha="center",
+                                 va="center", color=_FG_DIM, fontsize=8)
+                    elif _sname.endswith("乖离"):
+                        _b = np.array([float(v.get("avg_bias", 0))
+                                       for v in _vs6060])
+                        _xi = np.array(_xs6060)
+                        _mu = np.array([_b[max(0, i-19):i+1].mean()
+                                        for i in range(len(_b))])
+                        _sd = np.array([_b[max(0, i-19):i+1].std()
+                                        for i in range(len(_b))])
+                        _sd = np.maximum(_sd, 0.05)
+                        _ax.fill_between(_xi, _mu - 2 * _sd, _mu + 2 * _sd,
+                                         color="#EF9A9A", alpha=0.18)
+                        _ax.fill_between(_xi, _mu - _sd, _mu + _sd,
+                                         color="#90CAF9", alpha=0.18)
+                        _ax.plot(_xi, _mu, color="#42A5F5", lw=0.7, ls="--")
+                        _ax.plot(_xi, _b, color="#ECEFF1", lw=1.0)
+                        _ax.axhline(y=0, color=_FG_DIM, lw=0.5)
+                        _z = (_b - _mu) / _sd
+                        _ov = np.where(_z >= 1.8)[0]
+                        _un = np.where(_z <= -1.8)[0]
+                        if len(_ov):
+                            _ax.scatter(_xi[_ov], _b[_ov], color="#EF5350",
+                                        s=16, marker="v", zorder=5)
+                        if len(_un):
+                            _ax.scatter(_xi[_un], _b[_un], color="#26A69A",
+                                        s=16, marker="^", zorder=5)
+                        _ax.set_ylabel("乖离%", color=_FG_DIM, fontsize=8)
+                    else:
+                        _ab = np.array([float(v.get("above_pct", 0))
+                                        for v in _vs6060])
+                        _dnc = np.array([float(v.get("dn5", 0))
+                                         for v in _vs6060])
+                        _upc = np.array([float(v.get("up5", 0))
+                                         for v in _vs6060])
+                        _xi = np.array(_xs6060)
+                        _ax.fill_between(_xi, 0, _ab, where=_ab >= 50,
+                                         color="#EF5350", alpha=0.12)
+                        _ax.fill_between(_xi, 0, _ab, where=_ab < 50,
+                                         color="#66BB6A", alpha=0.12)
+                        _ax.plot(_xi, _ab, color="#EF9A9A", lw=1.0)
+                        _ax.axhline(y=50, color=_FG_DIM, lw=0.5, ls=":")
+                        _ax.set_ylim(0, 100)
+                        _axb = _ax.twinx()
+                        _axb.bar(_xi - 0.25, _dnc, width=0.5,
+                                 color="#66BB6A", alpha=0.40)
+                        _axb.bar(_xi + 0.25, _upc, width=0.5,
+                                 color="#EF5350", alpha=0.40)
+                        _axb.tick_params(colors=_FG_DIM, labelsize=6,
+                                         axis="x", labelbottom=False)
+                        _axb.set_facecolor("none")
+                        for _sp in _axb.spines.values():
+                            _sp.set_visible(False)
+                        _ax.set_ylabel("广度%", color=_FG_DIM, fontsize=8)
+
                 _sub_ax_list.append(_ax)
 
             # 标题简化 (短名称 + 周期)
@@ -5415,7 +5795,7 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
 
     # ── hover tooltip: 鼠标移到蜡烛上弹 Tk Toplevel 浮窗 ──
     def _hover_tip(event, closes, opens, highs, lows, vols, dates):
-        nonlocal _hover_win
+        nonlocal _hover_win, _hover_lbl
         if not event.inaxes or event.inaxes != (fig.axes[0] if fig.axes else None):
             if _hover_win is not None:
                 try: _hover_win.destroy()
@@ -5531,25 +5911,65 @@ def _quick_open_daily_kline(parent, code6, name, embed_frame=None, stock_list=No
 
         text = "\n".join(lines)
 
-        # 浮动窗口 (每帧重建保证最新内容)
-        if _hover_win is not None:
-            try: _hover_win.destroy()
-            except: pass
+        # 浮动窗口: 锚定主图左下角 (不遮挡顶部工具条), 鼠标可拖动
         try:
-            _hover_win = tk.Toplevel(dlg)
-            _hover_win.withdraw()
-            _hover_win.overrideredirect(True)
-            _hover_win.configure(bg="#263238", highlightbackground="#FFD54F", highlightthickness=1)
-            tk.Label(_hover_win, text=text, bg="#263238", fg="white", font=("", 9),
-                     justify=tk.LEFT, padx=8, pady=4).pack()
-            # 🎯 固定在屏幕绝对右上角 (10px 边距, 永不被挡)
+            if _hover_win is None or not _hover_win.winfo_exists():
+                _hover_win = tk.Toplevel(dlg)
+                _hover_win.overrideredirect(True)
+                _hover_win.configure(bg="#263238", highlightbackground="#FFD54F",
+                                     highlightthickness=1)
+                _hover_lbl = tk.Label(_hover_win, text=text, bg="#263238",
+                                      fg="white", font=("", 9),
+                                      justify=tk.LEFT, padx=8, pady=4)
+                _hover_lbl.pack()
+
+                def _drag_start(e):
+                    _hover_press[0] = e.x_root - _hover_win.winfo_x()
+                    _hover_press[1] = e.y_root - _hover_win.winfo_y()
+
+                def _drag_move(e):
+                    _nx = e.x_root - _hover_press[0]
+                    _ny = e.y_root - _hover_press[1]
+                    _hover_win.geometry(f"+{_nx}+{_ny}")
+                    _hover_pos[0], _hover_pos[1] = _nx, _ny
+
+                _hover_lbl.bind("<ButtonPress-1>", _drag_start)
+                _hover_lbl.bind("<B1-Motion>", _drag_move)
+            else:
+                _hover_lbl.config(text=text)
             _hover_win.update_idletasks()
             _tw = _hover_win.winfo_reqwidth()
             _th = _hover_win.winfo_reqheight()
-            _sw = _hover_win.winfo_screenwidth()
-            _hover_win.geometry(f"+{max(0,_sw-_tw-10)}+10")
+            _dragged = _hover_pos[0] is not None
+            if _dragged:
+                _x, _y = int(_hover_pos[0]), int(_hover_pos[1])
+            else:
+                # 主图 (第一个 axes) 左下角, 上移 ~22% 避开底部综合判断浮窗
+                _cw = max(1, canvas.get_tk_widget().winfo_width())
+                _ch = max(1, canvas.get_tk_widget().winfo_height())
+                _ox = canvas.get_tk_widget().winfo_rootx()
+                _oy = canvas.get_tk_widget().winfo_rooty()
+                _fw = max(1.0, fig.get_figwidth() * fig.dpi)
+                _fh = max(1.0, fig.get_figheight() * fig.dpi)
+                _ax0 = fig.axes[0]
+                _px0, _py0 = _ax0.transAxes.transform((0.0, 0.0))
+                _px1, _py1 = _ax0.transAxes.transform((0.0, 1.0))
+                _axh = max(0, int((_py1 - _py0) / _fh * _ch))
+                _x = _ox + int(_px0 / _fw * _cw) + 8
+                _bottom = (_oy + int((1 - _py0 / _fh) * _ch)
+                           - int(_axh * 0.22) - 4)
+                _y = _bottom - _th
+                _x = max(_ox + 4, min(_x, _ox + _cw - _tw - 8))
+                _y = max(_oy + 4, _y)
+            _hover_win.geometry(f"+{_x}+{_y}")
             _hover_win.deiconify()
             _hover_win.lift()
+            if not _dragged:
+                # 首帧 reqheight 常偏小 → 按真实高度把底边固定回锚点
+                _hover_win.update_idletasks()
+                _rh = _hover_win.winfo_height()
+                if _rh and _rh != _th:
+                    _hover_win.geometry(f"+{_x}+{max(_oy + 4, _y - (_rh - _th))}")
         except Exception:
             _hover_win = None
 

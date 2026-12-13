@@ -16822,6 +16822,16 @@ class DapanMixin:
         except Exception as e:
             print(f"[📐ENE❌] {e}", flush=True); _tb.print_exc()
 
+    def _show_caopan_plan(self):
+        """🎯 今日操盘计划 — 仓位 / 选股方向 / 择时 + 四张图"""
+        import traceback as _tb
+        print("[🎯操盘计划] 按钮被点击!", flush=True)
+        try:
+            from ui.tab_caopan import show_caopan_plan as _scp
+            _scp(getattr(self, 'root', None) or getattr(self, '_root', None), app=self)
+        except Exception as e:
+            print(f"[🎯操盘计划❌] {e}", flush=True); _tb.print_exc()
+
     def _show_consulting_analysis(self):
         """💼 麦肯锡/波士顿/埃森哲 咨询框架分析"""
         import traceback as _tb

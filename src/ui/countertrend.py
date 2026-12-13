@@ -128,7 +128,10 @@ def _fetch_pool(date: str):
 
 
 def _stock_daily(code: str, start: str, end: str):
-    """个股日线（前复权）：东财 → 新浪 → 腾讯 依次降级，统一列名。"""
+    """个股日线（前复权）：东财 → 腾讯 依次降级，统一列名。
+
+    新浪 stock_zh_a_daily 内部使用 V8，多线程并发会崩溃，故不采用。
+    """
     import akshare as ak
     import pandas as pd
 
@@ -146,15 +149,6 @@ def _stock_daily(code: str, start: str, end: str):
             return h[["dt", "close", "high", "low", "volume"]]
     except Exception as e:
         errs.append(f"em:{str(e)[:50]}")
-    try:
-        h = ak.stock_zh_a_daily(symbol=sym, start_date=start, end_date=end,
-                                adjust="qfq")
-        if h is not None and not h.empty:
-            h = h.rename(columns={"date": "dt"})
-            h["dt"] = pd.to_datetime(h["dt"])
-            return h[["dt", "close", "high", "low", "volume"]]
-    except Exception as e:
-        errs.append(f"sina:{str(e)[:50]}")
     try:
         h = ak.stock_zh_a_hist_tx(symbol=sym, start_date=start,
                                   end_date=end, adjust="qfq")

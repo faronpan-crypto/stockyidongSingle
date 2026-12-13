@@ -107,10 +107,12 @@ def _open_wechat() -> None:
 
 
 def record_follow(out_path, geo, duration, pos_fn, fps=15, side=480,
-                  stop_event=None, progress=None):
-    """跟拍录制：每帧围绕人物位置裁一个正方形，输出 square 视频。
+                  stop_event=None, progress=None, fixed=False):
+    """人物取景录制：裁一个围绕人物的正方形，输出 square 视频。
 
     pos_fn: 返回 (nx, ny) 归一化坐标（画布内）；None 表示画面居中。
+    fixed:  True 时框固定（按第一帧人物位置定框，人物在框内活动），
+             False 时每帧跟着人物移动（自动跟拍）。
     """
     import threading as _th
     stop_event = stop_event or _th.Event()
@@ -151,6 +153,7 @@ def record_follow(out_path, geo, duration, pos_fn, fps=15, side=480,
             interval = 1.0 / max(1, fps)
             next_t = time.time()
             last = 0.0
+            fixed_lt = None
             while not stop_event.is_set():
                 el = time.time() - t0
                 if duration and el >= duration:
@@ -162,16 +165,21 @@ def record_follow(out_path, geo, duration, pos_fn, fps=15, side=480,
                 next_t += interval
                 img = np.array(sct.grab(region))
                 frame = img[:, :, :3][:, :, ::-1]
-                pos = None
-                try:
-                    pos = pos_fn() if pos_fn else None
-                except Exception:
+                if fixed and fixed_lt is not None:
+                    left, top = fixed_lt
+                else:
                     pos = None
-                nx, ny = pos if pos else (0.5, 0.45)
-                cx = int(max(0.0, min(1.0, nx)) * fw)
-                cy = int(max(0.0, min(1.0, ny)) * fh)
-                left = max(0, min(cx - cw // 2, fw - cw))
-                top = max(0, min(cy - cw // 2, fh - cw))
+                    try:
+                        pos = pos_fn() if pos_fn else None
+                    except Exception:
+                        pos = None
+                    nx, ny = pos if pos else (0.5, 0.45)
+                    cx = int(max(0.0, min(1.0, nx)) * fw)
+                    cy = int(max(0.0, min(1.0, ny)) * fh)
+                    left = max(0, min(cx - cw // 2, fw - cw))
+                    top = max(0, min(cy - cw // 2, fh - cw))
+                    if fixed:
+                        fixed_lt = (left, top)   # 首帧定框，之后框不动
                 crop = frame[top:top + cw, left:left + cw]
                 writer.append_data(_resize(crop))
                 frames += 1
@@ -222,7 +230,8 @@ def open_sticker_dialog(parent, geo, prefix="气候表情", pos_fn=None):
     fmt_var = tk.StringVar(value="GIF（动图）")
     dur_var = tk.StringVar(value="3秒")
     size_var = tk.StringVar(value="240×240")
-    view_var = tk.StringVar(value="画面居中")
+    view_var = tk.StringVar(
+        value="人物固定框（框不动）" if pos_fn else "画面居中")
     sq_var = tk.BooleanVar(value=True)
     dir_var = tk.StringVar(value=_default_dir())
 
@@ -245,10 +254,11 @@ def open_sticker_dialog(parent, geo, prefix="气候表情", pos_fn=None):
                                          "600×600", "原始比例"])
     _row(4, "尺寸", cb3)
     cb4 = ttk.Combobox(dlg, textvariable=view_var, state="readonly",
-                       width=16, values=["跟随人物（自动跟拍）",
+                       width=22, values=["人物固定框（框不动）",
+                                         "跟随人物（自动跟拍）",
                                          "画面居中", "整幅画面"])
     _row(5, "取景", cb4)
-    ttk.Checkbutton(dlg, text="居中裁成方形（更像表情；跟拍已自动方形）",
+    ttk.Checkbutton(dlg, text="居中裁成方形（更像表情；人物取景已自动方形）",
                     variable=sq_var).grid(
         row=6, column=1, sticky="w", padx=(0, 16), pady=4)
 
@@ -324,12 +334,13 @@ def open_sticker_dialog(parent, geo, prefix="气候表情", pos_fn=None):
         tmp = tempfile.mkdtemp(prefix="wx_sticker_")
         raw = os.path.join(tmp, "raw.mp4")
         follow = view.startswith("跟随")
+        person = follow or view.startswith("人物固定")
         try:
             from ui.video_record import record_window
             secs = 0.8 if fmt == "PNG（静图）" else dur
-            if follow:
+            if person:
                 ok, res, _frames = record_follow(
-                    raw, geodata, secs, pos_fn, fps=15,
+                    raw, geodata, secs, pos_fn, fps=15, fixed=not follow,
                     progress=lambda n, el: q.put(("progress", el)))
             else:
                 ok, res, _frames = record_window(
@@ -345,7 +356,7 @@ def open_sticker_dialog(parent, geo, prefix="气候表情", pos_fn=None):
             ext = {"GIF（动图）": ".gif", "PNG（静图）": ".png",
                    "MP4（短视频）": ".mp4"}[fmt]
             out = os.path.join(outdir, f"{prefix}_{stamp}{ext}")
-            sq = False if follow else square     # 跟拍画面已是方形
+            sq = False if person else square     # 人物取景画面已是方形
             if fmt == "GIF（动图）":
                 _to_gif(raw, out, size, sq)
                 if os.path.getsize(out) > 4_800_000:

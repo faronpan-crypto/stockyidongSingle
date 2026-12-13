@@ -143,6 +143,57 @@ def lookup_name(code: str) -> str:
     return code
 
 
+def lookup_code(name: str) -> str:
+    """名称 → 6 位代码（本地 market_codes / stock_data，先精确后模糊）。"""
+    nm = str(name or "").strip()
+    if not nm:
+        return ""
+    try:
+        import sqlite3
+        try:
+            from utils.config import DB_PATH as _db
+        except Exception:
+            _db = os.path.join(_PROJECT_ROOT, "data", "stock_analysis.db")
+        if os.path.exists(_db):
+            con = sqlite3.connect(_db)
+            try:
+                sqls = (
+                    ("SELECT code FROM market_codes WHERE name=?", nm),
+                    ("SELECT code FROM market_codes WHERE name LIKE ?",
+                     f"%{nm}%"),
+                    ("SELECT DISTINCT stock_code FROM stock_data "
+                     "WHERE stock_name=?", nm),
+                    ("SELECT DISTINCT stock_code FROM stock_data "
+                     "WHERE stock_name LIKE ?", f"%{nm}%"),
+                )
+                for sql, arg in sqls:
+                    try:
+                        row = con.execute(sql, (arg,)).fetchone()
+                    except Exception:
+                        continue
+                    if row and row[0]:
+                        c = "".join(ch for ch in str(row[0])
+                                    if ch.isdigit())[-6:]
+                        if len(c) == 6:
+                            return c
+            finally:
+                con.close()
+    except Exception:
+        pass
+    # 兜底：内置 ETF 名称表（红利ETF / 半导体ETF …）
+    try:
+        try:
+            from ui.tab_stock_analog import _SECTOR_ETFS as _etfs
+        except Exception:
+            from src.ui.tab_stock_analog import _SECTOR_ETFS as _etfs
+        for _c, _n in _etfs:
+            if nm == _n or nm in _n:
+                return str(_c)
+    except Exception:
+        pass
+    return ""
+
+
 # ═══════════════════════════════════════════════════════════════
 # ENE 计算
 # ═══════════════════════════════════════════════════════════════
@@ -707,7 +758,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         tv = ttk.Treeview(f, columns=("code", "name", "src"), show="headings",
                           style="ENE.Treeview", height=22)
         for c, t, w in [("code", "代码", 78), ("name", "名称", 150),
-                        ("src", "来源", 90)]:
+                        ("src", "来源", 110)]:
             tv.heading(c, text=t)
             tv.column(c, width=w, anchor="center")
         tv.column("name", anchor="w")
@@ -726,13 +777,20 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             code = "".join(ch for ch in str(vals[0]) if ch.isdigit())[-6:]
             if len(code) != 6:
                 code = str(vals[0])
-            _show_chart(code, str(vals[1]))
+            # 来源列决定取数方式：ETF / 指数 / 个股
+            tag = str(vals[2]) if len(vals) > 2 else ""
+            kind = ("etf" if "ETF" in tag
+                    else "index" if "指数" in tag else "stock")
+            _show_chart(code, str(vals[1]), kind)
 
         tv.bind("<<TreeviewSelect>>", on_pick)
         tv.bind("<Double-1>", on_pick)
         src_trees[title] = (tv, default_src)
         return tv
 
+    # 🆕 指数 / 基金 两个专用页（点行 → 右侧 K线/融资融券 联动）
+    _make_src_tab("📈 指数", "指数")
+    _make_src_tab("💰 基金", "基金")
     _make_src_tab("🎯 机会K", "机会K")
     _make_src_tab("📊 主流板块", "主流板块")
     _make_src_tab("📯 淘股吧", "淘股吧")
@@ -782,6 +840,15 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     tk.Label(ind_bar, text="附图(可多选):", font=("", 9), bg=_BG, fg=_DIM).pack(
         side=tk.LEFT)
 
+    def _sync_ind_btns():
+        for b in ind_btns:
+            nm = str(b.cget("text")).lstrip("✓")
+            sel = nm in state["indicators"]
+            b.config(text=("✓" + nm) if sel else nm,
+                     fg="#000000",
+                     font=("", 9, "bold" if sel else "normal"),
+                     relief=tk.SUNKEN if sel else tk.RAISED)
+
     def _toggle_indicator(name):
         inds = state["indicators"]
         if name in inds:
@@ -793,13 +860,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                 status_var.set("附图已满(最多5个)，请先移除")
                 return
             inds.append(name)
-        for b in ind_btns:
-            nm = str(b.cget("text")).lstrip("✓")
-            sel = nm in inds
-            b.config(text=("✓" + nm) if sel else nm,
-                     fg="#000000",
-                     font=("", 9, "bold" if sel else "normal"),
-                     relief=tk.SUNKEN if sel else tk.RAISED)
+        _sync_ind_btns()
         _redraw()
 
     ind_btns = []
@@ -812,6 +873,61 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                       padx=8, command=lambda n=nm: _toggle_indicator(n))
         b.pack(side=tk.LEFT, padx=2)
         ind_btns.append(b)
+
+    # ── 预设模式：模式1 = 一组常用附图指标，选中即一键勾上 ──
+    _MODE1_FILE = os.path.expanduser("~/.stockyidong_ene_mode1.json")
+    _PRESETS = {"模式1": ["KDJ", "MACD", "主力成本", "缠论"]}
+    try:
+        with open(_MODE1_FILE, "r", encoding="utf-8") as _f:
+            _m1 = json.load(_f)
+        if isinstance(_m1, list) and _m1:
+            _PRESETS["模式1"] = [t for t in _m1 if t in _INDICATORS][:5]
+    except Exception:
+        pass
+
+    def _apply_preset(name=None):
+        tags = _PRESETS.get(name or preset_var.get())
+        if not tags:
+            return
+        keep = [t for t in state["indicators"] if t not in _INDICATORS]
+        state["indicators"] = [t for t in tags] + keep
+        state["indicators"] = state["indicators"][:5]
+        _sync_ind_btns()
+        _redraw()
+        status_var.set(f"{name or preset_var.get()}：已勾选 " +
+                       "+".join(tags))
+
+    def _save_mode1():
+        inds = [t for t in state["indicators"] if t in _INDICATORS]
+        if not inds:
+            return
+        _PRESETS["模式1"] = inds
+        preset_var.set("模式1")
+        try:
+            with open(_MODE1_FILE, "w", encoding="utf-8") as _f:
+                json.dump(inds, _f, ensure_ascii=False)
+        except Exception:
+            traceback.print_exc()
+        status_var.set("已保存为模式1：" + "+".join(inds))
+
+    tk.Label(ind_bar, text="预设模式:", font=("", 9),
+             bg=_BG, fg=_DIM).pack(side=tk.LEFT, padx=(10, 2))
+    preset_var = tk.StringVar(value="模式1")
+    preset_cb = ttk.Combobox(ind_bar, textvariable=preset_var,
+                             values=["模式1", "自定义"], state="readonly",
+                             width=8, font=("", 9))
+    preset_cb.pack(side=tk.LEFT, padx=2)
+    preset_cb.bind("<<ComboboxSelected>>",
+                   lambda e: _apply_preset(preset_var.get()))
+    tk.Button(ind_bar, text="💾 存模式1", font=("", 9), bg="#E0E0E0",
+              fg="#000000", activeforeground="#000000", relief=tk.RAISED,
+              padx=6, command=_save_mode1).pack(side=tk.LEFT, padx=2)
+    # 打开即套用模式1
+    state["indicators"] = ([t for t in _PRESETS["模式1"]]
+                           + [t for t in state["indicators"]
+                              if t not in _INDICATORS])[:5]
+    preset_var.set("模式1")
+    _sync_ind_btns()
 
     tk.Label(ind_bar, text="指数/ETF:", font=("", 9),
              bg=_BG, fg=_DIM).pack(side=tk.LEFT, padx=(10, 2))
@@ -1269,8 +1385,8 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         w.geometry("420x220")
         w.configure(bg=_PANEL)
         w.transient(dlg)
-        tk.Label(w, text="股票代码（6位）", bg=_PANEL, fg=_FG,
-                 font=("", 11)).pack(anchor="w", padx=16, pady=(16, 2))
+        tk.Label(w, text="股票代码（6位；只填名称也能自动查）", bg=_PANEL,
+                 fg=_FG, font=("", 11)).pack(anchor="w", padx=16, pady=(16, 2))
         code_var = tk.StringVar(value=cur["code"] if cur else "")
         tk.Entry(w, textvariable=code_var, font=("", 12),
                  bg="#0d1117", fg=_FG, insertbackground=_FG).pack(
@@ -1285,8 +1401,16 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         def _save():
             c = str(code_var.get()).strip()
             n = str(name_var2.get()).strip()
+            # 只填名称（或代码不合法）时，按名称反查 6 位代码
+            if (len(c) != 6 or not c.isdigit()) and n:
+                got = lookup_code(n)
+                if got:
+                    c = got
+                    code_var.set(c)
             if len(c) != 6 or not c.isdigit():
-                messagebox.showwarning("ENE", "请输入 6 位数字代码", parent=w)
+                messagebox.showwarning(
+                    "ENE", "请输入 6 位数字代码，或填写股票名称自动查询",
+                    parent=w)
                 return
             if not n:
                 n = lookup_name(c)
@@ -1354,9 +1478,10 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         tags = tree.item(code, "tags")
         tree.item(code, values=vals, tags=tags)
 
-    def _load_df(code, then):
-        if code in state["cache"]:
-            then(state["cache"][code])
+    def _load_df(code, then, kind="stock"):
+        key = f"{kind}:{code}"
+        if key in state["cache"]:
+            then(state["cache"][key])
             return
         status_var.set(f"⏳ 加载 {code} 日K...")
 
@@ -1367,11 +1492,11 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                     from ui.tab_index_pattern import fetch_kline
                 except Exception:
                     from src.ui.tab_index_pattern import fetch_kline
-                df = fetch_kline(code, "stock", days=260)
+                df = fetch_kline(code, kind, days=260)
             except Exception:
                 traceback.print_exc()
             if df is not None and len(df):
-                state["cache"][code] = df
+                state["cache"][key] = df
             post(lambda: then(df))
 
         threading.Thread(target=worker, daemon=True).start()
@@ -1457,7 +1582,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         except Exception:
             state["popup_cid"] = None
 
-    def _show_chart(code, name=None):
+    def _show_chart(code, name=None, kind="stock"):
         it = _find_item(code)
         if not it and not name:
             return
@@ -1465,7 +1590,8 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         state["sel_name"] = name or (it.get("name") if it else "")
         name_var.set(f"{state['sel_name']}（{code}）")
         try:
-            margin_tab.set_stock(code, state["sel_name"])
+            if kind == "stock":
+                margin_tab.set_stock(code, state["sel_name"])
         except Exception:
             traceback.print_exc()
 
@@ -1496,7 +1622,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                     pass
             _redraw()
 
-        _load_df(code, then)
+        _load_df(code, then, kind)
 
     sig_var_label = None
     for w in info.winfo_children():
@@ -1564,12 +1690,63 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         ("601899", "紫金矿业", "有色"), ("600030", "中信证券", "券商"),
     ]
 
+    # ── 📈 指数页：主流指数（kind=index）+ 全部主流 ETF（kind=etf，
+    #    与「个股类比」分时类比图的 ETF 名单共用同一份 58 只）──
+    _INDEX_ROWS = [
+        ("000001", "上证指数", "指数"), ("399001", "深证成指", "指数"),
+        ("399006", "创业板指", "指数"), ("000688", "科创50", "指数"),
+        ("000300", "沪深300", "指数"), ("000016", "上证50", "指数"),
+        ("000905", "中证500", "指数"), ("000852", "中证1000", "指数"),
+        ("899050", "北证50", "指数"),
+    ]
+    try:
+        try:
+            from ui.tab_stock_analog import _SECTOR_ETFS as _ETFS
+        except Exception:
+            from src.ui.tab_stock_analog import _SECTOR_ETFS as _ETFS
+        _INDEX_ROWS += [(c, n, "ETF") for c, n in _ETFS]
+    except Exception:
+        traceback.print_exc()
+
+    # ── 💰 基金页：主流 ETF + 国家大基金/机构/牛散/政策持仓股票 ──
+    def _fund_rows():
+        rows, seen = [], set()
+
+        def _add(c, n, tag):
+            key = (str(c), tag)
+            if key in seen:
+                return
+            seen.add(key)
+            rows.append((str(c), str(n), tag))
+
+        for c, n, _t in _INDEX_ROWS:
+            if _t == "ETF":
+                _add(c, n, "主流ETF")
+        try:
+            try:
+                from ui.tab_bigfund import GROUPS
+            except Exception:
+                from src.ui.tab_bigfund import GROUPS
+            for g in GROUPS:
+                if g.get("cat") in ("大基金", "机构", "牛散", "政策"):
+                    for n, c in g.get("stocks", []):
+                        _add(c, n, g["name"])
+        except Exception:
+            traceback.print_exc()
+        return rows
+
     def _load_sources_bg():
         import re as _re
         import datetime as _dt
         app_obj = app
         # 经典票
         _fill_src("⭐ 经典票", [(c, n, s) for c, n, s in _CLASSIC])
+        # 📈 指数 / 💰 基金
+        _fill_src("📈 指数", _INDEX_ROWS)
+        try:
+            _fill_src("💰 基金", _fund_rows())
+        except Exception:
+            traceback.print_exc()
         # 机会K
         try:
             try:

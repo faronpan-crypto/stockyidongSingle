@@ -3090,51 +3090,118 @@ def _calc_ichimoku(highs, lows, closes):
     senkou_a = np.concatenate([np.full(26, np.nan), senkou_a[:-26]]) if n > 26 else senkou_a
     senkou_b_raw = (_ph(h, 52) + _pl(l, 52)) / 2.0
     senkou_b = np.concatenate([np.full(26, np.nan), senkou_b_raw[:-26]]) if n > 26 else senkou_b
-    chikou = c.copy()                             # 迟行带 (后移26绘制)
-    chikou[:26] = np.nan
+    chikou = np.full(n, np.nan)                   # 迟行带：收盘价整体左移 26 根
+    if n > 26:
+        chikou[:n - 26] = c[26:]
 
     return {"tenkan": tenkan, "kijun": kijun, "senkou_a": senkou_a,
             "senkou_b": senkou_b, "chikou": chikou}
 
 
 def _fetch_daily_ohlcv(sina_code):
-    """拉日K线 (300日), 优先 sina, 回退 tushare"""
+    """拉日K线（约 260 根）：新浪 → 腾讯 proxy → 腾讯 web → 东财 → tushare。"""
     import pandas as pd
-    # 1️⃣ Sina
+    import requests as rq
+
+    ua = {"User-Agent": ("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+                         "AppleWebKit/537.36 (KHTML, like Gecko) "
+                         "Chrome/120.0 Safari/537.36")}
+
+    def _finish(df):
+        if df is None or not len(df):
+            return None
+        df = df.dropna(subset=["open", "high", "low", "close"])
+        return df.tail(260) if len(df) >= 30 else None
+
+    # 1️⃣ 新浪
     try:
-        import requests as rq
-        secid = sina_code  # 如 sz000001
-        url = f"https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData?symbol={secid}&scale=240&ma=no&datalen=300"
-        resp = rq.get(url, timeout=8)
-        if resp.status_code == 200 and resp.text.strip() and resp.text != "null":
-            import json
+        url = ("https://money.finance.sina.com.cn/quotes_service/api/"
+               f"json_v2.php/CN_MarketData.getKLineData?symbol={sina_code}"
+               "&scale=240&ma=no&datalen=300")
+        resp = rq.get(url, timeout=8,
+                      headers=dict(ua, Referer="https://finance.sina.com.cn/"))
+        if resp.status_code == 200 and resp.text.strip() not in ("", "null"):
             data = json.loads(resp.text)
             if data and isinstance(data, list):
                 df = pd.DataFrame(data)
-                df.columns = ["date", "open", "high", "low", "close", "volume"]
-                for col in ["open", "high", "low", "close", "volume"]:
-                    df[col] = pd.to_numeric(df[col], errors="coerce")
-                df["date"] = pd.to_datetime(df["date"])
-                df = df.dropna().reset_index(drop=True)
-                return df.tail(260)  # 留够 26+52 窗口
-    except Exception: pass
+                need = ["day", "open", "high", "low", "close", "volume"]
+                if all(k in df.columns for k in need):
+                    df = df[need].rename(columns={"day": "date"})
+                    for col in ["open", "high", "low", "close", "volume"]:
+                        df[col] = pd.to_numeric(df[col], errors="coerce")
+                    df["date"] = pd.to_datetime(df["date"])
+                    got = _finish(df.reset_index(drop=True))
+                    if got is not None:
+                        return got
+    except Exception:
+        pass
 
-    # 2️⃣ Tushare fallback
+    # 2️⃣ 腾讯（前复权，两个域名轮流）
+    for host in ("https://proxy.finance.qq.com/ifzqgtimg/appstock/app/"
+                 "newfqkline/get",
+                 "https://web.ifzq.gtimg.cn/appstock/app/fqkline/get"):
+        try:
+            r = rq.get(host, params={"param": f"{sina_code},day,,,280,qfq"},
+                       headers=dict(ua, Referer="https://gu.qq.com/"),
+                       timeout=10)
+            if r.status_code != 200:
+                continue
+            node = (r.json().get("data") or {}).get(sina_code) or {}
+            arr = node.get("qfqday") or node.get("day") or []
+            if len(arr) < 30:
+                continue
+            df = pd.DataFrame([a[:6] for a in arr],
+                              columns=["date", "open", "close", "high",
+                                       "low", "volume"])
+            for col in ["open", "high", "low", "close", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df["date"] = pd.to_datetime(df["date"])
+            got = _finish(df)
+            if got is not None:
+                return got
+        except Exception:
+            continue
+
+    # 3️⃣ 东财（akshare）
+    try:
+        import akshare as ak
+        code = sina_code.replace("sz", "").replace("sh", "")
+        df = ak.stock_zh_a_hist(
+            symbol=code, period="daily", start_date="20240101",
+            end_date=datetime.now().strftime("%Y%m%d"), adjust="qfq")
+        if df is not None and len(df):
+            df = df.rename(columns={"日期": "date", "开盘": "open",
+                                    "收盘": "close", "最高": "high",
+                                    "最低": "low", "成交量": "volume"})
+            df = df[["date", "open", "high", "low", "close", "volume"]]
+            for col in ["open", "high", "low", "close", "volume"]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df["date"] = pd.to_datetime(df["date"])
+            got = _finish(df)
+            if got is not None:
+                return got
+    except Exception:
+        pass
+
+    # 4️⃣ Tushare
     try:
         import tushare as ts
         token = os.environ.get("TUSHARE_TOKEN")
         if token:
             pro = ts.pro_api(token)
             code = sina_code.replace("sz", "").replace("sh", "")
-            df = pro.daily(ts_code=f"{code}.SZ" if sina_code.startswith("sz") else f"{code}.SH",
-                           start_date="20250101")
+            df = pro.daily(
+                ts_code=f"{code}.SZ" if sina_code.startswith("sz")
+                else f"{code}.SH", start_date="20240101")
             if df is not None and len(df) > 20:
                 df = df.rename(columns={"trade_date": "date"})
                 df["date"] = pd.to_datetime(df["date"])
                 df = df.sort_values("date").reset_index(drop=True)
-                df = df[["date", "open", "high", "low", "close", "vol"]].rename(columns={"vol": "volume"})
-                return df.tail(260)
-    except Exception: pass
+                df = df[["date", "open", "high", "low", "close", "vol"]] \
+                    .rename(columns={"vol": "volume"})
+                return _finish(df)
+    except Exception:
+        pass
     return None
 
 
@@ -3177,9 +3244,18 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
         elif dlg.winfo_exists():
             dlg.after(120, _poll)
 
+    def _show_msg(text):
+        """数据/绘图失败时在黑色区域显示可见提示，避免一片黑。"""
+        for w in fig_frame.winfo_children():
+            w.destroy()
+        tk.Label(fig_frame, text=text, bg="#0D0D0D", fg="#EF9A9A",
+                 font=("", 13), justify=tk.LEFT).pack(expand=True)
+        status_var.set("❌ 数据不可用")
+
     def _do_plot(df):
-        if df is None or len(df) < 60:
-            status_var.set("❌ 数据不足 (需 ≥ 60 根K)")
+        if df is None or len(df) < 30:
+            _show_msg("❌ 日线数据取不到（新浪 / 腾讯 / 东财 / Tushare 均失败）\n\n"
+                      "请检查网络后重开本窗口，或稍后重试。")
             return
         try:
             import matplotlib
@@ -3189,6 +3265,13 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
         except Exception:
             pass
 
+        try:
+            _plot_body(df)
+        except Exception:
+            _show_msg("❌ 一目均衡图绘制失败：\n\n"
+                      + traceback.format_exc()[-600:])
+
+    def _plot_body(df):
         highs = df["high"].values
         lows = df["low"].values
         closes = df["close"].values

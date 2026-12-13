@@ -28,6 +28,30 @@ from ui.climate import (KINDS, KIND_ORDER, MUSIC, ClimateAudio,
 _CFG = os.path.join(os.path.expanduser("~"), ".stockyidong_emotion_climate.json")
 _STATE = os.path.join(os.path.expanduser("~"), ".stockyidong_emotion_state.json")
 _MAP = os.path.join(os.path.expanduser("~"), ".stockyidong_emotion_mapping.json")
+_LAST = os.path.join(os.path.expanduser("~"), ".stockyidong_emotion_last.json")
+
+
+def save_last_metrics(m: dict) -> None:
+    """记录最近一次情绪指标，供下次打开时秒出画面。"""
+    try:
+        with open(_LAST, "w", encoding="utf-8") as f:
+            json.dump({k: m.get(k) for k in (
+                "score", "step", "up", "down", "breadth", "vol",
+                "vol_label", "median", "limit_up", "limit_dn", "ok")},
+                f, ensure_ascii=False)
+    except Exception:
+        pass
+
+
+def load_last_metrics() -> dict:
+    try:
+        with open(_LAST, encoding="utf-8") as f:
+            d = json.load(f)
+        if d and d.get("score") is not None:
+            return d
+    except Exception:
+        pass
+    return {}
 
 DIALOG_KEYS = ("见盘", "指数日走势", "一目均衡", "ENE", "Martin")
 MODES = ("常开", "常关", "临时开")
@@ -318,12 +342,16 @@ def map_climate(m: dict) -> dict:
     mus = row.get("music") or "自动"
     if mus not in ("自动", "关闭"):
         cfg["music_key"] = mus
-    cfg["label"] = row.get("label") or f"{KINDS[weather][0]} · {variant}"
+    cfg["label"] = KINDS[weather][0]
+    cfg["note"] = row.get("label") or ""
     # 人物入景：沿用气候系统弹窗里保存的人物设置
     try:
-        cfg["persona"] = load_climate().get("persona", "off")
+        _cc = load_climate()
+        cfg["persona"] = _cc.get("persona", "off")
+        cfg["persona_img"] = _cc.get("persona_img", "")
     except Exception:
         cfg["persona"] = "off"
+        cfg["persona_img"] = ""
     cfg["severity"] = idx
     cfg["summary"] = climate_summary(cfg)
     return cfg
@@ -357,8 +385,7 @@ class EmotionClimatePanel:
         self._auto_job = None
         self._closed = False
         self._build()
-        self.refresh(force=True)
-        self._schedule_auto()
+        self._show_cached()          # 先用上次数据/默认配置出画面，不自动联网
 
     # ── UI ──
     def _build(self):
@@ -405,7 +432,7 @@ class EmotionClimatePanel:
             bar, text="🎵 配乐", bg="#2E7D32", fg="white", relief=tk.FLAT,
             font=("", 11, "bold"), command=self._toggle_music)
         self.btn_music.pack(side=tk.RIGHT, padx=4)
-        tk.Button(bar, text="🔄 刷新", bg="#1f6feb", fg="white",
+        tk.Button(bar, text="📥 读取", bg="#1f6feb", fg="white",
                   relief=tk.FLAT, font=("", 11, "bold"),
                   command=lambda: self.refresh(force=True)).pack(
             side=tk.RIGHT, padx=4)
@@ -444,8 +471,32 @@ class EmotionClimatePanel:
         self.btn_full.config(text="🖥 全屏")
 
     # ── 数据 ──
+    def _show_cached(self):
+        """打开即出画面：优先上次情绪快照，否则用默认 50 分档。"""
+        m = load_last_metrics()
+        if m:
+            try:
+                self._apply(m)
+                self.lbl_metrics.config(
+                    text=metrics_text(m) + "　⏸ 上次数据")
+                self.lbl_hint.config(
+                    text="画面已先行显示上次数据，"
+                         "点「📥 读取」按最新行情更新")
+                return
+            except Exception:
+                pass
+        try:
+            self._apply({"score": 50, "breadth": 50, "vol": 1.0,
+                         "step": "分歧", "up": 0, "down": 0,
+                         "limit_up": 0, "limit_dn": 0, "ok": True,
+                         "median": 0.0, "vol_label": "量能—"})
+            self.lbl_metrics.config(text="尚未读取情绪数据（默认 50 分档）")
+            self.lbl_hint.config(text="点「📥 读取」获取最新情绪并生成气候")
+        except Exception:
+            pass
+
     def refresh(self, force=False):
-        self.lbl_metrics.config(text="正在读取情绪数据…")
+        self.lbl_metrics.config(text="正在读取情绪数据…（当前画面可继续观看）")
         self.lbl_hint.config(text="")
         self._q = queue.Queue()
 
@@ -457,6 +508,8 @@ class EmotionClimatePanel:
 
         threading.Thread(target=worker, daemon=True).start()
         self._poll_results()
+        if self._auto_job is None:
+            self._schedule_auto()
 
     def _poll_results(self):
         if self._closed:
@@ -476,13 +529,16 @@ class EmotionClimatePanel:
         if self._closed:
             return
         self.metrics = m
+        if m.get("up", 0) or m.get("down", 0):
+            save_last_metrics(m)      # 供下次打开秒出画面
         cfg = map_climate(m)
         self.cfg = cfg
         self.overlay.configure(cfg)
         self.lbl_metrics.config(text=metrics_text(m))
         self.lbl_climate.config(
             text=f"→ {cfg['label']} · {cfg['season']}季 · "
-                 f"{cfg['variant'].get(cfg['weather'], '')}")
+                 f"{cfg['variant'].get(cfg['weather'], '')}"
+                 + (f"（{cfg['note']}）" if cfg.get("note") else ""))
         basis = []
         if not m.get("ok", True):
             basis.append("⚠ 实时数据不可用，使用最近快照")
@@ -819,13 +875,27 @@ class EmotionClimatePanel:
                 "关闭" if mi == 1 else mkeys[mi - 2])
             r["label"] = label_var.get().strip()
             save_mapping(rows)
+            rows[:] = load_mapping()          # 以落盘结果为准，避免展示与存档不一致
+            r = rows[i]
             refresh_tree(i)
             if self.metrics:
                 self._apply(self.metrics)
+            score = (self.metrics or {}).get("score")
+            lo = float(r["lo"])
+            hi = float(rows[i - 1]["lo"]) if i > 0 else 100.0
+            if score is None:
+                extra = "（未取到实时情绪分，刷新后按该档生效）"
+            elif lo <= score < hi:
+                extra = "（当前情绪分就在该档，已立即生效）"
+            else:
+                extra = (f"（当前情绪分 {score:.0f} 不在该档，"
+                         f"切到 {int(lo)}~{int(hi)} 档时生效）")
             self.lbl_hint.config(
-                text=f"🗺 已保存：{int(r['lo'])}+ 分 → "
+                text=f"🗺 已保存：{int(lo)}+ 分 → "
                      f"{KINDS[r['weather']][0]} · {r['variant']} · "
-                     f"{'关闭配乐' if r['music'] == '关闭' else r['music']}")
+                     f"强度 {r['intensity']} · "
+                     f"{'关闭配乐' if r['music'] == '关闭' else r['music']}"
+                     f"{extra}")
 
         def restore():
             if not messagebox.askyesno("恢复默认", "用系统自动生成的对应关系"

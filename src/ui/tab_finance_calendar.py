@@ -727,7 +727,8 @@ class FinanceCalendarTab:
         if not meta:
             return
         t, name = meta
-        self._query_stock_by(code, name, t)
+        # 直接打开一目均衡图（右侧内嵌个股查询，不切换 Tab）
+        self._open_ichimoku(code, name, t)
 
     # ── 查询日期 ──
     def _query_date(self):
@@ -794,6 +795,11 @@ class FinanceCalendarTab:
         w = self.detail
         w.config(state=tk.NORMAL)
         w.delete("1.0", "end")
+        self._fill_detail(w, code, name, theme, st, info)
+        w.config(state=tk.DISABLED)
+
+    def _fill_detail(self, w, code, name, theme, st, info):
+        """把个股查询报告写入指定 Text（主线程调用，供 Tab 与一目均衡共用）。"""
         w.insert("end", f"【{name}  {code}】\n", "h")
         if theme:
             d = self.sel_date
@@ -856,7 +862,6 @@ class FinanceCalendarTab:
                         f"（主题窗口 + 量价 + 位置 + 独立性综合）\n\n")
         w.insert("end", "⚠ 以上为规则化统计与知识库归纳，仅供参考，"
                         "不构成投资建议。\n", "muted")
-        w.config(state=tk.DISABLED)
 
     # ── 一目均衡图 ──
     def _open_ichimoku(self, code, name, theme=None):
@@ -906,14 +911,34 @@ class FinanceCalendarTab:
         left = tk.Frame(body, bg="#F5F5F5", width=230, height=760)
         left.pack(side=tk.LEFT, fill=tk.Y)
         left.pack_propagate(False)
-        tk.Label(left, text="📅 同主题相关股票", bg="#FFF3E0",
+        tk.Label(left, text="📅 日历相关股票（含近阶段）", bg="#FFF3E0",
                  fg="#E65100", font=("", 10, "bold")).pack(fill=tk.X)
         lb = tk.Listbox(left, font=("", 10), activestyle="none",
                         selectbackground="#1565C0", selectforeground="white")
         lb.pack(fill=tk.BOTH, expand=True)
-        rel = theme["stocks"] if theme else [(name, code)]
-        for n, c in rel:
-            lb.insert("end", f"  {n}  {c}")
+        # 该标签相关个股 + 近阶段其他日历个股
+        d0 = getattr(self, "sel_date", None) or self.today
+        rel, _seen = [], set()
+
+        def _add_rel(n2, c2):
+            if c2 in _seen or len(rel) >= 60:
+                return
+            _seen.add(c2)
+            rel.append((n2, c2))
+
+        if theme:
+            for n2, c2 in theme["stocks"]:
+                _add_rel(n2, c2)
+        else:
+            _add_rel(name, code)
+        try:
+            for _t2, _st2, _k2 in _active_themes(d0, ahead_days=30):
+                for n2, c2 in _t2["stocks"][:6]:
+                    _add_rel(n2, c2)
+        except Exception:
+            pass
+        for n2, c2 in rel:
+            lb.insert("end", f"  {n2}  {c2}")
         try:
             idx = [c for _n, c in rel].index(code)
             lb.selection_set(idx)
@@ -972,6 +997,67 @@ class FinanceCalendarTab:
                   font=("", 9, "bold"),
                   command=lambda: _preset(("VOL", "MACD"))).pack(
             side=tk.RIGHT, padx=2)
+
+        # 右侧: 个股查询内容（内嵌显示，不切换到个股查询 Tab）
+        side = tk.Frame(body, bg="#FAFAFA", width=380)
+        side.pack(side=tk.RIGHT, fill=tk.Y)
+        side.pack_propagate(False)
+        tk.Label(side, text="🔎 个股查询 · 自动存入资讯表", bg="#FFF3E0",
+                 fg="#E65100", font=("", 10, "bold")).pack(fill=tk.X)
+        side_txt = tk.Text(side, wrap=tk.WORD, font=("PingFang SC", 10),
+                           bg="#FAFAFA", fg="#212121", width=44)
+        svs = ttk.Scrollbar(side, orient="vertical", command=side_txt.yview)
+        side_txt.configure(yscrollcommand=svs.set)
+        side_txt.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        svs.pack(side=tk.RIGHT, fill=tk.Y)
+        for _tg, _cf in (("h", {"font": ("PingFang SC", 12, "bold"),
+                                "foreground": "#0D47A1"}),
+                         ("up", {"foreground": "#C62828"}),
+                         ("down", {"foreground": "#2E7D32"}),
+                         ("muted", {"foreground": "#78909C"})):
+            side_txt.tag_configure(_tg, **_cf)
+        side_txt.insert("end", "⏳ 正在读取个股查询…\n", "muted")
+        side_txt.config(state=tk.DISABLED)
+
+        def _theme_for(c2):
+            return next((x for x in THEMES
+                         if any(cc == c2 for _n, cc in x["stocks"])), None)
+
+        def _load_detail(code2, name2, theme2):
+            side_txt.config(state=tk.NORMAL)
+            side_txt.delete("1.0", "end")
+            side_txt.insert("end", f"⏳ 正在分析 {name2}({code2}) ...\n",
+                            "muted")
+            side_txt.config(state=tk.DISABLED)
+
+            def worker():
+                try:
+                    if self._idx_df is None:
+                        self._idx_df = _fetch_index_df(200)
+                    st2 = stock_stats(code2, self._idx_df)
+                    info2 = self._fetch_basic_info(code2)
+                except Exception as _e2:
+                    st2, info2 = {}, {}
+                    print(f"[财经日历] 个股查询失败: {_e2}", flush=True)
+                self._q.put(lambda: _apply(st2, info2))
+
+            def _apply(st2, info2):
+                try:
+                    side_txt.config(state=tk.NORMAL)
+                    side_txt.delete("1.0", "end")
+                    self._fill_detail(side_txt, code2, name2, theme2,
+                                      st2, info2)
+                    side_txt.config(state=tk.DISABLED)
+                    txt = side_txt.get("1.0", "end").strip()
+                    if txt:
+                        from data.db import save_news_info_to_db
+                        ts = dt.datetime.now().strftime("%Y%m%d_%H%M%S")
+                        save_news_info_to_db(
+                            f"个股查询_{name2}_{code2}_{ts}", txt)
+                except Exception as _e3:
+                    print(f"[财经日历] 展示个股查询失败: {_e3}", flush=True)
+
+            threading.Thread(target=worker, daemon=True).start()
 
         chart = tk.Frame(body, bg="white")
         chart.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
@@ -1115,9 +1201,12 @@ class FinanceCalendarTab:
             _cand(d2, ax)
             tenkan = (h.rolling(9).max() + lo.rolling(9).min()) / 2
             kijun = (h.rolling(26).max() + lo.rolling(26).min()) / 2
-            sa = ((tenkan + kijun) / 2).shift(26)
-            sb = ((h.rolling(52).max() + lo.rolling(52).min()) / 2).shift(26)
-            chikou = c.shift(-26)
+            # 先行带：原始值不做 shift，画图时整体 +26（此前 shift(26) 后又 x+26，
+            # 等于前移 52 根，云带会多错位 26 根）
+            sa = (tenkan + kijun) / 2
+            sb = (h.rolling(52).max() + lo.rolling(52).min()) / 2
+            # 迟行线：收盘价左移 26 根（此前 shift(-26) 后又 x-26，等于后移 52 根）
+            chikou = c
             ax.plot(x, tenkan, color="#1E88E5", lw=1.1, label="转换线(9)")
             ax.plot(x, kijun, color="#8E24AA", lw=1.1, label="基准线(26)")
             if cloud_var.get():
@@ -1193,9 +1282,11 @@ class FinanceCalendarTab:
                 n2, c2 = rel[i]
                 draw(c2, n2)
                 win.title(f"📈 {n2} ({c2}) — 一目均衡图 · DEEPSEA")
+                _load_detail(c2, n2, _theme_for(c2))
 
         lb.bind("<Double-Button-1>", on_pick)
         draw(code, name)
+        _load_detail(code, name, theme)
 
     # ── AI 预判 ──
     def _ai_predict(self):

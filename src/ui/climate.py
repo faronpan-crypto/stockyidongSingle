@@ -65,12 +65,36 @@ DEFAULT = {
     "sound": True,
     "music": True,
     "persona": "off",
+    "persona_img": "",
 }
 
 # 人物像素材（气候弹窗左侧预览 + 场景内活动/烟花发射）
 _PERSONA_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     "assets", "persona_hippo.jpg")
+_PERSONA_DIR = os.path.join(os.path.dirname(_PERSONA_PATH), "personas")
+
+
+def _persona_file(cfg=None):
+    """当前人物头像：优先配置里选中的，其次内置默认头像。"""
+    p = str((cfg or {}).get("persona_img") or "")
+    if p and os.path.isfile(p):
+        return p
+    return _PERSONA_PATH
+
+
+def _persona_list():
+    """可选头像：内置 personas 目录 + 默认头像。"""
+    out = []
+    try:
+        if os.path.isdir(_PERSONA_DIR):
+            for f in sorted(os.listdir(_PERSONA_DIR)):
+                if f.lower().endswith((".jpg", ".jpeg", ".png", ".webp")):
+                    out.append(os.path.join(_PERSONA_DIR, f))
+    except Exception:
+        pass
+    out.insert(0, _PERSONA_PATH)
+    return out
 
 
 def load_climate() -> dict:
@@ -390,6 +414,11 @@ class ClimateAudio:
         self._m_proc = None
         self._m_thread = None
         self.music_on = True
+        # 所有 afplay 子进程集中登记：关闭/静音时统一终止，
+        # 避免线程竞态留下无句柄的进程导致音乐关不掉
+        self._lock = threading.Lock()
+        self._procs = []
+        self._m_procs = []
 
     # ── 音频文件 ──
     def _path(self, kind, var, level):
@@ -465,16 +494,23 @@ class ClimateAudio:
             self._music_loop(p)
 
     def _music_loop(self, path):
-        while self._m_playing:
-            try:
-                self._m_proc = subprocess.Popen(
-                    ["afplay", "-v", "0.22", path],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception:
-                break
-            while self._m_playing:
-                p = self._m_proc
-                if p is None or p.poll() is not None:
+        while True:
+            with self._lock:
+                if not self._m_playing:
+                    break
+                try:
+                    p = subprocess.Popen(
+                        ["afplay", "-v", "0.22", path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                except Exception:
+                    break
+                self._m_proc = p
+                self._m_procs.append(p)
+            while True:
+                with self._lock:
+                    alive = self._m_playing and p.poll() is None
+                if not alive:
                     break
                 time.sleep(0.1)
             if not self._m_playing:
@@ -482,24 +518,37 @@ class ClimateAudio:
 
     def stop_music(self):
         self._m_playing = False
-        try:
-            if self._m_proc and self._m_proc.poll() is None:
-                self._m_proc.terminate()
-        except Exception:
-            pass
-        self._m_proc = None
+        with self._lock:
+            procs = list(self._m_procs)
+            if self._m_proc is not None:
+                procs.append(self._m_proc)
+            self._m_procs = []
+            self._m_proc = None
+        for p in procs:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
 
     def _loop(self, path):
-        while self._playing:
-            try:
-                self._proc = subprocess.Popen(
-                    ["afplay", "-v", "0.30", path],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-            except Exception:
-                break
-            while self._playing:
-                p = self._proc
-                if p is None or p.poll() is not None:
+        while True:
+            with self._lock:
+                if not self._playing:
+                    break
+                try:
+                    p = subprocess.Popen(
+                        ["afplay", "-v", "0.30", path],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL)
+                except Exception:
+                    break
+                self._proc = p
+                self._procs.append(p)
+            while True:
+                with self._lock:
+                    alive = self._playing and p.poll() is None
+                if not alive:
                     break
                 time.sleep(0.1)
             if not self._playing:
@@ -507,13 +556,21 @@ class ClimateAudio:
 
     def stop(self):
         self._playing = False
-        try:
-            if self._proc and self._proc.poll() is None:
-                self._proc.terminate()
-        except Exception:
-            pass
-        self._proc = None
-        self.stop_music()
+        self._m_playing = False
+        with self._lock:
+            procs = (list(self._procs) + list(self._m_procs)
+                     + list(self._shots))
+            for x in (self._proc, self._m_proc):
+                if x is not None:
+                    procs.append(x)
+            self._procs, self._m_procs, self._shots = [], [], []
+            self._proc = self._m_proc = None
+        for p in procs:
+            try:
+                if p.poll() is None:
+                    p.terminate()
+            except Exception:
+                pass
 
     def thunder(self, var="远雷"):
         if not self.enabled:
@@ -531,12 +588,13 @@ class ClimateAudio:
 
     def _shot(self, path, vol):
         try:
-            self._shots = [p for p in self._shots if p.poll() is None]
-            if len(self._shots) >= 3:
-                return
-            self._shots.append(subprocess.Popen(
-                ["afplay", "-v", f"{vol:.2f}", path],
-                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
+            with self._lock:
+                self._shots = [p for p in self._shots if p.poll() is None]
+                if len(self._shots) >= 3:
+                    return
+                self._shots.append(subprocess.Popen(
+                    ["afplay", "-v", f"{vol:.2f}", path],
+                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         except Exception:
             pass
 
@@ -633,6 +691,10 @@ class ClimateOverlay:
     def configure(self, cfg):
         self.cfg = dict(cfg)
         self._bg_done = False
+        try:
+            self._persona_imgs.clear()   # 头像可能已更换，清空缓存
+        except Exception:
+            pass
         self._init_particles()
 
     # ── 绘制 ──
@@ -743,11 +805,19 @@ class ClimateOverlay:
 
     def _persona_photo(self, height, flip=False):
         """人物像：等比缩放 + 圆角卡片 + 金色描边，带缓存。"""
-        key = (int(height), bool(flip))
+        path = _persona_file(self.cfg)
+        key = (int(height), bool(flip), path)
         if key in self._persona_imgs:
             return self._persona_imgs[key]
         from PIL import Image, ImageDraw, ImageTk
-        img = Image.open(_PERSONA_PATH).convert("RGB")
+        img = Image.open(path)
+        if img.mode in ("RGBA", "LA", "P"):
+            img = img.convert("RGBA")
+            bg = Image.new("RGB", img.size, (12, 18, 28))
+            bg.paste(img, mask=img.split()[-1])
+            img = bg
+        else:
+            img = img.convert("RGB")
         nw = max(1, int(img.width * height / img.height))
         img = img.resize((nw, int(height)), Image.LANCZOS)
         if flip:
@@ -1205,6 +1275,13 @@ def show_climate_dialog(parent):
     tk.Button(bar, text="✕ 关闭", bg="#455A64", fg="white", relief=tk.FLAT,
               font=("", 11, "bold"),
               command=win.destroy).pack(side=tk.RIGHT, padx=4)
+    btn_rec = tk.Button(bar, text="🎬 录像", bg="#00695C", fg="white",
+                        relief=tk.FLAT, font=("", 11, "bold"),
+                        command=lambda: _record())
+    btn_rec.pack(side=tk.RIGHT, padx=4)
+    tk.Button(bar, text="💟 表情", bg="#D81B60", fg="white", relief=tk.FLAT,
+              font=("", 11, "bold"),
+              command=lambda: _sticker()).pack(side=tk.RIGHT, padx=4)
 
     body = tk.Frame(win, bg="#0b1220")
     body.pack(fill=tk.BOTH, expand=True)
@@ -1218,6 +1295,64 @@ def show_climate_dialog(parent):
 
     ov = ClimateOverlay(cv, cfg, audio)
     ov.start()
+
+    rec_state = {"stop": None, "opts": None}
+
+    def _canvas_geo():
+        return (cv.winfo_rootx(), cv.winfo_rooty(),
+                cv.winfo_width(), cv.winfo_height(),
+                win.winfo_screenwidth(), win.winfo_screenheight())
+
+    def _sticker():
+        """把当前场景存成微信表情：默认以人物为中心的固定框。"""
+        try:
+            from ui.wx_sticker import open_sticker_dialog
+            open_sticker_dialog(win, _canvas_geo(), "气候表情",
+                                pos_fn=ov.persona_pos)
+        except Exception as e:
+            print(f"[气候表情] 保存失败: {e}", flush=True)
+
+    def _record():
+        """录制当前场景（只录画面区，不含左侧控制面板）。"""
+        try:
+            from ui.video_record import record_window
+            from ui.firework_scan import (_fresh_rec_path,
+                                          _record_options_dialog)
+        except Exception as e:
+            print(f"[气候录像] 依赖缺失: {e}", flush=True)
+            return
+        stop = rec_state.get("stop")
+        if stop is not None and not stop.is_set():
+            stop.set()
+            btn_rec.config(text="🎬 录像", bg="#00695C")
+            return
+        if rec_state.get("opts") is None:
+            opts = _record_options_dialog(win, "录制气候场景", "气候")
+            if not opts:
+                return
+        else:
+            opts = _fresh_rec_path(rec_state["opts"], "气候")
+        rec_state["opts"] = opts
+        ev = threading.Event()
+        rec_state["stop"] = ev
+        geo = _canvas_geo()
+        btn_rec.config(text="⏹ 停止", bg="#C62828")
+
+        def worker():
+            try:
+                ok, msg, frames = record_window(
+                    None, opts["path"], fps=opts["fps"],
+                    target_h=opts["target_h"], crf=opts["crf"],
+                    duration=opts["dur"], stop_event=ev, geo=geo)
+                print(f"[气候录像] {'✅' if ok else '⚠'} {msg} "
+                      f"{frames} 帧 → {opts['path']}", flush=True)
+            finally:
+                try:
+                    btn_rec.config(text="🎬 录像", bg="#00695C")
+                except Exception:
+                    pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
     def apply(rebuild=True):
         cfg["intensity"] = int(scale.get())
@@ -1256,19 +1391,27 @@ def show_climate_dialog(parent):
                                                      pady=(12, 4))
     prow = tk.Frame(panel, bg="#0f1620")
     prow.pack(fill=tk.X, padx=10)
-    try:
-        from PIL import Image, ImageTk
-        _pi = Image.open(_PERSONA_PATH).convert("RGB")
-        _th = 86
-        _pi = _pi.resize((max(1, int(_pi.width * _th / _pi.height)), _th),
-                         Image.LANCZOS)
-        _thumb = ImageTk.PhotoImage(_pi)
-        _tl = tk.Label(prow, image=_thumb, bg="#0f1620", bd=1,
-                       relief=tk.SOLID)
-        _tl.pack(side=tk.LEFT)
-        _tl.image = _thumb
-    except Exception:
-        pass
+    thumb = {"w": None}
+
+    def _refresh_thumb():
+        """按当前头像刷新左侧预览（换头像后即时生效）。"""
+        try:
+            from PIL import Image, ImageTk
+            _pi = Image.open(_persona_file(cfg)).convert("RGB")
+            _th = 86
+            _pi = _pi.resize((max(1, int(_pi.width * _th / _pi.height)), _th),
+                             Image.LANCZOS)
+            _thumb = ImageTk.PhotoImage(_pi)
+            if thumb["w"] is None:
+                lb = tk.Label(prow, bg="#0f1620", bd=1, relief=tk.SOLID)
+                lb.pack(side=tk.LEFT)
+                thumb["w"] = lb
+            thumb["w"].config(image=_thumb)
+            thumb["w"].image = _thumb
+        except Exception:
+            pass
+
+    _refresh_thumb()
     pbox = tk.Frame(prow, bg="#0f1620")
     pbox.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=8)
     pmap = {"不出现": "off", "场景中活动": "walk", "烟花发射": "firework"}
@@ -1287,6 +1430,104 @@ def show_climate_dialog(parent):
     tk.Label(pbox, text="选中后人物会走进场景，\n或像烟花一样升空爆裂",
              bg="#0f1620", fg="#78909c", font=("", 10),
              justify=tk.LEFT, anchor="w").pack(fill=tk.X, pady=(4, 0))
+
+    # ── 换头像：内置列表 + 导入本地图片 ──
+    pbtns = tk.Frame(panel, bg="#0f1620")
+    pbtns.pack(fill=tk.X, padx=10, pady=(4, 0))
+
+    def _reset_persona():
+        cfg.pop("persona_img", None)
+        apply()
+        _refresh_thumb()
+
+    def _pick_persona():
+        from tkinter import filedialog as _fd
+        pd = tk.Toplevel(win)
+        pd.title("🖼 选择人物头像")
+        pd.configure(bg="#0f1620")
+        pd.geometry("480x400")
+        try:
+            pd.transient(win)
+            pd.grab_set()
+        except Exception:
+            pass
+        tk.Label(pd, text="🖼 选择人物头像（内置 + 已导入）",
+                 bg="#0f1620", fg="#ffd54f",
+                 font=("", 13, "bold"), anchor="w").pack(
+            fill=tk.X, padx=12, pady=(10, 2))
+        tk.Label(pd, text="导入的图片会复制到 assets/personas 目录，下次可直接选",
+                 bg="#0f1620", fg="#78909c", font=("", 10), anchor="w").pack(
+            fill=tk.X, padx=12, pady=(0, 6))
+        lb = tk.Listbox(pd, bg="#132033", fg="#e6edf3", font=("", 12),
+                        selectbackground="#1f6feb", bd=0,
+                        highlightthickness=0, activestyle="none")
+        lb.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
+        paths = []
+
+        def reload(sel=None):
+            lb.delete(0, "end")
+            paths.clear()
+            cur = os.path.abspath(_persona_file(cfg))
+            for p in _persona_list():
+                paths.append(p)
+                mark = "✅ " if os.path.abspath(p) == cur else "🖼 "
+                lb.insert("end", mark + os.path.basename(p))
+            if sel and os.path.abspath(sel) in [
+                    os.path.abspath(x) for x in paths]:
+                idx = [os.path.abspath(x) for x in paths].index(
+                    os.path.abspath(sel))
+                lb.selection_clear(0, "end")
+                lb.selection_set(idx)
+                lb.see(idx)
+
+        def use_sel():
+            s = lb.curselection()
+            if not s:
+                return
+            cfg["persona_img"] = paths[s[0]]
+            apply()
+            _refresh_thumb()
+            pd.destroy()
+
+        def import_img():
+            p = _fd.askopenfilename(
+                parent=pd, title="选择人物图片",
+                filetypes=[("图片", "*.jpg *.jpeg *.png *.webp"),
+                           ("所有文件", "*.*")])
+            if not p:
+                return
+            try:
+                os.makedirs(_PERSONA_DIR, exist_ok=True)
+                ext = (os.path.splitext(p)[1] or ".jpg").lower()
+                dst = os.path.join(
+                    _PERSONA_DIR,
+                    f"persona_{time.strftime('%Y%m%d_%H%M%S')}{ext}")
+                import shutil
+                shutil.copyfile(p, dst)
+                reload(dst)
+            except Exception as e:
+                print(f"[换头像] 导入失败: {e}", flush=True)
+
+        row = tk.Frame(pd, bg="#0f1620")
+        row.pack(fill=tk.X, padx=12, pady=(2, 10))
+        tk.Button(row, text="📂 导入本地图片", bg="#1565C0", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=import_img).pack(side=tk.LEFT)
+        tk.Button(row, text="确定", bg="#2E7D32", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=use_sel).pack(side=tk.RIGHT, padx=4)
+        tk.Button(row, text="取消", bg="#37474F", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=pd.destroy).pack(side=tk.RIGHT, padx=4)
+        lb.bind("<Double-1>", lambda _e: use_sel())
+        reload()
+
+    tk.Button(pbtns, text="🖼 换头像", bg="#6A1B9A", fg="white",
+              relief=tk.FLAT, font=("", 10, "bold"),
+              command=_pick_persona).pack(side=tk.LEFT)
+    tk.Button(pbtns, text="↺ 默认", bg="#37474F", fg="white",
+              relief=tk.FLAT, font=("", 10, "bold"),
+              command=_reset_persona).pack(side=tk.LEFT, padx=6)
 
     tk.Label(panel, text="🌤 天气类型", bg="#0f1620", fg="#4fc3f7",
              font=("", 13, "bold"), anchor="w").pack(fill=tk.X, padx=10,

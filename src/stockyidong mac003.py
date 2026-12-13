@@ -5061,6 +5061,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             _ROW2 = [
                 ("🦅游资心法", 8, self._open_hotmoney_single_dialog),
                 ("🎯Martin操盘", 9, self._show_martin_dialog),
+                ("🎯操盘计划", 9, self._show_caopan_plan),
                 ("🎯高抛低吸", 8, self._show_high_low_swing),
                 ("📈指数形态", 9, self._show_index_pattern),
                 ("📐ENE", 7, self._show_ene_dialog),
@@ -5282,7 +5283,6 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🌏 纳指套利", self._show_etf_holiday_dialog),
             ("🌦 气候", self._open_climate),
             ("🌡 情绪气候", self._open_emotion_climate),
-            ("🐎 逆势黑马", self._open_countertrend),
             ("🌍 全球资产", self._show_global_assets_dialog),
             ("🌪️ 金融危机", self._show_crisis_dialog),
             ("🤖 AI设置", self._show_ai_settings),
@@ -5312,8 +5312,8 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             (4, ["📊 AI用量监控", "📊 批量股票分析",
                  "🐉 龙虎榜", "🏛️ 美联储"]),
             (4, ["🌏 纳指套利", "🌦 气候",
-                 "🌡 情绪气候", "🐎 逆势黑马"]),
-            (8, ["🌍 全球资产", "🌪️ 金融危机", "🤖 AI设置", "📡 RSS",
+                 "🌡 情绪气候", "🌍 全球资产"]),
+            (8, ["🌪️ 金融危机", "🤖 AI设置", "📡 RSS",
                  "🏛️ 国家队追踪", "🕷️ 爬取", "📊 Tushare",
                  "📊 回测"]),
             (8, ["🗄️ 数据库", "⭐ 五星跟随", "🌐 多站设置",
@@ -6004,18 +6004,37 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
         # 不再在这里创建,因为它们已经移到快速爬取标签页的market_notebook中
         # (情绪日历已移到 notebook 最前面, 见上文)
 
-        # 暴跌标签页(放在情绪日历右边)
+        # 暴跌拾金标签页(放在情绪日历右边)
         crash_tab = ttk.Frame(crawler_control_notebook, padding=10)
-        crawler_control_notebook.add(crash_tab, text="暴跌")
+        crawler_control_notebook.add(crash_tab, text="💥 暴跌拾金")
 
-        # —— 上半: 实时暴跌状态快照 ——
-        crash_top = ttk.Frame(crash_tab)
-        crash_top.pack(fill=tk.X, pady=(0, 6))
-        ttk.Button(crash_top, text="刷新暴跌状态", command=self._refresh_crash_alert_display).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(crash_top, text="🔄扫描最新异动", command=self._scan_crash_rally_latest).pack(side=tk.LEFT, padx=(0, 8))
-        ttk.Button(crash_top, text="记录到资讯表", command=self._save_crash_alert_snapshot_to_news).pack(side=tk.LEFT)
+        # —— 顶部: 暴跌工具按钮行（上排选股 / 下排日历与刷新） ——
+        crash_tools = ttk.Frame(crash_tab)
+        crash_tools.pack(fill=tk.X, pady=(0, 6))
+        scan_row = ttk.Frame(crash_tools)
+        scan_row.pack(fill=tk.X)
+        ttk.Button(scan_row, text="🐎 逆势黑马",
+                   command=self._open_countertrend).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(scan_row, text="🏗 底部强庄",
+                   command=self._open_bottom_strong).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(scan_row, text="🏇 卧槽马",
+                   command=self._open_wozaoma).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(scan_row, text="🌊 主升浪",
+                   command=self._open_mainwave).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(scan_row, text="🎯 游资Skill",
+                   command=self._open_hotmoney_skill_scan).pack(side=tk.LEFT, padx=(0, 8))
+        tools_row = ttk.Frame(crash_tools)
+        tools_row.pack(fill=tk.X, pady=(4, 0))
+        ttk.Button(tools_row, text="🗓️ 暴跌日历",
+                   command=self._open_crash_rally_calendar).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(tools_row, text="刷新暴跌状态",
+                   command=self._refresh_crash_alert_display).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(tools_row, text="🔄 扫描最新异动",
+                   command=self._scan_crash_rally_latest).pack(side=tk.LEFT, padx=(0, 8))
+        ttk.Button(tools_row, text="记录到资讯表",
+                   command=self._save_crash_alert_snapshot_to_news).pack(side=tk.LEFT)
 
-        # ⬇ 新下半: 历史暴涨暴跌事件库 (和 🗓️暴涨暴跌弹窗共用同一 SQLite 表)
+        # ⬇ 历史暴涨暴跌事件库 (和 🗓️暴涨暴跌弹窗共用同一 SQLite 表)
         crash_split = ttk.PanedWindow(crash_tab, orient=tk.VERTICAL)
         crash_split.pack(fill=tk.BOTH, expand=True)
 

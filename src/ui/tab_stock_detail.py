@@ -3520,6 +3520,34 @@ class StockDetailMixin:
             ttk.Button(top_frame, text="◀", width=3, command=lambda: _shift_symbol(-1)).pack(side=tk.LEFT)
             ttk.Button(top_frame, text="▶", width=3, command=lambda: _shift_symbol(+1)).pack(side=tk.LEFT)
 
+            def _open_stock_analog():
+                """当前标的 → 🐟 个股类比分时弹窗"""
+                raw = symbol_var.get().strip()
+                sym, is_idx = sym_map.get(raw, ("", False))
+                import re as _re
+                if not sym:
+                    _m = _re.search(r"\d{6}", raw)
+                    sym = _m.group() if _m else raw
+                c6 = _re.sub(r"\D", "", str(sym))[-6:]
+                if is_idx or len(c6) != 6 or c6.startswith(
+                        ("51", "52", "58", "15", "16")):
+                    messagebox.showinfo(
+                        "个股类比", "请选择个股（指数/ETF 暂不支持）",
+                        parent=win)
+                    return
+                _nm = raw.split("(")[0]
+                try:
+                    from ui.tab_stock_analog import show_stock_analog_dialog
+                    _pool = [(s, n.split("(")[0]) for s, n, _i in stock_options]
+                    show_stock_analog_dialog(win, c6, _nm, pool=_pool[:80])
+                except Exception as _e:
+                    messagebox.showerror("个股类比",
+                                         f"打开失败：{_e}", parent=win)
+
+            ttk.Button(top_frame, text="🐟 个股类比",
+                       command=_open_stock_analog).pack(
+                side=tk.LEFT, padx=(8, 2))
+
             def _open_carousel_ich():
                 """当前标的 → 独立走马灯弹窗"""
                 raw = symbol_var.get().strip()
