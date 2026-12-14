@@ -260,7 +260,7 @@ def _build_html(img, sections, trade_date):
  .tags{{margin-top:24px;color:{_DIM};font-size:13px;line-height:1.9}}
 </style></head><body><div class="wrap">
 <h1>🎯 A股操盘计划日志 · {trade_date}</h1>
-<div class="meta">仓位 / 选股方向 / 择时 + 情绪气候 + 指数日走势统计 + A股祖训 + 全市场驾驶舱
+<div class="meta">仓位 / 选股方向 / 择时 + 情绪气候 + 主线妖股 + A股祖训 + 全市场驾驶舱
  · 生成于 {datetime.now().strftime('%Y-%m-%d %H:%M')}</div>
 <img src="data:image/png;base64,{b64}" alt="操盘计划长图">
 {''.join(body)}

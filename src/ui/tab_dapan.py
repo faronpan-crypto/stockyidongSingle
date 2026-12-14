@@ -39768,6 +39768,16 @@ AI 将基于实时市场数据生成深度分析报告
         lower = ttk.LabelFrame(paned, text="AI 情绪解读(基于上方快照)", padding=4)
         paned.add(upper, weight=4)
         paned.add(lower, weight=2)
+        # 🧠 情绪认知 / 冷热 / K线情绪与资金（新增，挂在同一弹窗底部）
+        try:
+            emo_box = ttk.LabelFrame(
+                paned, text="🧠 情绪认知 · 冷热 · K线里的情绪与资金", padding=4)
+            paned.add(emo_box, weight=3)
+            emo_nb = ttk.Notebook(emo_box)
+            emo_nb.pack(fill=tk.BOTH, expand=True)
+            self._emo_insight_tabs(emo_nb, win)
+        except Exception as _e_emo:
+            print(f"[情绪] 认知面板加载失败: {_e_emo}", flush=True)
         hp = ttk.PanedWindow(upper, orient=tk.HORIZONTAL)
         hp.pack(fill=tk.BOTH, expand=True)
         left_box = ttk.Frame(hp)

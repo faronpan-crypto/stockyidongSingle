@@ -3098,6 +3098,65 @@ def _calc_ichimoku(highs, lows, closes):
             "senkou_b": senkou_b, "chikou": chikou}
 
 
+def _calc_fengjing(highs, lows, closes, n=34, m=13):
+    """钱龙风警线：EMA(RSV((2C+H+L)/4, 34), 13)，取值 0~100。
+
+    低区（<20）= 超卖/洗盘坑，高区（>80）= 过热风险；上穿 20 为低吸点。
+    """
+    import numpy as np
+    h = np.asarray(highs, dtype=float)
+    l = np.asarray(lows, dtype=float)
+    c = np.asarray(closes, dtype=float)
+    typ = (2.0 * c + h + l) / 4.0
+    ln = len(c)
+    hhv = np.full(ln, np.nan)
+    llv = np.full(ln, np.nan)
+    for i in range(ln):
+        s = max(0, i - n + 1)
+        hhv[i] = np.max(h[s:i + 1])
+        llv[i] = np.min(l[s:i + 1])
+    rng = hhv - llv
+    rsv = np.where(rng > 0, (typ - llv) / np.where(rng > 0, rng, 1) * 100,
+                   np.nan)
+    alpha = 2.0 / (m + 1.0)
+    out = np.full(ln, np.nan)
+    prev = None
+    for i, v in enumerate(rsv):
+        if np.isnan(v):
+            out[i] = prev if prev is not None else np.nan
+            continue
+        prev = v if prev is None else alpha * v + (1 - alpha) * prev
+        out[i] = prev
+    return out
+
+
+def _golden_pits(vals, low_th=20.0, min_len=2):
+    """黄金坑：风警线连续 >=2 日处于 <low_th 的坑，且随后重新上穿 low_th。
+
+    返回 [{"start","end","exit","low","days"}]，exit 即「出坑买入」那一天。
+    """
+    import numpy as np
+    v = np.asarray(vals, dtype=float)
+    n = len(v)
+    pits, i = [], 0
+    while i < n:
+        if not np.isnan(v[i]) and v[i] < low_th:
+            j = i
+            while j + 1 < n and (np.isnan(v[j + 1]) or v[j + 1] < low_th):
+                j += 1
+            days = j - i + 1
+            exit_i = j + 1
+            if (days >= min_len and exit_i < n
+                    and not np.isnan(v[exit_i]) and v[exit_i] >= low_th):
+                pits.append({"start": i, "end": j, "exit": exit_i,
+                             "low": float(np.nanmin(v[i:j + 1])),
+                             "days": days})
+            i = j + 1
+        else:
+            i += 1
+    return pits
+
+
 def _fetch_daily_ohlcv(sina_code):
     """拉日K线（约 260 根）：新浪 → 腾讯 proxy → 腾讯 web → 东财 → tushare。"""
     import pandas as pd
@@ -3279,10 +3338,11 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
 
         ichi = _calc_ichimoku(highs, lows, closes)
 
-        fig, (ax1, ax2) = plt.subplots(2, 1, figsize=(12, 8),
-                                        gridspec_kw={"height_ratios": [3, 1]},
-                                        facecolor="#0D0D0D")
-        fig.subplots_adjust(hspace=0.05)
+        fig, (ax1, ax2, ax3) = plt.subplots(
+            3, 1, figsize=(12, 9.4),
+            gridspec_kw={"height_ratios": [3, 0.85, 1.35]},
+            facecolor="#0D0D0D", sharex=True)
+        fig.subplots_adjust(hspace=0.06)
 
         # 主图 K 线
         n = len(closes)
@@ -3335,6 +3395,63 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
         ax2.set_xticklabels([pd.Timestamp(dates[i]).strftime("%m-%d") for i in tick_idx],
                              color="#BDBDBD", fontsize=8, rotation=30)
 
+        # ── 钱龙风警线附图（34/13，含黄金坑）──
+        fj = _calc_fengjing(highs, lows, closes, 34, 13)
+        ax3.plot(x, fj, color="#FFD54F", linewidth=1.5, label="风警线(34/13)")
+        ax3.axhline(80, color="#EF5350", lw=0.8, ls="--", alpha=0.75)
+        ax3.axhline(20, color="#26A69A", lw=0.8, ls="--", alpha=0.75)
+        ax3.axhline(50, color="#757575", lw=0.5, ls=":", alpha=0.6)
+        ax3.fill_between(x, fj, 20, where=(fj < 20), color="#26A69A",
+                         alpha=0.28, interpolate=True)
+        ax3.fill_between(x, fj, 80, where=(fj > 80), color="#EF5350",
+                         alpha=0.20, interpolate=True)
+        ax3.set_ylim(0, 100)
+        ax3.set_facecolor("#121212")
+        ax3.tick_params(colors="#BDBDBD", labelsize=8)
+        for spine in ax3.spines.values():
+            spine.set_color("#424242")
+        ax3.grid(True, alpha=0.2, color="#616161")
+        ax3.legend(loc="upper left", fontsize=8, facecolor="#1E1E1E",
+                   edgecolor="#424242", labelcolor="#E0E0E0", ncol=2)
+        ax3.text(0.988, 0.94, "过热 ≥80 → 减仓", ha="right", va="top",
+                 transform=ax3.transAxes, fontsize=8, color="#EF5350",
+                 fontweight="bold",
+                 bbox=dict(boxstyle="round,pad=0.18", fc="#1E1E1E",
+                           ec="#EF5350", alpha=0.75))
+        ax3.text(0.012, 0.06, "风警线 <20 出坑 = 黄金坑低吸", ha="left",
+                 va="bottom", transform=ax3.transAxes, fontsize=8,
+                 color="#26A69A", fontweight="bold",
+                 bbox=dict(boxstyle="round,pad=0.18", fc="#1E1E1E",
+                           ec="#26A69A", alpha=0.75))
+
+        # 黄金坑：坑深 <18 且持续 ≥3 日才算；只标注最近 4 个，避免图面拥挤
+        _pits = _golden_pits(fj, 18, 3)
+        for p in _pits:
+            ax3.axvspan(p["start"], p["end"], color="#26A69A", alpha=0.08)
+        for p in _pits[-4:]:
+            _v = fj[p["end"]]
+            _yv = 2.0 if np.isnan(_v) else max(2.0, _v - 3)
+            ax3.annotate("黄金坑", xy=(p["end"], _yv), xytext=(0, -13),
+                         textcoords="offset points", ha="center", va="top",
+                         fontsize=8, color="#FFD54F", fontweight="bold",
+                         bbox=dict(boxstyle="round,pad=0.2", fc="#1E1E1E",
+                                   ec="#FFD54F", alpha=0.85))
+            _xv = fj[p["exit"]]
+            if not np.isnan(_xv):
+                ax3.plot(p["exit"], _xv, "^", ms=9, color="#00E676",
+                         mec="#0D0D0D", mew=0.8, zorder=6)
+                ax3.annotate("买", xy=(p["exit"], _xv), xytext=(0, 7),
+                             textcoords="offset points", ha="center",
+                             va="bottom", fontsize=8, color="#00E676",
+                             fontweight="bold")
+            ax1.annotate("坑", xy=(p["end"], lows[p["end"]]), xytext=(0, -11),
+                         textcoords="offset points", ha="center", va="top",
+                         fontsize=8, color="#26A69A", fontweight="bold")
+        ax3.set_xticks(tick_idx)
+        ax3.set_xticklabels([pd.Timestamp(dates[i]).strftime("%m-%d")
+                             for i in tick_idx],
+                            color="#BDBDBD", fontsize=8, rotation=30)
+
         # 买卖信号
         # 金叉: 转换线上穿基准线
         for i in range(1, n):
@@ -3357,7 +3474,10 @@ def _show_stock_ichimoku(win, sina_code, stock_name=""):
             if latest_c > cloud_top: signal = "📈 价格在云之上 (看涨)"
             elif latest_c < cloud_bot: signal = "📉 价格在云之下 (看跌)"
             else: signal = "⚖️ 价格在云内部 (震荡)"
-        dlg.after(0, lambda: status_var.set(f"📌 {signal} | {n}根K线"))
+        dlg.after(0, lambda: status_var.set(
+            f"📌 {signal} | {n}根K线 | 风警线 "
+            f"{('—' if np.isnan(fj[-1]) else f'{fj[-1]:.0f}')}"
+            f"{'（黄金坑出坑中）' if _pits and _pits[-1]['exit'] >= n - 2 else ''}"))
 
         canvas = FigureCanvasTkAgg(fig, master=fig_frame)
         canvas.draw()

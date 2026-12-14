@@ -96,7 +96,8 @@ class KlineTab:
         bar2.pack(fill=tk.X, padx=6, pady=(0, 4))
         tk.Label(bar2, text="附图:", bg="#E3F2FD", font=("", 10)).pack(
             side=tk.LEFT, padx=(6, 2))
-        for nm in ("KDJ", "MACD", "RSI", "主力成本", "缠论"):
+        for nm in ("KDJ", "MACD", "RSI", "风警线", "融资余额", "资金流",
+                   "主力成本", "缠论"):
             v = tk.BooleanVar(value=(nm == "KDJ"))
             self.ind_vars[nm] = v
             tk.Checkbutton(bar2, text=nm, variable=v, bg="#E3F2FD",

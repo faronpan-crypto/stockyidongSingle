@@ -4837,12 +4837,12 @@ class StockDetailMixin:
                                 and ind_vars["main_cost"].get())
                 use_chan = bool(ind_vars.get("chan")
                                 and ind_vars["chan"].get())
-                n_rows = (3 + (1 if use_cost else 0)
+                n_rows = (4 + (1 if use_cost else 0)
                           + (1 if use_chan else 0) + n_extra)
-                height_ratios = ([5, 3, 2] + ([2.2] if use_cost else [])
+                height_ratios = ([5, 3, 2, 2.2] + ([2.2] if use_cost else [])
                                  + ([2.5] if use_chan else [])
                                  + [2] * n_extra)
-                fig = Figure(figsize=(14, 11 + 2.0 * n_extra
+                fig = Figure(figsize=(14, 12.6 + 2.0 * n_extra
                                       + (2.0 if use_cost else 0)
                                       + (2.6 if use_chan else 0)),
                              dpi=100, facecolor='#FAFAFA')
@@ -4852,8 +4852,11 @@ class StockDetailMixin:
                 ax_main = fig.add_subplot(gs[0, 0]); ax_main.set_facecolor('#FFFFFF')
                 ax_sub1 = fig.add_subplot(gs[1, 0], sharex=ax_main); ax_sub1.set_facecolor('#FFFFFF')
                 ax_sub2 = fig.add_subplot(gs[2, 0], sharex=ax_main); ax_sub2.set_facecolor('#FFFFFF')
-                last_ax = ax_sub2
-                _row = 3
+                # 钱龙风警线（含黄金坑）常驻附图
+                ax_fj = fig.add_subplot(gs[3, 0], sharex=ax_main)
+                ax_fj.set_facecolor('#FFFFFF')
+                last_ax = ax_fj
+                _row = 4
                 ax_cost = None
                 ax_chan = None
                 if use_cost:
@@ -4884,6 +4887,69 @@ class StockDetailMixin:
                                 f"{_label} {_kind}", _kind)
                         last_ax = _axp
                         _row += 1
+
+                # ─── 附图: 钱龙风警线（34/13，含黄金坑）───
+                try:
+                    import numpy as _npf
+                    try:
+                        from ui.speculator_watch import (
+                            _calc_fengjing, _golden_pits)
+                    except Exception:
+                        from src.ui.speculator_watch import (
+                            _calc_fengjing, _golden_pits)
+                    _fjx = _npf.arange(n)
+                    _fj = _calc_fengjing(highs, lows, closes, 34, 13)
+                    ax_fj.plot(_fjx, _fj, color='#EF6C00', lw=1.4,
+                               label='钱龙风警线(34/13)')
+                    ax_fj.axhline(80, color='#D32F2F', lw=0.8, ls='--',
+                                  alpha=0.7)
+                    ax_fj.axhline(20, color='#00796B', lw=0.8, ls='--',
+                                  alpha=0.7)
+                    ax_fj.axhline(50, color='#9E9E9E', lw=0.5, ls=':',
+                                  alpha=0.6)
+                    ax_fj.fill_between(_fjx, _fj, 20, where=(_fj < 20),
+                                       color='#26A69A', alpha=0.22,
+                                       interpolate=True)
+                    ax_fj.fill_between(_fjx, _fj, 80, where=(_fj > 80),
+                                       color='#EF5350', alpha=0.18,
+                                       interpolate=True)
+                    ax_fj.set_ylim(0, 100)
+                    ax_fj.set_ylabel('风警线', fontsize=8)
+                    ax_fj.tick_params(labelsize=7)
+                    ax_fj.grid(True, alpha=0.25)
+                    ax_fj.legend(loc='upper left', fontsize=7)
+                    ax_fj.annotate('过热 ≥80 → 减仓', xy=(0.995, 0.95),
+                                   xycoords='axes fraction', ha='right',
+                                   va='top', fontsize=7, color='#D32F2F',
+                                   fontweight='bold')
+                    ax_fj.annotate('风警线 <20 出坑 = 黄金坑低吸',
+                                   xy=(0.005, 0.05),
+                                   xycoords='axes fraction', ha='left',
+                                   va='bottom', fontsize=7, color='#00796B',
+                                   fontweight='bold')
+                    for _p in _golden_pits(_fj, 18, 3)[-4:]:
+                        _yv = _fj[_p['end']]
+                        if not _npf.isnan(_yv):
+                            ax_fj.annotate(
+                                '黄金坑', xy=(_p['end'], max(2.0, _yv - 3)),
+                                xytext=(0, -10), textcoords='offset points',
+                                ha='center', va='top', fontsize=7,
+                                color='#EF6C00', fontweight='bold',
+                                bbox=dict(boxstyle='round,pad=0.15',
+                                          fc='#FFF8E1', ec='#EF6C00',
+                                          alpha=0.9))
+                        _xv = _fj[_p['exit']]
+                        if not _npf.isnan(_xv):
+                            ax_fj.plot(_p['exit'], _xv, '^', ms=8,
+                                       color='#00C853', mec='white',
+                                       mew=0.6, zorder=6)
+                        ax_main.annotate(
+                            '坑', xy=(_p['end'], lows[_p['end']]),
+                            xytext=(0, -10), textcoords='offset points',
+                            ha='center', va='top', fontsize=8,
+                            color='#00796B', fontweight='bold')
+                except Exception as _e_fj:
+                    print(f'[K线] 风警线绘制失败: {_e_fj}', flush=True)
 
                 # ─── 主图: K 线 ───
                 for i in range(n):

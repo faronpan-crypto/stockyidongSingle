@@ -82,6 +82,37 @@ def index_analog_stock(code, top_k=10):
             "error": ""}
 
 
+def index_analog_index(code, top_k=10):
+    """指数模式：上证形态类比日 → 所选指数当日涨跌幅（替代「该股」列）"""
+    from ui.tab_index_pattern import analyze_analog_days, fetch_kline
+    r = analyze_analog_days("000001", kind="index", top_k=top_k)
+    analogs = r.get("analogs") or []
+    if not analogs:
+        return {"rows": [], "summary": {},
+                "error": r.get("error") or "无类比日"}
+    try:
+        df = fetch_kline(code, kind="index", days=900)
+    except Exception as e:
+        return {"rows": [], "summary": {}, "error": f"指数日线失败：{e}"}
+    pm, prev = {}, None
+    for _, row in df.iterrows():
+        d = str(row["date"])[:10]
+        c = float(row["close"])
+        if prev:
+            pm[d] = (c / prev - 1) * 100
+        prev = c
+    rows, vals = [], []
+    for a in analogs:
+        d = a["date"]
+        p = pm.get(d)
+        rows.append({"date": d, "idx": a.get("close"), "stock": p})
+        if p is not None:
+            vals.append(p)
+    return {"rows": rows, "summary": _stats(vals),
+            "idx_summary": _stats([a.get("close") for a in analogs]),
+            "error": ""}
+
+
 # ═════════════════ 功能二：个股自身分时类比 ═════════════════
 def _load_paths(code, scale=30, kind="stock"):
     from ui.tab_index_pattern import fetch_minute_data_sina
@@ -148,7 +179,17 @@ def _analog_from_paths(days, per, vals, top_k=10):
     days = [d for d in days if d in vals]
     if len(days) < 6:
         raise RuntimeError("历史分时样本不足")
-    today = days[-1]
+    # 取最后一个「有时点数据」的交易日作为今日：
+    # · 盘中（今天只走到 11:30，共 4 根 30 分钟 bar）也必须用今天，
+    #   否则会拿上一交易日的完整数据当"今日"，看起来数据莫名其妙齐了
+    # · 仅当最后一根是残 bar（<2 个时点，如非交易日的脏数据）才回退
+    cand = None
+    for d_ in reversed(days[-3:]):
+        if len(vals[d_]) >= 2:
+            cand = d_
+            break
+    today = cand or days[-1]
+    days = [d for d in days if d <= today]
     tvals = vals[today]
     done = [s for s in _SLOTS if s in tvals]
     if not done:
@@ -1171,9 +1212,15 @@ def build_stock_analog_tab(parent, win, get_target):
         if not code:
             lbl_status.config(text="请先在上方选择标的")
             return
-        if kind not in ("stock", "etf", None):
-            lbl_status.config(text="该标的不是个股/ETF，请重新选择")
+        if kind not in ("stock", "etf", None, "index"):
+            lbl_status.config(text="该标的不是个股/ETF/指数，请重新选择")
             return
+        is_index = (kind == "index")
+        try:
+            tv1.heading("stock",
+                        text="该指数当日%" if is_index else "该股当日%")
+        except Exception:
+            pass
         state.update(code=code, name=name, busy=True, loaded=code)
         lbl_code.config(text=f"标的：{name}（{code}）")
         lbl_status.config(text="正在取数计算…")
@@ -1185,6 +1232,23 @@ def build_stock_analog_tab(parent, win, get_target):
             out = {"f1": None, "f2": None, "f3": None, "f4": None,
                    "e1": "", "e2": "", "e3": "", "e4": ""}
             is_stock = kind in ("stock", None)
+            if is_index:
+                # 指数模式：① 上证类比日 → 该指数涨跌（替代「该股」列）
+                try:
+                    out["f1"] = index_analog_index(code)
+                except Exception as e:
+                    out["e1"] = str(e)
+                try:
+                    out["f2"] = stock_intraday_analog(code, kind="index")
+                except Exception as e:
+                    out["e2"] = str(e)
+                try:
+                    out["f3"] = index_intraday_analog()
+                except Exception as e:
+                    out["e3"] = str(e)
+                out["e4"] = "指数模式不做板块/龙头类比"
+                q.put(lambda: done(out))
+                return
             if is_stock:
                 try:
                     out["f1"] = index_analog_stock(code)
@@ -1241,9 +1305,10 @@ def build_stock_analog_tab(parent, win, get_target):
                 else:
                     lead_desc.config(text="板块龙头：暂无可用类比")
             else:
-                sec_desc.config(text=f"板块类比失败：{out['e4']}")
+                sec_desc.config(text=f"板块类比：{out['e4'] or '不可用'}")
                 lead_desc.config(text="板块龙头：不可用")
-                msg.append("板块失败")
+                if "指数模式" not in str(out["e4"]):
+                    msg.append("板块失败")
             _sync_bot_row(bool(out["f4"] and (out["f4"].get("sector")
                                              or out["f4"].get("leader"))))
             _fill_stats(out["f2"] or {}, out["f3"])

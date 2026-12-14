@@ -814,7 +814,7 @@ def show_caopan_plan(root, app=None):
     flow_txt.insert("1.0", _FLOW_TEXT)
     flow_txt.configure(state="disabled")
 
-    # ── 另外 4 个 Tab：气候情绪 / 指数日走势统计 / A股祖训 / 全市场驾驶舱 ──
+    # ── 另外 5 个 Tab：气候情绪 / 主线妖股 / A股祖训 / 量化参考 / 全市场驾驶舱 ──
     from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg as _FCA
     try:
         import ui.caopan_tabs as _ct
@@ -827,7 +827,20 @@ def show_caopan_plan(root, app=None):
         c = _FCA(fig, master=master)
         return c
 
-    _state = {"snap": None, "analysis": {}}
+    _state = {"snap": None, "analysis": {}, "cockpit": None}
+
+    def _cockpit_path(td):
+        return os.path.join(_ARCH_DIR, f"cockpit_{td}.json")
+
+    def _load_cockpit():
+        try:
+            td = (_state["snap"] or {}).get("trade_date") or latest_trade_date()
+            with open(_cockpit_path(td), "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            return None
+
+    _state["cockpit"] = _load_cockpit()
 
     def _get_snap():
         return _state["snap"]
@@ -841,16 +854,83 @@ def show_caopan_plan(root, app=None):
         _f_climate, _d_climate = _ct.build_climate_tab(nb, _get_snap, _mk_canvas)
         nb.add(_f_climate, text="🌦 气候情绪图")
         _t_draw.append(("气候情绪", _d_climate))
-        _f_stats, _d_stats = _ct.build_index_stats_tab(nb, _get_snap, _mk_canvas)
-        nb.add(_f_stats, text="📊 指数日走势统计")
-        _t_draw.append(("指数统计", _d_stats))
+        _f_stats, _d_stats = _ct.build_mainline_tab(nb, _get_snap, _mk_canvas, win)
+        nb.add(_f_stats, text="🐉 主线妖股")
+        _t_draw.append(("主线妖股", _d_stats))
         _f_zx, _d_zx = _ct.build_zuxun_tab(nb, _get_snap, _mk_canvas)
         nb.add(_f_zx, text="📜 A股祖训")
         _t_draw.append(("祖训", _d_zx))
+        _f_ref, _d_ref = _ct.build_quant_ref_tab(nb, _get_snap, _mk_canvas, win)
+        nb.add(_f_ref, text="📚 量化参考")
+        _t_draw.append(("量化参考", _d_ref))
+
+        # ── 🏛 大基金 / 📈 指数形态（复用主界面模块，切到本页才构建）──
+        _f_big = tk.Frame(nb, bg="#F5F7FA")
+        nb.add(_f_big, text="🏛 大基金")
+        _hint_big = tk.Label(_f_big, bg="#F5F7FA", fg="#546E7A",
+                             font=("", 12),
+                             text="🏛 大基金 · 机构 / 牛散 / 政策资金方向\n"
+                                  "（切换到本页自动加载）")
+        _hint_big.pack(pady=30)
+
+        _f_ip = tk.Frame(nb, bg="#F8FAFC")
+        # 指数形态固定放第 3 位（驾驶舱 insert(0) 后 → 驾舱/计划/指数形态/…）
+        nb.insert(1, _f_ip, text="📈 指数形态")
+        _hint_ip = tk.Label(_f_ip, bg="#F8FAFC", fg="#546E7A",
+                            font=("", 12),
+                            text="📈 指数日走势形态统计\n（切换到本页自动加载）")
+        _hint_ip.pack(pady=30)
+
+        _lazy_done = set()
+
+        def _lazy_build(which):
+            if which in _lazy_done:
+                return
+            _lazy_done.add(which)
+            if which == "big":
+                _hint_big.config(text="⏳ 正在加载大基金数据…")
+                _f_big.update_idletasks()
+                try:
+                    try:
+                        from ui.tab_bigfund import build_bigfund_tab
+                    except Exception:
+                        from src.ui.tab_bigfund import build_bigfund_tab
+                    build_bigfund_tab(_f_big, win)
+                    _hint_big.destroy()
+                except Exception as e:
+                    _hint_big.config(text=f"大基金加载失败：{e}")
+            else:
+                _hint_ip.config(text="⏳ 正在加载指数形态（首次需拉取行情）…")
+                _f_ip.update_idletasks()
+                try:
+                    try:
+                        from ui.tab_index_pattern import \
+                            show_index_pattern_analyzer
+                    except Exception:
+                        from src.ui.tab_index_pattern import \
+                            show_index_pattern_analyzer
+                    show_index_pattern_analyzer(win, parent_frame=_f_ip)
+                    _hint_ip.destroy()
+                except Exception as e:
+                    _hint_ip.config(text=f"指数形态加载失败：{e}")
+
+        def _on_nb(_e=None):
+            try:
+                t = nb.tab(nb.select(), "text")
+                if "大基金" in t:
+                    _lazy_build("big")
+                elif "指数形态" in t:
+                    _lazy_build("ip")
+            except Exception:
+                pass
+
+        nb.bind("<<NotebookTabChanged>>", _on_nb, add="+")
         _f_cock, _d_cock = _ct.build_cockpit_tab(
-            nb, _get_snap, _mk_canvas, lambda: _reload(True), _get_analysis)
+            nb, _get_snap, _mk_canvas, lambda: _refresh_cockpit(),
+            _get_analysis, lambda: _state.get("cockpit"))
         nb.add(_f_cock, text="🛰 全市场驾驶舱")
         _t_draw.append(("驾驶舱", _d_cock))
+        nb.insert(0, _f_cock)   # 驾驶舱放在「今日计划」前面
     except Exception as e:
         print(f"[操盘计划] 扩展 Tab 构建失败: {e}")
         traceback.print_exc()
@@ -862,6 +942,49 @@ def show_caopan_plan(root, app=None):
                 _fn(snap)
             except Exception as e:
                 print(f"[操盘计划] {_name} Tab 渲染失败: {e}")
+
+    def _refresh_cockpit():
+        """全量扫描（market_cockpit.scan_market）→ 入库 cockpit_日期.json"""
+        if _state.get("_scanning"):
+            return
+        _state["_scanning"] = True
+        _status.config(text="⏳ 全量扫描中（资金流/涨停池/板块/指数/资讯）…",
+                       fg=_DIM)
+
+        def _w():
+            try:
+                try:
+                    from ui.market_cockpit import scan_market
+                except Exception:
+                    from src.ui.market_cockpit import scan_market
+                res = scan_market()
+                slim = {
+                    "trade_date": (_state["snap"] or {}).get("trade_date"),
+                    "model": res.get("model") or {},
+                    "zt": (res.get("zt") or {}).get("rows", [])[:40],
+                    "zb": (res.get("zt") or {}).get("zb", 0),
+                    "ind": (res.get("ind") or [])[:20],
+                    "net": ((res.get("mf") or {}).get("net") or [])[:20],
+                    "margin": (res.get("mf") or {}).get("margin") or {},
+                    "north": ((res.get("mf") or {}).get("north") or [])[-10:],
+                    "em": {"breadth": (res.get("em") or {}).get("breadth") or {},
+                           "hot": (res.get("em") or {}).get("hot") or []},
+                    "idx": (res.get("idx") or [])[:10],
+                    "err": res.get("err") or [],
+                    "elapsed": res.get("elapsed"),
+                    "ts": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                }
+                td = slim["trade_date"] or latest_trade_date()
+                os.makedirs(_ARCH_DIR, exist_ok=True)
+                with open(_cockpit_path(td), "w", encoding="utf-8") as f:
+                    json.dump(slim, f, ensure_ascii=False)
+                _q.put(("cockpit", slim))
+            except Exception as e:
+                _q.put(("error", f"{e}\n{traceback.format_exc()}"))
+            finally:
+                _state["_scanning"] = False
+
+        threading.Thread(target=_w, daemon=True).start()
 
     # ── 📝 操盘计划日志：逐 Tab 截图 → 拼长图 / HTML ──
     def _text_of(w):
@@ -928,15 +1051,30 @@ def show_caopan_plan(root, app=None):
                          "texts": [("情绪气候分计算与打分",
                                     _txt_attr(_f_climate, "help_text"))],
                          "figs": [getattr(_f_climate, "figure", None)]})
-        # ③ 指数统计
+        # ③ 主线妖股
         stats_txt = ""
         try:
             stats_txt = getattr(_f_stats, "top_label").cget("text")
         except Exception:
             pass
-        sections.append({"tab": "📊 三、指数日走势统计",
-                         "shots": _shot("stats"),
-                         "texts": [("统计摘要", stats_txt)] if stats_txt else [],
+        ml_lines = []
+        try:
+            for _k, _t in (("stage", "情绪周期"), ("main", "主线板块"),
+                           ("money", "板块资金强度"), ("pool", "妖股池"),
+                           ("mood", "分歧度"), ("core", "主线核心")):
+                _c = getattr(_f_stats, "_cells", {}).get(_k)
+                if _c:
+                    ml_lines.append(f"{_t}：{_c[0].cget('text')}"
+                                    f"（{_c[1].cget('text')}）")
+        except Exception:
+            pass
+        _ml_texts = []
+        if stats_txt:
+            _ml_texts.append(("库存时间", stats_txt))
+        if ml_lines:
+            _ml_texts.append(("主线概况", "\n".join(ml_lines)))
+        sections.append({"tab": "🐉 三、主线妖股", "shots": _shot("stats"),
+                         "texts": _ml_texts,
                          "figs": [getattr(_f_stats, "figure", None)]})
         # ④ 祖训
         sections.append({"tab": "📜 四、A股祖训",
@@ -1056,6 +1194,11 @@ def show_caopan_plan(root, app=None):
             _status.config(text=f"❌ {payload.splitlines()[0]}", fg=_RED)
         elif kind == "snap":
             _apply_snapshot(payload, "📦 当日存档")
+        elif kind == "cockpit":
+            _state["cockpit"] = payload
+            _push_snap(_state.get("snap"))
+            _status.config(
+                text=f"✅ 全量扫描完成（{payload.get('elapsed')}s）并已入库", fg=_GREEN)
         else:
             try:
                 _render(payload)

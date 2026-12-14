@@ -36,7 +36,37 @@ _GREEN = "#26a69a"
 _PURPLE = "#ab47bc"
 
 _ENE_N, _ENE_M1, _ENE_M2 = 25, 6, 6
-_INDICATORS = ("KDJ", "MACD", "RSI", "主力成本", "缠论")
+_INDICATORS = ("KDJ", "MACD", "RSI", "风警线", "融资余额", "资金流",
+               "主力成本", "缠论")
+
+# 两市融资余额缓存（{日期: 亿元}, ts）
+_MARGIN_CACHE = {"ts": 0.0, "map": {}}
+
+
+def _margin_map():
+    """沪深两市融资余额合计 → {YYYY-MM-DD: 亿元}，缓存 1 小时。"""
+    import time as _t
+    if _MARGIN_CACHE["map"] and _t.time() - _MARGIN_CACHE["ts"] < 3600:
+        return _MARGIN_CACHE["map"]
+    m = {}
+    try:
+        import akshare as ak
+        import pandas as pd
+        sh = ak.macro_china_market_margin_sh()
+        sz = ak.macro_china_market_margin_sz()
+        sh = sh[["日期", "融资余额"]].copy()
+        sz = sz[["日期", "融资余额"]].copy()
+        mg = pd.merge(sh, sz, on="日期", suffixes=("_sh", "_sz"))
+        a = pd.to_numeric(mg["融资余额_sh"], errors="coerce")
+        b = pd.to_numeric(mg["融资余额_sz"], errors="coerce")
+        for d_, v in zip(mg["日期"], (a + b) / 1e8):
+            if v == v:
+                m[str(d_)[:10]] = float(v)
+    except Exception as e:
+        print(f"[ENE] 融资余额获取失败: {e}", flush=True)
+    if m:
+        _MARGIN_CACHE.update(ts=_t.time(), map=m)
+    return m
 
 # 下拉框：指数池 / 主流ETF（宽基ETF映射指数成分，行业ETF取前60大持仓）
 _POOL_OPTIONS = {
@@ -295,7 +325,7 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None,
     """indicator 可为字符串或列表，最多同时显示 5 个附图指标。"""
     inds = ([indicator] if isinstance(indicator, str) else list(indicator))
     inds = [i for i in inds if i] or ["KDJ"]
-    inds = inds[:5]
+    inds = inds[:8]
     import numpy as np
     from matplotlib.patches import Rectangle
 
@@ -536,6 +566,93 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None,
                            framealpha=.15, facecolor=_PANEL,
                            edgecolor="#30363d", labelcolor=_FG)
                 axi.set_ylabel("价格", color=_DIM, fontsize=7)
+        elif ind.startswith("风警线"):
+            # 钱龙风警线（34/13）+ 黄金坑
+            try:
+                from ui.speculator_watch import _calc_fengjing, _golden_pits
+            except Exception:
+                from src.ui.speculator_watch import (
+                    _calc_fengjing, _golden_pits)
+            _fj = _calc_fengjing(d["high"].values, d["low"].values,
+                                 d["close"].values, 34, 13)
+            axi.plot(x, _fj, color=_GOLD, lw=1.3, label="风警线")
+            axi.axhline(80, color="#EF5350", lw=0.6, ls="--", alpha=0.8)
+            axi.axhline(20, color="#26A69A", lw=0.6, ls="--", alpha=0.8)
+            axi.fill_between(x, _fj, 20, where=(_fj < 20),
+                             color="#26A69A", alpha=0.20, interpolate=True)
+            axi.fill_between(x, _fj, 80, where=(_fj > 80),
+                             color="#EF5350", alpha=0.18, interpolate=True)
+            axi.set_ylim(0, 100)
+            for _p in _golden_pits(_fj, 18, 3)[-3:]:
+                _yv = _fj[_p["end"]]
+                if not np.isnan(_yv):
+                    axi.annotate("黄金坑",
+                                 xy=(x[_p["end"]], max(2.0, _yv - 3)),
+                                 xytext=(0, -9), textcoords="offset points",
+                                 ha="center", va="top", fontsize=6,
+                                 color=_GOLD, fontweight="bold")
+                _xv = _fj[_p["exit"]]
+                if not np.isnan(_xv):
+                    axi.plot(x[_p["exit"]], _xv, "^", ms=6, color="#00C853")
+            axi.legend(loc="upper left", fontsize=6, ncol=2, framealpha=0.2,
+                       facecolor=_PANEL, edgecolor="#30363d", labelcolor=_FG)
+        elif ind.startswith("融资"):
+            # 两市融资余额（亿元），按日期对齐到 K 线
+            _mm = _margin_map()
+            _vals, _last = [], None
+            for _dd in d["date"]:
+                _k = str(_dd)[:10]
+                if _k in _mm:
+                    _last = _mm[_k]
+                _vals.append(_last)
+            if any(v is not None for v in _vals):
+                _vv = np.array([v if v is not None else np.nan
+                                for v in _vals], dtype=float)
+                axi.plot(x, _vv, color="#FFA726", lw=1.4,
+                         label="两市融资余额(亿)")
+                axi.fill_between(x, _vv, float(np.nanmin(_vv)),
+                                 color="#FFA726", alpha=0.15)
+                _cur = _vals[-1]
+                _p5 = [v for v in _vals[-6:] if v is not None]
+                _chg = (_cur - _p5[0]) if len(_p5) >= 2 else None
+                axi.annotate(
+                    f"{_cur:,.0f} 亿" +
+                    (f"（5日 {_chg:+,.0f}）" if _chg is not None else ""),
+                    xy=(0.995, 0.92), xycoords="axes fraction",
+                    ha="right", va="top", fontsize=6, color="#FFA726",
+                    fontweight="bold")
+            else:
+                axi.text(.5, .5, "融资余额数据未取到（akshare 宏观接口）",
+                         transform=axi.transAxes, ha="center", va="center",
+                         color=_DIM, fontsize=8)
+            axi.legend(loc="lower left", fontsize=6, framealpha=0.2,
+                       facecolor=_PANEL, edgecolor="#30363d",
+                       labelcolor=_FG)
+        elif ind.startswith("资金"):
+            # 资金附图：成交额（亿）+ 20 日均额，红柱=放量 绿柱=缩量
+            import pandas as _pdf
+            _amt = None
+            for _c in ("amount", "成交额", "turnover", "成交金额"):
+                if _c in d.columns:
+                    _amt = (_pdf.to_numeric(d[_c], errors="coerce")
+                            .values.astype(float) / 1e8)
+                    break
+            if _amt is None:
+                _amt = (np.asarray(d["close"], float)
+                        * np.asarray(d["volume"], float) / 1e8)
+            _ma20 = _pdf.Series(_amt).rolling(20, min_periods=1).mean().values
+            _cols = ["#EF5350" if _amt[i] >= _ma20[i] else "#26A69A"
+                     for i in range(len(_amt))]
+            axi.bar(x, _amt, color=_cols, width=0.65, alpha=0.85,
+                    label="成交额(亿)")
+            axi.plot(x, _ma20, color=_GOLD, lw=1.0, label="20日均额")
+            _r = (_amt[-1] / _ma20[-1]) if _ma20[-1] else 0
+            axi.annotate(f"量能 {_r:.2f}×", xy=(0.995, 0.92),
+                         xycoords="axes fraction", ha="right", va="top",
+                         fontsize=6, color=_GOLD, fontweight="bold")
+            axi.legend(loc="upper left", fontsize=6, ncol=2,
+                       framealpha=0.2, facecolor=_PANEL,
+                       edgecolor="#30363d", labelcolor=_FG)
         elif ind == "主力成本":
             try:
                 from ui.chip_cost import compute_main_cost, plot_main_cost
@@ -856,8 +973,8 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                 return
             inds.remove(name)
         else:
-            if len(inds) >= 5:
-                status_var.set("附图已满(最多5个)，请先移除")
+            if len(inds) >= 8:
+                status_var.set("附图已满(最多8个)，请先移除")
                 return
             inds.append(name)
         _sync_ind_btns()
@@ -875,57 +992,83 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         ind_btns.append(b)
 
     # ── 预设模式：模式1 = 一组常用附图指标，选中即一键勾上 ──
-    _MODE1_FILE = os.path.expanduser("~/.stockyidong_ene_mode1.json")
-    _PRESETS = {"模式1": ["KDJ", "MACD", "主力成本", "缠论"]}
-    try:
-        with open(_MODE1_FILE, "r", encoding="utf-8") as _f:
+    # ── 预设模式：10 个槽位，可保存 / 可选择（模式资金 = 资金类组合）──
+    _MODES_FILE = os.path.expanduser("~/.stockyidong_ene_modes.json")
+    _PRESETS = {
+        "模式1": ["KDJ", "MACD", "主力成本", "缠论"],
+        "模式资金": ["主力成本", "风警线", "资金流"],
+    }
+    try:  # 兼容旧的单模式文件
+        with open(os.path.expanduser("~/.stockyidong_ene_mode1.json"),
+                  "r", encoding="utf-8") as _f:
             _m1 = json.load(_f)
         if isinstance(_m1, list) and _m1:
-            _PRESETS["模式1"] = [t for t in _m1 if t in _INDICATORS][:5]
+            _PRESETS["模式1"] = [t for t in _m1 if t in _INDICATORS][:8]
     except Exception:
         pass
+    try:  # 读取已保存的多模式
+        with open(_MODES_FILE, "r", encoding="utf-8") as _f:
+            _sv = json.load(_f)
+        if isinstance(_sv, dict):
+            for _k, _v in _sv.items():
+                if isinstance(_v, list) and _v:
+                    _PRESETS[str(_k)] = [t for t in _v
+                                        if t in _INDICATORS][:8]
+    except Exception:
+        pass
+    _SLOTS = [f"模式{i}" for i in range(1, 11)]
+
+    def _save_modes_file():
+        try:
+            with open(_MODES_FILE, "w", encoding="utf-8") as _f:
+                json.dump(_PRESETS, _f, ensure_ascii=False, indent=1)
+        except Exception:
+            traceback.print_exc()
 
     def _apply_preset(name=None):
         tags = _PRESETS.get(name or preset_var.get())
         if not tags:
+            status_var.set(f"「{name or preset_var.get()}」还没有保存内容，"
+                           "先勾选附图再点「💾 保存到当前模式」")
             return
         keep = [t for t in state["indicators"] if t not in _INDICATORS]
-        state["indicators"] = [t for t in tags] + keep
-        state["indicators"] = state["indicators"][:5]
+        state["indicators"] = ([t for t in tags]
+                               + [t for t in keep if t not in tags])[:8]
         _sync_ind_btns()
         _redraw()
         status_var.set(f"{name or preset_var.get()}：已勾选 " +
                        "+".join(tags))
 
-    def _save_mode1():
+    def _save_mode():
+        name = str(preset_var.get() or "").strip() or "模式1"
         inds = [t for t in state["indicators"] if t in _INDICATORS]
         if not inds:
+            status_var.set("当前没有勾选附图指标，未保存")
             return
-        _PRESETS["模式1"] = inds
-        preset_var.set("模式1")
-        try:
-            with open(_MODE1_FILE, "w", encoding="utf-8") as _f:
-                json.dump(inds, _f, ensure_ascii=False)
-        except Exception:
-            traceback.print_exc()
-        status_var.set("已保存为模式1：" + "+".join(inds))
+        _PRESETS[name] = inds
+        _save_modes_file()
+        status_var.set(f"已保存到「{name}」：" + "+".join(inds))
 
     tk.Label(ind_bar, text="预设模式:", font=("", 9),
              bg=_BG, fg=_DIM).pack(side=tk.LEFT, padx=(10, 2))
     preset_var = tk.StringVar(value="模式1")
+    _pv = list(_SLOTS)
+    for _k in _PRESETS:
+        if _k not in _pv:
+            _pv.append(_k)
     preset_cb = ttk.Combobox(ind_bar, textvariable=preset_var,
-                             values=["模式1", "自定义"], state="readonly",
-                             width=8, font=("", 9))
+                             values=_pv, state="readonly",
+                             width=10, font=("", 9))
     preset_cb.pack(side=tk.LEFT, padx=2)
     preset_cb.bind("<<ComboboxSelected>>",
                    lambda e: _apply_preset(preset_var.get()))
-    tk.Button(ind_bar, text="💾 存模式1", font=("", 9), bg="#E0E0E0",
+    tk.Button(ind_bar, text="💾 保存到当前模式", font=("", 9), bg="#E0E0E0",
               fg="#000000", activeforeground="#000000", relief=tk.RAISED,
-              padx=6, command=_save_mode1).pack(side=tk.LEFT, padx=2)
+              padx=6, command=_save_mode).pack(side=tk.LEFT, padx=2)
     # 打开即套用模式1
     state["indicators"] = ([t for t in _PRESETS["模式1"]]
                            + [t for t in state["indicators"]
-                              if t not in _INDICATORS])[:5]
+                              if t not in _INDICATORS])[:8]
     preset_var.set("模式1")
     _sync_ind_btns()
 
@@ -952,7 +1095,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             status_var.set(f"已移除 {label}")
         else:
             if len(state["indicators"]) + len(tags) > 5:
-                status_var.set("附图已满(最多5个)，请先移除")
+                status_var.set("附图已满(最多8个)，请先移除")
                 return
             for t in tags:
                 if t not in state["indicators"]:

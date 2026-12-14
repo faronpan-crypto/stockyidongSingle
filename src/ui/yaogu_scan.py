@@ -126,6 +126,230 @@ def _last_path(mode):
     """上次扫描结果的本地快照（盘后重开直接读取，不再联网重算）。"""
     return os.path.expanduser(f"~/.stockyidong_yaogu_last_{mode}.json")
 
+# ══════════ 🎯 低位掘金：不看资讯也能挖出妖股苗子 ══════════
+def _f(v, d=0.0):
+    try:
+        return float(v)
+    except Exception:
+        return d
+
+
+_SINA_RANK = ("https://vip.stock.finance.sina.com.cn/quotes_service/api/"
+              "json_v2.php/Market_Center.getHQNodeData")
+
+
+def _sina_rank(page=1, num=80):
+    """新浪涨幅榜（比东财稳，字段 nmc 单位万元）。"""
+    import requests
+    try:
+        r = requests.get(
+            _SINA_RANK,
+            params={"page": page, "num": num, "sort": "changepercent",
+                    "asc": 0, "node": "hs_a", "symbol": "", "_s_r_a": "page"},
+            timeout=10,
+            headers={"User-Agent": "Mozilla/5.0",
+                     "Referer": "https://finance.sina.com.cn/"})
+        return json.loads(r.text) or []
+    except Exception:
+        return []
+
+
+def _pos60(code):
+    """近 60 日位置 0~100：低=上方套牢盘少，拉升阻力小。"""
+    try:
+        try:
+            from ui.tab_index_pattern import fetch_kline
+        except Exception:
+            from src.ui.tab_index_pattern import fetch_kline
+        df = fetch_kline(code, kind="stock", days=90)
+        if df is None or len(df) < 10:
+            return None
+        c = [float(v) for v in df["close"].tail(60)]
+        lo, hi = min(c), max(c)
+        return 50.0 if hi <= lo else (c[-1] - lo) / (hi - lo) * 100
+    except Exception:
+        return None
+
+
+def _mention_counts(names):
+    """资讯库中每只股票（按名称，≥3 字）被提及次数。"""
+    out = {}
+    try:
+        conn = sqlite3.connect(DB_PATH)
+        try:
+            for nm in names:
+                if len(nm) < 3:
+                    continue
+                n = conn.execute(
+                    "SELECT COUNT(*) FROM crawled_articles "
+                    "WHERE title LIKE ? OR content LIKE ?",
+                    (f"%{nm}%", f"%{nm}%")).fetchone()[0]
+                if n:
+                    out[nm] = n
+        finally:
+            conn.close()
+    except Exception:
+        pass
+    return out
+
+
+def low_start_pick(pages=3, limit=26):
+    """低位掘金核心：涨幅榜 → 位置/换手/市值/资讯四维打分。
+
+    事前信号逻辑（为什么能在涨停前看出来）：
+      ① 位置低：60 日位置 <40%，上方套牢盘少、拉升阻力小
+      ② 首次放量：涨幅 ≥5% 且换手 5~25%，量能刚起来、尚未透支
+      ③ 小市值：流通市值 <100 亿，游资更容易撬动
+      ④ 资讯苗头：资讯库出现过名称（1~2 次也算），题材在酝酿
+      ⑤ 加分：20cm 品种（创业板/科创板）弹性更大
+    """
+    pool, seen = [], set()
+    for pg in range(1, pages + 1):
+        data = _sina_rank(pg, 80)
+        if not data:
+            break
+        for x in data:
+            code = str(x.get("code") or "").zfill(6)
+            nm = str(x.get("name") or "").strip()
+            if not code or not nm or code in seen:
+                continue
+            if "ST" in nm.upper() or "退" in nm:
+                continue
+            pct = _f(x.get("changepercent"))
+            if pct < 4.5:
+                continue
+            seen.add(code)
+            pool.append({
+                "code": code, "name": nm, "pct": pct,
+                "turn": _f(x.get("turnoverratio")),
+                "nmc": _f(x.get("nmc")) / 1e4,
+                "amount": _f(x.get("amount")) / 1e8,
+                "price": _f(x.get("trade")),
+            })
+    if not pool:
+        return []
+    mention = _mention_counts([p["name"] for p in pool])
+    # 只对「小盘 + 涨幅够」的前 limit 只算位置，避免拉太多 K 线
+    cand = sorted(pool, key=lambda p: -(p["pct"] + (10 if p["nmc"] < 80 else 0)))
+    cand = cand[:min(len(cand), max(limit + 8, 24))]
+    for p in cand:
+        p["pos60"] = _pos60(p["code"]) if p["nmc"] < 160 else None
+        p["mentions"] = mention.get(p["name"], 0)
+        sc, tags = 0.0, []
+        if p["pct"] >= 9.5:
+            sc += 38; tags.append("涨停/准涨停")
+        elif p["pct"] >= 7:
+            sc += 30; tags.append("强势上攻")
+        else:
+            sc += 20; tags.append("放量异动")
+        if p["turn"] >= 5 and p["turn"] <= 25:
+            sc += 16; tags.append(f"换手{p['turn']:.0f}%健康")
+        elif p["turn"] > 25:
+            sc += 7; tags.append(f"换手{p['turn']:.0f}%偏高")
+        if p["nmc"] < 60:
+            sc += 22; tags.append(f"小盘{p['nmc']:.0f}亿")
+        elif p["nmc"] < 100:
+            sc += 14; tags.append(f"中小盘{p['nmc']:.0f}亿")
+        elif p["nmc"] < 160:
+            sc += 6
+        else:
+            sc -= 8; tags.append("大市值难连板")
+        pos = p.get("pos60")
+        if pos is not None:
+            if pos < 35:
+                sc += 26; tags.append(f"低位{pos:.0f}%")
+            elif pos < 55:
+                sc += 15; tags.append(f"中位{pos:.0f}%")
+            elif pos < 75:
+                sc += 2
+            else:
+                sc -= 12; tags.append(f"高位{pos:.0f}%易炸")
+        if p["mentions"]:
+            sc += min(15, p["mentions"] * 3)
+            tags.append(f"资讯{p['mentions']}次")
+        if p["code"].startswith(("30", "68")):
+            sc += 5; tags.append("20cm")
+        p["score"], p["tags"] = round(sc, 1), tags
+    cand.sort(key=lambda p: -p["score"])
+    return cand[:limit]
+
+
+def open_low_start(win):
+    """🎯 低位掘金窗口：表格 + 事前信号说明，双击看一目均衡。"""
+    dlg = tk.Toplevel(win)
+    dlg.title("🎯 低位掘金 · 妖股苗子事前信号（位置低 + 首次放量 + 小盘 + 资讯苗头）")
+    try:
+        dlg.state("zoomed")
+    except Exception:
+        dlg.geometry("1280x820")
+
+    head = tk.Frame(dlg, bg="#FFF3E0")
+    head.pack(fill=tk.X)
+    st = tk.StringVar(value="正在扫描涨幅榜并计算 60 日位置…")
+    tk.Label(head, textvariable=st, bg="#FFF3E0", fg="#E65100",
+             font=("", 12, "bold")).pack(side=tk.LEFT, padx=10, pady=6)
+    tip = ("事前信号：① 60 日位置低（上方套牢少）② 首次放量（换手 5~25%）"
+           "③ 流通市值小（游资好撬）④ 资讯库有苗头 ⑤ 20cm 弹性大。"
+           "双击行看一目均衡")
+    tk.Label(dlg, text=tip, bg="#FFFDE7", fg="#5D4037",
+             font=("", 10), anchor="w", justify="left",
+             wraplength=1200).pack(fill=tk.X, padx=8, pady=(2, 4))
+
+    tf = tk.Frame(dlg)
+    tf.pack(fill=tk.BOTH, expand=True, padx=8, pady=4)
+    cols = ("score", "name", "code", "pct", "turn", "nmc", "pos60",
+            "mentions", "tags")
+    tv = ttk.Treeview(tf, columns=cols, show="headings")
+    for c, t, w in (("score", "评分", 60), ("name", "名称", 110),
+                    ("code", "代码", 70), ("pct", "涨幅%", 70),
+                    ("turn", "换手%", 70), ("nmc", "流通市值亿", 95),
+                    ("pos60", "60日位置%", 90), ("mentions", "资讯", 55),
+                    ("tags", "信号", 520)):
+        tv.heading(c, text=t)
+        tv.column(c, width=w, anchor="center" if c != "tags" else "w")
+    sb = ttk.Scrollbar(tf, orient="vertical", command=tv.yview)
+    tv.configure(yscrollcommand=sb.set)
+    tv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    sb.pack(side=tk.RIGHT, fill=tk.Y)
+
+    def _run():
+        try:
+            rows = low_start_pick()
+        except Exception as e:
+            dlg.after(0, lambda: st.set(f"扫描失败：{e}"))
+            return
+
+        def _fill():
+            for i, p in enumerate(rows):
+                tv.insert("", "end", values=(
+                    f"{p['score']:.0f}", p["name"], p["code"],
+                    f"{p['pct']:+.1f}", f"{p['turn']:.1f}",
+                    f"{p['nmc']:.0f}",
+                    "—" if p.get("pos60") is None else
+                    f"{p['pos60']:.0f}",
+                    p["mentions"], " · ".join(p["tags"])))
+                if p["score"] >= 85:
+                    tv.item(tv.get_children()[-1], tags=("hot",))
+            tv.tag_configure("hot", background="#FFF8E1")
+            st.set(f"扫描完成：候选 {len(rows)} 只（按评分降序）· "
+                   f"评分≥85 高亮 · 双击看一目均衡")
+        dlg.after(0, _fill)
+
+    def _open(_e=None):
+        s = tv.selection()
+        if not s:
+            return
+        v = tv.item(s[0], "values")
+        try:
+            _ichimoku(v[1], v[2])
+        except Exception as e:
+            print(f"[低位掘金] 打开失败: {e}", flush=True)
+
+    tv.bind("<Double-1>", _open)
+    threading.Thread(target=_run, daemon=True).start()
+    return dlg
+
+
 POS_WORDS = ("涨停", "大涨", "爆发", "龙头", "晋级", "反包", "新高", "利好",
              "加速", "主升", "放量", "抢筹")
 NEG_WORDS = ("跌停", "大跌", "炸板", "退潮", "利空", "减持", "风险", "监管",
@@ -251,13 +475,21 @@ def _load_name_map(log=None, cancel=None, timeout=18):
         conn.close()
     except Exception:
         pass
+    # 0) 全量名称缓存（首次在线拉取后长期复用，否则本地库常有缺名，
+    #    导致「大连热电 / 曲江文旅」这类票在资讯里识别不到）
+    _cache_p = os.path.expanduser("~/.stockyidong_code_name.json")
+    try:
+        with open(_cache_p, "r", encoding="utf-8") as _cf:
+            m.update(json.load(_cf))
+    except Exception:
+        pass
     if log:
         log(f"  📚 本地股票名称 {len(m)} 只")
     if cancel is not None and cancel.is_set():
         return m
-    if len(m) > 3000:
+    if len(m) > 4500:
         if log:
-            log("  ✅ 本地名称表已足够，跳过在线补充")
+            log("  ✅ 全量名称表已缓存，跳过在线补充")
         return m
     result = {}
 
@@ -280,6 +512,12 @@ def _load_name_map(log=None, cancel=None, timeout=18):
         if log:
             log(f"  ⚠ 在线名称表 {timeout}s 未返回，先用本地 {len(m)} 只识别")
     m.update(dict(result))
+    if result:
+        try:
+            with open(_cache_p, "w", encoding="utf-8") as _cf:
+                json.dump(m, _cf, ensure_ascii=False)
+        except Exception:
+            pass
     if log:
         log(f"  ✅ 股票名称表合计 {len(m)} 只")
     return m
@@ -1378,6 +1616,10 @@ def open_yaogu_scan(parent, mode="yaogu"):
     tk.Button(top, text="🐟 个股类比", bg="#1565C0", fg="white",
               font=("", 13, "bold"), relief=tk.FLAT,
               command=lambda: _stock_analog()).pack(
+        side=tk.LEFT, padx=(0, 8), pady=6)
+    tk.Button(top, text="🎯 低位掘金", bg="#E65100", fg="white",
+              font=("", 13, "bold"), relief=tk.FLAT,
+              command=lambda: open_low_start(win)).pack(
         side=tk.LEFT, padx=(0, 8), pady=6)
     tk.Label(top, text="关键词:", bg="#F3E5F5", fg="#4A148C",
              font=("", 12, "bold")).pack(side=tk.LEFT)

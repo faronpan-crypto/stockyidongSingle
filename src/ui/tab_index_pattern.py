@@ -2314,6 +2314,11 @@ def _fetch_nikkei_daily():
         df = df.dropna(subset=["close"]).sort_values("date").reset_index(drop=True)
         df["gap"] = (df["open"] - df["close"].shift(1)) / df["close"].shift(1) * 100
         df["pct"] = df["close"].pct_change() * 100
+        # 数据清洗：① open 不在 [low, high] 内 → 开盘价不可信（新浪偶发脏数据，
+        # 会把「开盘跳空」算成几个点的假高开）；② 丢弃周末 bar（期货周末无交易）
+        bad = (df["open"] < df["low"]) | (df["open"] > df["high"])
+        df.loc[bad, "gap"] = float("nan")
+        df = df[df["date"].dt.weekday < 5].reset_index(drop=True)
     except Exception as e:
         print(f"[外围大涨] 日经获取失败: {e}", flush=True)
         return None
@@ -2768,10 +2773,21 @@ def analyze_overseas_rally(a_code="000001", a_kind="index", days=730,
     today = None
     try:
         if df30 is not None and len(df30):
-            last_d = df30["date"].iloc[-1]
-            if last_d in prev_by_date:
-                today = {"date": str(last_d), "hh": hh_map.get(last_d, {}),
-                         "prev_close": prev_by_date[last_d]}
+            # 取最后一个「有时点数据」的交易日作为今日：盘中半天（≥2 个
+            # 时点）也要用今天；仅当是残 bar（非交易日脏数据）才回退。
+            # 今日日线尚未落库时，用日线最后一根收盘价当前收。
+            cand, pbd = None, dict(prev_by_date)
+            for d_ in sorted(set(df30["date"]), reverse=True)[:4]:
+                if len(hh_map.get(d_, {})) < 2:
+                    continue
+                if d_ not in pbd and pbd:
+                    pbd[d_] = pbd[max(pbd)]
+                if d_ in pbd:
+                    cand = d_
+                break
+            if cand:
+                today = {"date": str(cand), "hh": hh_map.get(cand, {}),
+                         "prev_close": pbd[cand]}
     except Exception:
         today = None
 
@@ -3064,7 +3080,8 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
             slots = ["10:00", "10:30", "11:00", "11:30",
                      "13:30", "14:00", "14:30", "15:00"]
             hh_hint = tk.Label(body, text="🔴 靠近当日最高点 → 红色大字 ｜ 🟢 靠近当日最低点 → 绿色大字 ｜ "
-                                "灰色小字 = 中间位置 ｜ 右两列为当日最高/最低点",
+                                "灰色小字 = 中间位置 ｜ 右两列为当日最高/最低点 ｜ "
+                                "🟡 黄底红字闪烁「不确认卖一半」= 该日有半小时收盘已到当日最高点的 92% 以上",
                      bg=BG_BODY, fg="#78909C", font=("", 8))
             hh_hint.pack(anchor="w", padx=10)
 
@@ -3083,7 +3100,7 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
             txt_hh.pack(side=tk.LEFT, fill=tk.Y)
             # 制表位: 日期 84px, 8个半小时各 64px, 最高/最低 74px
             stops = [84 + 64 * i for i in range(9)]
-            stops += [stops[-1] + 78, stops[-1] + 156]
+            stops += [stops[-1] + 78, stops[-1] + 156, stops[-1] + 330]
             tabs = " ".join(f"{s} {'left' if i == 0 else 'right'}"
                             for i, s in enumerate(stops))
             txt_hh.tag_configure("row", tabs=tabs, font=("", 10), foreground="#37474F")
@@ -3105,11 +3122,12 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
             txt_hh.insert("end", "日期", "hdr")
             for s in slots:
                 txt_hh.insert("end", "\t" + s, "hdr")
-            txt_hh.insert("end", "\t最高点%\t最低点%\n", "hdr")
+            txt_hh.insert("end", "\t最高点%\t最低点%\t操作提醒\n", "hdr")
             for e in reversed(hh_events):
                 hiv, lov = e["high_chg"], e.get("low_chg", 0)
                 span = hiv - lov
                 txt_hh.insert("end", e["date"], "row")
+                near_high = False      # 该行是否有靠近当日最高点的时点
                 for s in slots:
                     v = e["hh"].get(s)
                     if v is None:
@@ -3117,6 +3135,8 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
                         continue
                     if span < 0.05:
                         col, size = ("#C62828" if v >= 0 else "#2E7D32"), 11
+                        if v >= hiv - 0.02:
+                            near_high = True
                     else:
                         p = min(1.0, max(0.0, (v - lov) / span))
                         d = abs(p - 0.5) * 2          # 0=中间, 1=两极
@@ -3125,10 +3145,31 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
                         else:
                             col = "#C62828" if p >= 0.5 else "#2E7D32"
                             size = 9 + int(round(d * 9))   # 9~18
+                        if p >= 0.92:
+                            near_high = True
                     txt_hh.insert("end", f"\t{v:+.2f}", _cell_tag(col, size))
                 txt_hh.insert("end", f"\t{hiv:+.2f}", "hi")
-                txt_hh.insert("end", f"\t{lov:+.2f}\n", "lo")
+                txt_hh.insert("end", f"\t{lov:+.2f}", "lo")
+                if near_high:
+                    txt_hh.insert("end", "\t⚠ 不确认卖一半", "blink")
+                txt_hh.insert("end", "\n", "row")
+            txt_hh.tag_configure("blink", foreground="#D32F2F",
+                                 background="#FFEB3B",
+                                 font=("", 11, "bold"))
             txt_hh.config(state=tk.DISABLED)
+
+            def _blink_hh(i=0):
+                """高点提醒闪烁：黄底红字 ↔ 浅黄底深红字"""
+                try:
+                    txt_hh.tag_configure(
+                        "blink",
+                        background="#FFEB3B" if i % 2 == 0 else "#FFF9C4",
+                        foreground="#D32F2F" if i % 2 == 0 else "#B71C1C")
+                    txt_hh.after(600, lambda: _blink_hh(i + 1))
+                except Exception:
+                    pass
+
+            txt_hh.after(600, _blink_hh)
 
             # ── 右侧: 当日走势推断 ──
             pnl = tk.Frame(hh_row, bg="#FFFDE7", relief="solid", bd=1)
@@ -3404,13 +3445,15 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
                     _w(f"形态匹配度 {inf_['conf']}%", "t")
                     _te = inf_.get("today_evt")
                     if _te:
+                        _jg = ("—" if _te.get("nk_gap") is None
+                               else f"{_te.get('nk_gap')}%")
+                        _us = ("—" if _te.get("us") is None
+                               else f"{_te.get('us')}%")
                         if _te.get("hit"):
-                            _w(f"✅ 今日触发：美 {_te.get('us')}% / 日经开 "
-                               f"{_te.get('nk_gap')}%", "k")
+                            _w(f"✅ 今日触发：美 {_us} / 日经开 {_jg}", "k")
                         else:
-                            _w(f"⚠️ 今日未满足{word_}条件（美 "
-                               f"{_te.get('us')}% / 日经开 "
-                               f"{_te.get('nk_gap')}%）", "warn")
+                            _w(f"⚠️ 今日未满足{word_}条件（美 {_us} / "
+                               f"日经开 {_jg}）", "warn")
                     else:
                         _w("⚠️ 未取到今日外围数据", "warn")
                 w_.config(state=tk.DISABLED)
