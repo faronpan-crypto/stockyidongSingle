@@ -17,13 +17,14 @@ from tkinter import ttk, messagebox
 from datetime import datetime
 
 try:
-    from ui.tab_certainty import (_cert_ctx, _cert_scan_all, _scan_cache_load,
-                                  _scan_cache_save, _scan_cache_ts)
+    from ui.tab_certainty import (_cert_ctx, _cert_df, _cert_scan_all,
+                                  _scan_cache_load, _scan_cache_save,
+                                  _scan_cache_ts)
     from ui.tab_dragon import _leader_scan_mainline, _leader_scan_yaogu
     from ui.tab_emotion_insight import _emo_snapshot, _emo_heat
     from ui.tab_kelly import _heli_judge, _sector_stocks
 except Exception:  # 兼容以 src 为根启动
-    from src.ui.tab_certainty import (_cert_ctx, _cert_scan_all,
+    from src.ui.tab_certainty import (_cert_ctx, _cert_df, _cert_scan_all,
                                       _scan_cache_load, _scan_cache_save,
                                       _scan_cache_ts)
     from src.ui.tab_dragon import _leader_scan_mainline, _leader_scan_yaogu
@@ -66,6 +67,57 @@ _STRONG_HELP = """【🐉 强龙汇总口径】
 ⚠ 汇总分只是把四个角度摆到一起，不改变任何单一维度的口径，
   更不是买卖建议。股市有风险。
 """
+
+
+def _news_web(name, code, limit=15):
+    """网络资讯：东财搜索（资讯/龙虎榜/研报）+ 东财公告。"""
+    import requests
+    out, seen = [], set()
+
+    def add(title, url, src, tm):
+        t = (title or "").strip()
+        if not t or t in seen:
+            return
+        seen.add(t)
+        out.append({"title": t, "url": url or "", "source": src or "网络",
+                    "time": str(tm or "")[:16]})
+
+    hdr = {"User-Agent": "Mozilla/5.0", "Referer": "https://so.eastmoney.com/"}
+    try:
+        param = {"uid": "", "keyword": name,
+                 "type": ["cmsArticleWebOld"], "client": "web",
+                 "clientType": "web", "clientVersion": "curr",
+                 "param": {"cmsArticleWebOld": {
+                     "searchScope": "default", "sort": "time",
+                     "pageIndex": 1, "pageSize": limit,
+                     "preTag": "", "postTag": ""}}}
+        r = requests.get("https://search-api-web.eastmoney.com/search/jsonp",
+                         params={"cb": "jQuery",
+                                 "param": json.dumps(param, ensure_ascii=False)},
+                         timeout=8, headers=hdr)
+        txt = r.text
+        j = json.loads(txt[txt.index("(") + 1:txt.rindex(")")])
+        for x in (j.get("result", {}).get("cmsArticleWebOld") or [])[:limit]:
+            add(x.get("title"), x.get("url"),
+                x.get("mediaName") or "东财资讯", x.get("date"))
+    except Exception as e:
+        print(f"[强龙] 网络资讯失败: {e}", flush=True)
+    try:
+        r = requests.get(
+            "https://np-anotice-stock.eastmoney.com/api/security/ann",
+            params={"sr": -1, "page_size": 8, "page_index": 1,
+                    "ann_type": "A", "client_source": "web",
+                    "stock_list": code}, timeout=8, headers=hdr)
+        for x in ((r.json().get("data") or {}).get("list") or [])[:8]:
+            art = x.get("art_code") or ""
+            add(x.get("title"),
+                (f"https://data.eastmoney.com/notices/detail/{code}/{art}.html"
+                 if art else ""),
+                "公告", x.get("notice_date"))
+    except Exception as e:
+        print(f"[强龙] 公告获取失败: {e}", flush=True)
+    out.sort(key=lambda r: r["time"], reverse=True)
+    return out[:limit]
 
 
 def _sec_of(src, sec=None):
@@ -307,22 +359,54 @@ class StrongStockMixin:
         heads = ("#", "名称", "代码", "综合", "确定性", "龙头", "合力",
                  "标签", "来源")
         widths = (36, 84, 60, 56, 64, 56, 56, 420, 110)
-        tv = ttk.Treeview(f1, columns=cols, show="headings", height=14)
+        pane = tk.PanedWindow(f1, orient=tk.VERTICAL, sashwidth=6,
+                              bg="#ECEFF1", bd=0)
+        pane.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        tvw = tk.Frame(pane, bg="#FFFFFF")
+        tv = ttk.Treeview(tvw, columns=cols, show="headings", height=14)
         for c, h, w in zip(cols, heads, widths):
             tv.heading(c, text=h)
             tv.column(c, width=w, anchor="w" if c in ("name", "tag", "src")
                       else "center")
-        tv.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+        tv.pack(fill=tk.BOTH, expand=True)
+        pane.add(tvw, height=320)
         tv.tag_configure("A", background="#E8F5E9", foreground="#1B5E20")
         tv.tag_configure("B", background="#F1F8E9", foreground="#33691E")
         tv.tag_configure("C", background="#FFFDE7", foreground="#F57F17")
         tv.tag_configure("D", background="#FFEBEE", foreground="#B71C1C")
-        why = tk.Text(f1, height=10, wrap="word", font=("", 10), bg="#FAFAFA",
+        why = tk.Text(pane, height=7, wrap="word", font=("", 10), bg="#FAFAFA",
                       relief="flat", padx=10, pady=6)
-        why.pack(fill=tk.X, padx=4, pady=(0, 4))
         why.tag_configure("h", foreground="#004D40", font=("", 11, "bold"))
         why.tag_configure("ok", foreground="#2E7D32")
         why.tag_configure("bad", foreground="#C62828")
+        pane.add(why, height=120)
+
+        # ── 消息/资讯（与选股联动） ──
+        nf = tk.Frame(pane, bg="#FFFFFF")
+        nbar = tk.Frame(nf, bg="#FFF8E1")
+        nbar.pack(fill=tk.X)
+        tk.Label(nbar, text="📰 个股消息 / 资讯（点选上方股票自动联动）",
+                 bg="#FFF8E1", fg="#E65100",
+                 font=("", 10, "bold")).pack(side=tk.LEFT, padx=8)
+        net_var = tk.BooleanVar(value=False)
+        tk.Checkbutton(nbar, text="同时从网络获取", variable=net_var,
+                       bg="#FFF8E1", fg="#5D4037", selectcolor="#FFFFFF",
+                       activebackground="#FFF8E1",
+                       font=("", 9)).pack(side=tk.LEFT, padx=6)
+        nst = tk.Label(nbar, text="", bg="#FFF8E1", fg="#8D6E63", font=("", 9))
+        nst.pack(side=tk.LEFT, padx=8)
+        ttk.Button(nbar, text="🔄 重新获取").pack(side=tk.RIGHT, padx=6, pady=3)
+        tk.Label(nbar, text="双击打开链接", bg="#FFF8E1", fg="#BCAAA4",
+                 font=("", 8)).pack(side=tk.RIGHT, padx=6)
+        ncols = ("time", "src", "title")
+        ntv = ttk.Treeview(nf, columns=ncols, show="headings", height=7)
+        for c, h, w in zip(ncols, ("时间", "来源", "标题"), (128, 90, 980)):
+            ntv.heading(c, text=h)
+            ntv.column(c, width=w, anchor="w")
+        ntv.tag_configure("web", foreground="#1565C0")
+        ntv.tag_configure("ann", foreground="#6A1B9A")
+        ntv.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
+        pane.add(nf, height=210)
 
         # ── Tab2 标签明细 ──
         f2 = tk.Frame(nb, bg="#FFFFFF")
@@ -430,8 +514,136 @@ class StrongStockMixin:
                 why.insert("end", f"{k}. {x}\n",
                            "bad" if "⚠" in x else "ok")
             why.config(state="disabled")
+            _load_news(d["code"], d["name"])
+
+        news_state = {"code": "", "name": "", "urls": {}, "seq": 0}
+        nq = queue.Queue()
+
+        def _fill_news(items):
+            for i in ntv.get_children():
+                ntv.delete(i)
+            news_state["urls"].clear()
+            for it in items:
+                src = it.get("source", "") or "—"
+                tag = ("ann" if src == "公告" else
+                       "web" if src in ("东财资讯", "网络") else "")
+                iid = ntv.insert("", "end", values=(
+                    it.get("time", ""), src, it.get("title", "")),
+                    tags=(tag,) if tag else ())
+                news_state["urls"][iid] = it.get("url", "")
+
+        def _load_news(code, name, net=None):
+            if not code:
+                return
+            news_state["code"], news_state["name"] = code, name
+            news_state["seq"] += 1
+            seq = news_state["seq"]
+            nst.configure(text=f"读取「{name}」本地资讯库…", fg="#8D6E63")
+            try:
+                from ui.hotmoney_kline import _stock_news
+                loc = _stock_news(name, code, 40)
+            except Exception as e:
+                loc = []
+                print(f"[强龙] 本地资讯读取失败: {e}", flush=True)
+            # 时间格式统一 + 标题命中优先
+            from email.utils import parsedate_to_datetime
+            for it in loc:
+                tm = str(it.get("time", ""))
+                if "," in tm and len(tm) > 12:
+                    try:
+                        it["time"] = parsedate_to_datetime(tm).strftime(
+                            "%Y-%m-%d %H:%M")
+                    except Exception:
+                        try:
+                            from datetime import datetime as _dt
+                            it["time"] = _dt.strptime(
+                                tm.strip(), "%a, %d %b %Y").strftime("%Y-%m-%d")
+                        except Exception:
+                            pass
+                it["hit"] = (name in it.get("title", "") or
+                             code in it.get("title", ""))
+            loc.sort(key=lambda x: (not x.get("hit"), x.get("time", "")),
+                     reverse=False)
+            loc.sort(key=lambda x: x.get("hit", False), reverse=True)
+            if seq != news_state["seq"]:
+                return
+            _fill_news(loc)
+            if net is None:
+                net = bool(net_var.get())
+            if not net:
+                nst.configure(
+                    text=f"本地 {len(loc)} 条｜勾选「同时从网络获取」可补充网络资讯",
+                    fg="#8D6E63")
+                return
+            nst.configure(text=f"本地 {len(loc)} 条｜网络获取中…", fg="#EF6C00")
+
+            def work():
+                try:
+                    web = _news_web(name, code, 15)
+                except Exception as e:
+                    web = []
+                    print(f"[强龙] 网络资讯失败: {e}", flush=True)
+                nq.put((seq, loc, web))
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _poll_news():
+            try:
+                while True:
+                    seq, loc, web = nq.get_nowait()
+                    if seq != news_state["seq"]:
+                        continue
+                    merged, seen = [], set()
+                    for it in (web or []) + (loc or []):
+                        t = it.get("title", "")
+                        if not t or t in seen:
+                            continue
+                        seen.add(t)
+                        merged.append(it)
+                    merged.sort(key=lambda r: (bool(r.get("hit")),
+                                               r.get("time", "")),
+                                reverse=True)
+                    _fill_news(merged)
+                    nst.configure(
+                        text=f"本地 {len(loc)} + 网络 {len(web)} → 去重 "
+                             f"{len(merged)} 条", fg="#2E7D32")
+            except queue.Empty:
+                pass
+            try:
+                win.after(400, _poll_news)
+            except Exception:
+                pass
+
+        def _open_news(_e=None):
+            s = ntv.selection()
+            if not s:
+                return
+            u = news_state["urls"].get(s[0])
+            if not u:
+                nst.configure(text="该条没有可用链接", fg="#C62828")
+                return
+            import webbrowser
+            webbrowser.open(u)
+
+        ntv.bind("<Double-1>", _open_news)
+        for b in nbar.winfo_children():
+            if isinstance(b, ttk.Button):
+                b.config(command=lambda: _load_news(
+                    news_state["code"], news_state["name"], True))
+        win.after(400, _poll_news)
 
         tv.bind("<<TreeviewSelect>>", _show_why)
+        tv.bind("<Double-1>", lambda e: _dbl(e, tv))
+        tv2.bind("<Double-1>", lambda e: _dbl(e, tv2))
+
+        def _dbl(e, widget):
+            iid = widget.identify_row(e.y)
+            if not iid or iid not in state["rows"]:
+                return
+            d = state["rows"][iid]
+            self._strong_kline_popup(win, d, self.root)
+
+        self._strong_chart_tab(nb, state)
 
         def _run():
             if state["busy"]:
@@ -526,3 +738,388 @@ class StrongStockMixin:
                 text=f"已读取上次汇总 {len(cached)} 只｜"
                      f"{_scan_cache_ts('strong')}（要新数据请点🚀）",
                 fg="#00695C")
+
+    # ══════════ 📊 图形：多维可视化 ══════════
+    def _strong_chart_tab(self, nb, state):
+        import matplotlib
+        matplotlib.rcParams["font.sans-serif"] = [
+            "PingFang SC", "Heiti SC", "Microsoft YaHei", "SimHei",
+            "DejaVu Sans"]
+        matplotlib.rcParams["axes.unicode_minus"] = False
+        import numpy as np
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+
+        f = tk.Frame(nb, bg="#FFFFFF")
+        nb.add(f, text="📊 图形")
+        bar = tk.Frame(f, bg="#E0F2F1")
+        bar.pack(fill=tk.X)
+        tk.Label(bar, text="📊 多维度可视化 · 个股看各维度 / 维度看各股（可入库 PNG）",
+                 bg="#E0F2F1", fg="#004D40", font=("", 11, "bold")).pack(
+            side=tk.LEFT, padx=8, pady=5)
+        kind_var = tk.StringVar(value="个股雷达")
+        ttk.Combobox(bar, textvariable=kind_var, state="readonly", width=12,
+                     values=["个股雷达", "多股雷达", "维度分布",
+                             "鱼骨图", "网状图", "思维导图"]).pack(
+            side=tk.RIGHT, padx=4, pady=4)
+        stock_var = tk.StringVar()
+        stock_cb = ttk.Combobox(bar, textvariable=stock_var,
+                                state="readonly", width=16)
+        stock_cb.pack(side=tk.RIGHT, padx=4, pady=4)
+        topn_var = tk.StringVar(value="10")
+        ttk.Combobox(bar, textvariable=topn_var, state="readonly", width=4,
+                     values=["5", "8", "10", "12", "15"]).pack(
+            side=tk.RIGHT, padx=4, pady=4)
+        st = tk.Label(bar, text="", bg="#E0F2F1", fg="#2E7D32", font=("", 9))
+        st.pack(side=tk.RIGHT, padx=6)
+        ttk.Button(bar, text="💾 入库",
+                   command=lambda: _save()).pack(side=tk.RIGHT, padx=4, pady=4)
+        ttk.Button(bar, text="📂 打开目录",
+                   command=lambda: _open_dir()).pack(side=tk.RIGHT, padx=4,
+                                                     pady=4)
+        ttk.Button(bar, text="🖼 绘制",
+                   command=lambda: _draw()).pack(side=tk.RIGHT, padx=4, pady=4)
+
+        body = tk.Frame(f, bg="#FFFFFF")
+        body.pack(fill=tk.BOTH, expand=True)
+        fig = Figure(figsize=(12.6, 6.6), dpi=100, facecolor="#FFFFFF")
+        canvas = FigureCanvasTkAgg(fig, body)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+        COL = {"cert": "#1E88E5", "lead": "#8E24AA",
+               "heli": "#43A047", "_env": "#F4511E", "odds": "#F9A825"}
+        DIMS = [("确定性", "cert"), ("龙头", "lead"),
+                ("合力", "heli"), ("环境", "_env")]
+        chart_dir = os.path.expanduser("~/.stockyidong_charts")
+        index_file = os.path.join(chart_dir, "index.json")
+        last = {"rows": [], "kind": "个股雷达"}
+
+        def _rows():
+            rs = sorted(state["rows"].values(), key=lambda x: -x["score"])
+            if not rs:
+                rs = sorted(_scan_cache_load("strong") or [],
+                            key=lambda x: -x["score"])
+            return rs
+
+        def _odds(r):
+            rr = r.get("rr")
+            return 0.0 if not rr else min(100.0, rr / 3.0 * 100)
+
+        def _v(r, key):
+            v = r.get(key)
+            return 0.0 if v is None else float(v)
+
+        def _sync_stocks(rs):
+            vals = [f"{x['name']} {x['code']}" for x in rs[:20]]
+            stock_cb["values"] = vals
+            if vals and stock_var.get() not in vals:
+                stock_var.set(vals[0])
+
+        def _radar_single(rs):
+            r = None
+            key = stock_var.get().split(" ")[-1]
+            for x in rs:
+                if x["code"] == key:
+                    r = x
+                    break
+            r = r or rs[0]
+            labels = ["确定性", "龙头", "合力", "环境", "赔率"]
+            vals = [_v(r, "cert"), _v(r, "lead"), _v(r, "heli"),
+                    _v(r, "_env"), _odds(r)]
+            ang = np.linspace(0, 2 * np.pi, len(labels), endpoint=False).tolist()
+            ang += ang[:1]
+            ax = fig.add_subplot(111, polar=True)
+            ax.plot(ang, vals + vals[:1], color="#00695C", lw=2)
+            ax.fill(ang, vals + vals[:1], color="#26A69A", alpha=.25)
+            ax.set_xticks(ang[:-1])
+            ax.set_xticklabels(labels, fontsize=11)
+            ax.set_ylim(0, 100)
+            ax.set_yticks([20, 40, 60, 80, 100])
+            ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=7,
+                               color="#90A4AE")
+            ax.set_title(f"{r['name']}（{r['code']}）　综合 {r['score']:.1f}　"
+                         f"{r.get('tag_txt') or ''}", fontsize=12, pad=18)
+            for a, val in zip(ang[:-1], vals):
+                ax.annotate(f"{val:.0f}", xy=(a, min(100, val)),
+                            xytext=(0, 0), textcoords="offset points",
+                            ha="center", va="center", fontsize=8.5,
+                            color="#FFFFFF" if val >= 25 else "#37474F",
+                            fontweight="bold",
+                            bbox=dict(boxstyle="round,pad=0.18",
+                                      fc="#00695C" if val >= 25 else "#ECEFF1",
+                                      ec="none", alpha=.85))
+            ax.text(0, -0.16, "0 = 该维度无数据", transform=ax.transAxes,
+                    ha="center", fontsize=8, color="#90A4AE")
+
+        def _radar_multi(rs):
+            ax = fig.add_subplot(111, polar=True)
+            labels = ["确定性", "龙头", "合力", "环境", "赔率"]
+            ang = np.linspace(0, 2 * np.pi, len(labels), endpoint=False).tolist()
+            ang += ang[:1]
+            palette = ["#00695C", "#1565C0", "#8E24AA", "#EF6C00", "#C62828"]
+            for i, r in enumerate(rs[:5]):
+                vals = [_v(r, "cert"), _v(r, "lead"), _v(r, "heli"),
+                        _v(r, "_env"), _odds(r)]
+                c = palette[i % len(palette)]
+                ax.plot(ang, vals + vals[:1], color=c, lw=1.8,
+                        label=f"{r['name']} {r['score']:.0f}")
+                ax.fill(ang, vals + vals[:1], color=c, alpha=.08)
+            ax.set_xticks(ang[:-1])
+            ax.set_xticklabels(labels, fontsize=11)
+            ax.set_ylim(0, 100)
+            ax.set_yticks([20, 40, 60, 80, 100])
+            ax.set_yticklabels([])
+            ax.set_title("多股雷达对比（Top5）", fontsize=12, pad=18)
+            ax.legend(loc="upper right", bbox_to_anchor=(1.28, 1.12),
+                      fontsize=8, frameon=False)
+
+        def _dim_bars(rs, topn):
+            gs = fig.add_gridspec(2, 2, hspace=.55, wspace=.32,
+                                  left=.09, right=.97, top=.9, bottom=.1)
+            for i, (lab, key) in enumerate(DIMS):
+                ax = fig.add_subplot(gs[i // 2, i % 2])
+                rr = sorted([x for x in rs if x.get(key) is not None],
+                            key=lambda x: -(x.get(key) or 0))[:topn]
+                if not rr:
+                    ax.text(.5, .5, "无数据", ha="center", va="center",
+                            color="#90A4AE")
+                    ax.axis("off")
+                    continue
+                names = [x["name"][:6] for x in rr][::-1]
+                vals = [x[key] for x in rr][::-1]
+                ax.barh(names, vals, color=COL[key], alpha=.85)
+                for y, v in enumerate(vals):
+                    ax.text(min(99, v + 1.5), y, f"{v:.0f}", va="center",
+                            fontsize=7.5, color="#455A64")
+                ax.set_xlim(0, 100)
+                ax.set_title(f"{lab} · 前 {len(rr)} 只", fontsize=10,
+                             color=COL[key])
+                ax.tick_params(labelsize=8)
+                ax.grid(axis="x", ls=":", alpha=.4)
+
+        def _fishbone(rs):
+            ax = fig.add_subplot(111)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.axis("off")
+            ax.annotate("", xy=(0.985, 0.5), xytext=(0.03, 0.5),
+                        arrowprops=dict(arrowstyle="-|>", lw=5, color="#263238"))
+            ax.text(0.99, 0.55, "综合分", fontsize=11, color="#004D40",
+                    ha="right")
+            for i, (lab, key) in enumerate(DIMS):
+                x = 0.16 + i * 0.2
+                up = 1 if i % 2 == 0 else -1
+                ax.plot([x, x], [0.5, 0.5 + up * 0.27], color=COL[key], lw=2.4)
+                ax.text(x, 0.5 + up * 0.32, lab, ha="center", fontsize=10.5,
+                        color=COL[key], fontweight="bold")
+                rr = sorted([r for r in rs if r.get(key) is not None],
+                            key=lambda r: -(r.get(key) or 0))[:3]
+                for k, r in enumerate(rr):
+                    yy = 0.5 + up * (0.08 + k * 0.07)
+                    ax.plot([x, x + 0.07], [yy, yy], color=COL[key], lw=1,
+                            alpha=.6)
+                    ax.plot([x + 0.07, x + 0.07], [yy, yy], color=COL[key],
+                            lw=.8, alpha=.6)
+                    ax.text(x + 0.08, yy, f"{r['name']} {r[key]:.0f}",
+                            fontsize=7.5, va="center", color="#455A64")
+            ax.set_title("鱼骨图：综合分的四条主因（各维前 3 只；环境为全局值）",
+                         fontsize=12, color="#004D40")
+
+        def _network(rs, topn):
+            ax = fig.add_subplot(111)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.axis("off")
+            top = rs[:topn]
+            n = max(1, len(top) - 1)
+            for i, (lab, key) in enumerate(DIMS):
+                y = 0.86 - i * 0.21
+                ax.scatter([0.1], [y], s=1000, color=COL[key], alpha=.9,
+                           zorder=3)
+                ax.text(0.1, y, lab, ha="center", va="center", fontsize=9,
+                        color="white", zorder=4)
+                for j, r in enumerate(top):
+                    yy = 0.94 - j * (0.86 / n)
+                    if i == 0:
+                        ax.scatter([0.88], [yy], s=300, color="#B0BEC5",
+                                   zorder=3)
+                        ax.text(0.9, yy, f"{r['name']} {r['score']:.0f}",
+                                fontsize=7.5, va="center", color="#37474F")
+                    val = r.get(key)
+                    if val is None:
+                        continue
+                    ax.plot([0.115, 0.865], [y, yy], color=COL[key],
+                            alpha=min(.75, val / 130.0),
+                            lw=max(.4, val / 45.0), zorder=1)
+            ax.set_title(f"网状图：维度 — 股票（线宽/深浅=分数，Top{topn}）",
+                         fontsize=12, color="#004D40")
+
+        def _mindmap(rs, topn):
+            ax = fig.add_subplot(111)
+            ax.set_xlim(0, 1)
+            ax.set_ylim(0, 1)
+            ax.axis("off")
+            ax.scatter([0.5], [0.5], s=3000, color="#004D40", zorder=3)
+            ax.text(0.5, 0.5, f"强龙榜\nTop{topn}", ha="center", va="center",
+                    fontsize=9.5, color="white", zorder=4)
+            pos = [(0.25, 0.74), (0.25, 0.26), (0.75, 0.74), (0.75, 0.26)]
+            for (lab, key), (px, py) in zip(DIMS, pos):
+                ax.plot([0.5, px], [0.5, py], color=COL[key], lw=2.2,
+                        alpha=.7, zorder=1)
+                ax.scatter([px], [py], s=1600, color=COL[key], zorder=3)
+                ax.text(px, py, lab, ha="center", va="center", fontsize=9,
+                        color="white", zorder=4)
+                rr = sorted([r for r in rs if r.get(key) is not None],
+                            key=lambda r: -(r.get(key) or 0))[:4]
+                dx = -0.19 if px < 0.5 else 0.19
+                for k, r in enumerate(rr):
+                    cy = py + (0.15 - k * 0.10) * (1 if py > 0.5 else -1)
+                    cx = px + dx
+                    ax.plot([px, cx], [py, cy], color=COL[key], lw=.9,
+                            alpha=.55, zorder=1)
+                    ax.scatter([cx], [cy], s=40, color=COL[key], zorder=3)
+                    ax.text(cx + (-0.012 if px < 0.5 else 0.012), cy,
+                            f"{r['name']} {r[key]:.0f}", fontsize=7.5,
+                            ha="right" if px < 0.5 else "left",
+                            va="center", color="#455A64")
+            ax.set_title("思维导图：强龙榜 → 四维 → 各维前 4 只",
+                         fontsize=12, color="#004D40")
+
+        def _draw():
+            rs = _rows()
+            if not rs:
+                st.configure(text="暂无数据，请先点🚀获取并汇总", fg="#C62828")
+                return
+            _sync_stocks(rs)
+            kind = kind_var.get()
+            try:
+                topn = int(topn_var.get())
+            except Exception:
+                topn = 10
+            last["rows"], last["kind"] = rs, kind
+            fig.clear()
+            fig.set_facecolor("#FFFFFF")
+            try:
+                if kind == "个股雷达":
+                    _radar_single(rs)
+                elif kind == "多股雷达":
+                    _radar_multi(rs)
+                elif kind == "维度分布":
+                    _dim_bars(rs, topn)
+                elif kind == "鱼骨图":
+                    _fishbone(rs)
+                elif kind == "网状图":
+                    _network(rs, topn)
+                else:
+                    _mindmap(rs, topn)
+                canvas.draw()
+                st.configure(text=f"已绘制「{kind}」｜{len(rs)} 只候选",
+                             fg="#00695C")
+            except Exception as e:
+                print(f"[强龙] 图形绘制失败: {e}", flush=True)
+                st.configure(text=f"绘制失败：{e}", fg="#C62828")
+
+        def _save():
+            rs = last["rows"] or _rows()
+            if not rs:
+                st.configure(text="无图可入库", fg="#C62828")
+                return
+            try:
+                os.makedirs(chart_dir, exist_ok=True)
+                fn = (f"强龙_{last['kind']}_"
+                      f"{datetime.now().strftime('%Y%m%d_%H%M%S')}.png")
+                p = os.path.join(chart_dir, fn)
+                fig.savefig(p, dpi=120, bbox_inches="tight",
+                            facecolor=fig.get_facecolor())
+                try:
+                    data = (json.load(open(index_file, encoding="utf-8"))
+                            if os.path.exists(index_file) else [])
+                except Exception:
+                    data = []
+                data.append({"ts": datetime.now().strftime("%Y-%m-%d %H:%M"),
+                             "kind": last["kind"], "path": p,
+                             "rows": len(rs)})
+                with open(index_file, "w", encoding="utf-8") as fp:
+                    json.dump(data[-200:], fp, ensure_ascii=False, indent=1)
+                st.configure(text=f"💾 已入库 {fn}", fg="#2E7D32")
+            except Exception as e:
+                messagebox.showerror("入库失败", str(e))
+
+        def _open_dir():
+            try:
+                os.makedirs(chart_dir, exist_ok=True)
+                if os.name == "posix":
+                    os.system(f'open "{chart_dir}"' if os.uname().sysname ==
+                              "Darwin" else f'xdg-open "{chart_dir}"')
+                else:
+                    os.startfile(chart_dir)
+            except Exception as e:
+                messagebox.showerror("打开失败", str(e))
+
+        kind_var.trace_add("write", lambda *a: _draw())
+        stock_var.trace_add("write", lambda *a: _draw())
+        self.root.after(300, _draw) if hasattr(self, "root") else None
+
+    # ══════════ 双击：ENE 风格 K 线弹窗 ══════════
+    def _strong_kline_popup(self, parent, d, root=None):
+        code = str(d.get("code") or "").zfill(6)
+        name = d.get("name") or code
+        win = tk.Toplevel(parent)
+        win.title(f"📈 {name}（{code}）· ENE 指标 K 线")
+        try:
+            win.geometry("1460x960")
+        except Exception:
+            pass
+        head = tk.Frame(win, bg="#004D40")
+        head.pack(fill=tk.X)
+        tk.Label(head, text=f"📈 {name}（{code}）", bg="#004D40", fg="#FFFFFF",
+                 font=("", 13, "bold")).pack(side=tk.LEFT, padx=10, pady=6)
+        tk.Label(head, text=f"综合 {d.get('score', 0):.1f}｜"
+                           f"{d.get('tag_txt') or '—'}",
+                 bg="#004D40", fg="#B2DFDB", font=("", 10)).pack(
+            side=tk.LEFT, padx=8)
+        body = tk.Frame(win, bg="#0D1117")
+        body.pack(fill=tk.BOTH, expand=True)
+        from matplotlib.figure import Figure
+        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+        fig = Figure(figsize=(14.2, 8.9), dpi=100, facecolor="#0D1117")
+        canvas = FigureCanvasTkAgg(fig, body)
+        canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+
+        df = _cert_df(code, 260)
+        if df is None:
+            tk.Label(body, text="K 线数据未取到（网络或代码异常）",
+                     bg="#0D1117", fg="#FF8A80", font=("", 12)).pack(pady=30)
+            return
+        state = {"inds": ["KDJ", "MACD", "主力成本", "缠论"]}
+
+        def _draw():
+            from ui.ene_watch import draw_ene_chart
+            try:
+                fig.clear()
+                draw_ene_chart(
+                    fig, df, state["inds"],
+                    f"{name}（{code}） · 综合 {d.get('score', 0):.1f} · "
+                    f"{d.get('tag_txt') or ''}", None)
+                canvas.draw()
+            except Exception as e:
+                print(f"[强龙] K线绘制失败: {e}", flush=True)
+
+        def _toggle(extra):
+            base = ["KDJ", "MACD", "主力成本", "缠论"]
+            state["inds"] = base + ([] if extra in state["inds"] else [extra])
+            _draw()
+
+        ttk.Button(head, text="风警线", width=8,
+                   command=lambda: _toggle("风警线")).pack(
+            side=tk.RIGHT, padx=4, pady=4)
+        ttk.Button(head, text="资金流", width=8,
+                   command=lambda: _toggle("资金流")).pack(
+            side=tk.RIGHT, padx=4, pady=4)
+        ttk.Button(head, text="ENE模式1", width=10,
+                   command=lambda: (state.update(
+                       inds=["KDJ", "MACD", "主力成本", "缠论"]), _draw())).pack(
+            side=tk.RIGHT, padx=4, pady=4)
+        ttk.Button(head, text="关闭", command=win.destroy).pack(
+            side=tk.RIGHT, padx=8, pady=4)
+        _draw()

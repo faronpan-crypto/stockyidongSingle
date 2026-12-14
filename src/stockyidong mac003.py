@@ -5536,6 +5536,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("💼是否持有", self._show_should_hold_dialog, False, "quick"),
             ("🔥主线雷达", self._show_mainline_dialog, False, "quick"),
             ("🧭主线题材", self._show_mainline_themes_dialog, False, "quick"),
+            ("🐉 获取强龙", self._show_strong, False, "quick"),
             ("🌱淘韭", self._show_taojiu_dialog, False, "quick"),
             ("坐电梯", self.show_elevator_dialog, False, "quick"),
             # ---- 🚦 红绿灯/大盘感知 (quick) ----
@@ -5579,7 +5580,6 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("🤝 合力", self._show_heli, False, "tools"),
             ("🎯 确定性", self._show_certainty, False, "tools"),
             ("🐲 龙头", self._show_leader, False, "tools"),
-            ("🐉 获取强龙", self._show_strong, False, "tools"),
             ("情绪", self.show_market_sentiment_dialog, False, "tools"),
             ("行情统计", self.show_market_breadth_stats_dialog, False, "tools"),
             ("量化总览", self.show_quant_strategy_dialog, False, "tools"),
