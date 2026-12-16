@@ -387,6 +387,10 @@ from ui.tab_database import DatabaseMixin
 from ui.tab_kelly import KellyMixin
 from ui.tab_certainty import CertaintyMixin
 from ui.tab_dragon import DragonMixin
+from ui.tab_paper import PaperMixin
+from ui.tab_ecology import EcologyMixin
+from ui.tab_wheel import WheelMixin
+from ui.tab_flow_race import FlowRaceMixin
 from ui.tab_emotion_insight import EmotionInsightMixin
 from ui.tab_strong import StrongStockMixin
 from ui.tab_wordcloud import WordcloudMixin
@@ -467,7 +471,7 @@ from ui.tab_martin import MartinMixin
 from ui.tab_financial_check import FinancialCheckMixin
 import ui.stock_web_open as _web_open
 
-class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMixin, BuildersMixin, ButtonsMixin, CaochuanMixin, CangweiMixin, CertaintyMixin, ChecksMixin, ChoiceMixin, ChouMaMixin, ConfigMixin, CrawlerMixin, DapanMixin, DatabaseMixin, DbSearchMixin, DefaultConfigMixin, EmoDeepMixin, EmotionInsightMixin, StrongStockMixin, EventCalendarMixin, ExportMixin, FileIoMixin, FinanceMixin, FinancialCheckMixin, FullLinkMixin, FormatMixin, GettersMixin, HoldingCheckMixin, HoldingsMixin, HotMixin, IfindMixin, IndicatorMixin, InfoHubMixin, InnerClassMixin, JianLouMixin, KellyMixin, DragonMixin, LeaderMixin, LearningMixin, MartinMixin, MathMixin, MoneyFlowMixin, NavMixin, Nav2Mixin, NewsMixin, PipelineMixin, RealtimeMixin, RenderMixin, RestMixin, ScheduleMixin, ScreenshotMixin, SpiderReaderMixin, StockDetailMixin, TechStageMixin, ThreadMixin, TokenMixin, ToplevelMixin, TradeMixin, TushareMixin, WarningMixin, WebMixin, WencaiMixin, WeChatVVMixin, YingmiMixin, ZhihuMixin, WordcloudMixin, BetaAlphaMixin):
+class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMixin, BuildersMixin, ButtonsMixin, CaochuanMixin, CangweiMixin, CertaintyMixin, ChecksMixin, ChoiceMixin, ChouMaMixin, ConfigMixin, CrawlerMixin, DapanMixin, DatabaseMixin, DbSearchMixin, DefaultConfigMixin, EmoDeepMixin, EmotionInsightMixin, StrongStockMixin, EventCalendarMixin, ExportMixin, FileIoMixin, FinanceMixin, FinancialCheckMixin, FullLinkMixin, FormatMixin, GettersMixin, HoldingCheckMixin, HoldingsMixin, HotMixin, IfindMixin, IndicatorMixin, InfoHubMixin, InnerClassMixin, JianLouMixin, KellyMixin, DragonMixin, LeaderMixin, PaperMixin, EcologyMixin, WheelMixin, FlowRaceMixin, LearningMixin, MartinMixin, MathMixin, MoneyFlowMixin, NavMixin, Nav2Mixin, NewsMixin, PipelineMixin, RealtimeMixin, RenderMixin, RestMixin, ScheduleMixin, ScreenshotMixin, SpiderReaderMixin, StockDetailMixin, TechStageMixin, ThreadMixin, TokenMixin, ToplevelMixin, TradeMixin, TushareMixin, WarningMixin, WebMixin, WencaiMixin, WeChatVVMixin, YingmiMixin, ZhihuMixin, WordcloudMixin, BetaAlphaMixin):
     # ═══════ 🌐 股票多站打开 (单击股票同时在多站打开) ═══════
     def _open_web_settings(self):
         _web_open.show_settings_dialog(self)
@@ -5579,6 +5583,8 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("📉 成长周期", self._show_growth_cycle, False, "tools"),
             ("🤝 合力", self._show_heli, False, "tools"),
             ("🎯 确定性", self._show_certainty, False, "tools"),
+            ("🌱 生态位", self._show_ecology, False, "tools"),
+            ("🌊 板块轮动", self._show_flow_race, False, "tools"),
             ("🐲 龙头", self._show_leader, False, "tools"),
             ("情绪", self.show_market_sentiment_dialog, False, "tools"),
             ("行情统计", self.show_market_breadth_stats_dialog, False, "tools"),

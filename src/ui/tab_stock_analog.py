@@ -694,6 +694,9 @@ def build_stock_analog_tab(parent, win, get_target):
     etf_lbl = tk.Label(etf_hdr, text="刷新后自动加载（双击本区可整块弹窗）",
                        bg=_BG, fg="#607D8B", font=("", 9))
     etf_lbl.pack(side=tk.LEFT, padx=8)
+    tk.Label(etf_hdr, text="灰=类比日　橙=类比均线　红=今日　▲买 ▼卖　"
+                           "绿虚线=预测最高点",
+             bg=_BG, fg="#78909C", font=("", 9)).pack(side=tk.LEFT, padx=6)
     tk.Button(etf_hdr, text="⤢ 整块放大", bg="#455A64", fg="white",
               relief=tk.FLAT, font=("", 9, "bold"),
               command=lambda: _open_etf_popup()).pack(side=tk.RIGHT, padx=4)
@@ -723,7 +726,7 @@ def build_stock_analog_tab(parent, win, get_target):
                    sticky="nsew", padx=2, pady=2)
         tk.Label(_cell, text=f"{_n}({_c})", bg="#FFFFFF", fg="#0D47A1",
                  font=("", 10, "bold"), anchor="w").pack(fill=tk.X, padx=4)
-        _holder = tk.Frame(_cell, bg="#FFFFFF", height=100)
+        _holder = tk.Frame(_cell, bg="#FFFFFF", height=160)
         _holder.pack(fill=tk.BOTH, expand=True, padx=2, pady=(0, 2))
         etf_cells.append((_c, _n, _holder))
 
@@ -977,10 +980,12 @@ def build_stock_analog_tab(parent, win, get_target):
         except Exception:
             traceback.print_exc()
 
-    def _draw_etf(holder, res, name, figsize=(2.6, 1.15), dpi=90,
+    def _draw_etf(holder, res, name, figsize=(2.6, 1.3), dpi=90,
                   key=None):
-        """单只 ETF 分时类比图：灰=类比日、橙=类比均线、红=今日实际，
-        红▲买 / 绿▼卖，绿虚线=预测最高点（与上方类比图同一套画法）。"""
+        """单只 ETF 分时类比图，与上方指数类比图同一套标注：
+        灰=类比日、橙=类比均线、红=今日实际，红▲买 / 绿▼卖（带「买/卖」文字），
+        绿虚线=预测最高点（带「预测最高点 HH:MM」文字）；
+        图下两行小结：今日低/高时段、相对类比均线买卖点、预测高点、最相似历史日。"""
         try:
             import matplotlib
             matplotlib.use("TkAgg")
@@ -993,10 +998,17 @@ def build_stock_analog_tab(parent, win, get_target):
             key = key or f"etf:{name}"
             old = cv_holder.get(key)
             if old is not None:
-                old.get_tk_widget().destroy()
-            else:
-                for ch in holder.winfo_children():   # 清掉「正在计算…」占位
+                try:
+                    old.get_tk_widget().destroy()
+                except Exception:
+                    pass
+            for ch in list(holder.winfo_children()):   # 清占位/旧图/旧小结
+                try:
                     ch.destroy()
+                except Exception:
+                    pass
+            big = figsize[0] >= 3.4
+            fs_txt = 8.5 if big else 5.5
             fig = Figure(figsize=figsize, dpi=dpi, facecolor="#FFFFFF")
             ax = fig.add_subplot(111)
             ax.set_facecolor("#FFFFFF")
@@ -1011,17 +1023,33 @@ def build_stock_analog_tab(parent, win, get_target):
             ty = [res.get("tvals", {}).get(s) for s in _SLOTS]
             ax.plot(x, [v if v is not None else float("nan") for v in ty],
                     color="#D81B60", lw=1.5, marker="o", ms=2)
+            # 相对类比均线的买卖点：▲买 / ▼卖 + 文字
             for s, act in (res.get("signals") or []):
                 if s not in _SLOTS or s not in (res.get("tvals") or {}):
                     continue
                 i = _SLOTS.index(s)
+                yv = res["tvals"][s]
                 buy = act == "买"
-                ax.scatter([i], [res["tvals"][s]], marker="^" if buy else "v",
-                           s=26, color="#D32F2F" if buy else "#2E7D32",
+                ax.scatter([i], [yv], marker="^" if buy else "v",
+                           s=40 if big else 26,
+                           color="#D32F2F" if buy else "#2E7D32",
                            edgecolors="white", linewidths=0.6, zorder=6)
+                ax.annotate(act, xy=(i, yv),
+                            xytext=(2, 6 if buy else -11),
+                            textcoords="offset points",
+                            fontsize=fs_txt, fontweight="bold", zorder=7,
+                            color="#D32F2F" if buy else "#2E7D32")
+            # 预测最高点：绿虚线 + 文字标注
             if res.get("pred_hi_slot") in _SLOTS:
-                ax.axvline(_SLOTS.index(res["pred_hi_slot"]),
-                           color="#43A047", ls="--", lw=0.8)
+                i = _SLOTS.index(res["pred_hi_slot"])
+                ax.axvline(i, color="#43A047", ls="--", lw=0.9, zorder=3)
+                ax.annotate(f"预测最高点 {res['pred_hi_slot']}",
+                            xy=(i, 1.0), xycoords=("data", "axes fraction"),
+                            xytext=(0, -1), textcoords="offset points",
+                            ha="center", va="top", fontsize=fs_txt,
+                            color="#2E7D32", zorder=8,
+                            bbox=dict(boxstyle="round,pad=0.12",
+                                      fc="white", ec="none", alpha=0.75))
             ax.axhline(0, color="#90A4AE", lw=0.7)
             ax.set_xticks([0, 2, 5, 7])
             ax.set_xticklabels([_SLOTS[i] for i in (0, 2, 5, 7)], fontsize=6)
@@ -1035,6 +1063,26 @@ def build_stock_analog_tab(parent, win, get_target):
             canvas.draw()
             canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
             cv_holder[key] = canvas
+            # ── 图下文字小结（与图2 右侧说明同一口径）──
+            lo = res.get("cur_lo") or (None, None)
+            hi_ = res.get("cur_hi") or (None, None)
+            sig = res.get("signals") or []
+            sig_t = "　".join(f"{a}{s}" for s, a in sig) or "暂无买卖点"
+            t1 = (f"今日 低{lo[0]:+.2f}%@{lo[1]}　高{hi_[0]:+.2f}%@{hi_[1]}"
+                  f"　{sig_t}" if lo[0] is not None and hi_[0] is not None
+                  else sig_t)
+            phv = res.get("pred_hi")
+            phis = res.get("pred_hi_slot") or "—"
+            sim = "—"
+            if res.get("analogs"):
+                a0 = res["analogs"][0]
+                sim = f"{a0.get('date', '—')}(距{a0.get('dist', 0):.2f})"
+            t2 = (f"预测高点 {phis}"
+                  f"{'' if phv is None else f' {phv:+.2f}%'}　最相似 {sim}")
+            tk.Label(holder, text=t1 + "\n" + t2, bg="#FFFFFF", fg="#37474F",
+                     font=("", 9 if big else 7), justify="left",
+                     anchor="w", wraplength=int(figsize[0] * dpi * 0.92)
+                     ).pack(fill=tk.X, padx=3, pady=(0, 2))
         except Exception:
             traceback.print_exc()
 

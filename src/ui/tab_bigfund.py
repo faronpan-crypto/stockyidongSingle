@@ -236,16 +236,26 @@ class BigFundTab:
         self.note.config(state=tk.DISABLED)
         right.add(self.note, minsize=120)
 
-        # 右下角：所选个股的一目均衡图（ENE 轨道 + 附图指标）
+        # 右下角：所选个股的一目均衡图（ENE 轨道 + 附图指标）+ 其它 Tab
         self.chart = tk.Frame(right, bg="white")
         tk.Label(self.chart,
                  text="📈 一目均衡 · ENE 轨道 · 附图(成交量/MACD/KDJ)",
                  bg="#EDE7F6", fg="#4A148C", font=("", 10, "bold"),
                  anchor="w").pack(fill=tk.X)
-        self.chart_body = tk.Frame(self.chart, bg="white")
+        self.nb_chart = ttk.Notebook(self.chart)
+        self.nb_chart.pack(fill=tk.BOTH, expand=True)
+        tab_ichi = tk.Frame(self.nb_chart, bg="white")
+        self.nb_chart.add(tab_ichi, text="☁ 一目均衡")
+        self.chart_body = tk.Frame(tab_ichi, bg="white")
         self.chart_body.pack(fill=tk.BOTH, expand=True)
         tk.Label(self.chart_body, text="选中上方个股即自动画出该股一目均衡图",
                  bg="white", fg="#90A4AE", font=("", 10)).pack(expand=True)
+        try:
+            from ui.sector_stock_tabs import ExtraTabs
+            self.extra = ExtraTabs(self.nb_chart, with_kline=True, with_ichimoku=False)
+        except Exception as e:
+            self.extra = None
+            print(f"[大基金] 附加 Tab 构建失败: {e}", flush=True)
         right.add(self.chart, minsize=320)
         self.stree.bind("<<TreeviewSelect>>", self._on_stock_pick)
 
@@ -559,6 +569,20 @@ class BigFundTab:
             tk.Label(self.chart_body, text=f"❌ 绘图失败：{e}", bg="white",
                      fg="#C62828", font=("", 9), wraplength=560,
                      justify="left").pack(expand=True)
+        # 同步其它 Tab：K线 / ENE / 融资 / 生态位 / 高频参与度 / 资讯
+        try:
+            if getattr(self, "extra", None):
+                rows = [{
+                    "day": str(df.iloc[i].get("date"))[:10],
+                    "open": float(df.iloc[i]["open"]),
+                    "high": float(df.iloc[i]["high"]),
+                    "low": float(df.iloc[i]["low"]),
+                    "close": float(df.iloc[i]["close"]),
+                    "volume": float(df.iloc[i].get("volume", 0) or 0),
+                } for i in range(len(df))]
+                self.extra.load(code, name, rows)
+        except Exception as e:
+            print(f"[大基金] 附加 Tab 渲染失败 {code}: {e}", flush=True)
 
     # ── AI ──
     def _ai_analyze(self):

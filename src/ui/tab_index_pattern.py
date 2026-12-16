@@ -608,6 +608,7 @@ def analyze_analog_days(code, kind="index", target_date=None, top_k=10):
     return {
         "ok": True, "code": code, "kind": kind,
         "target_date": tgt["date"], "target_wd": tgt.get("wd", ""),
+        "data_until": f"{str(df['date'].iloc[-1])} {str(df['time'].iloc[-1])}",
         "target_cur": tvals.get(done[-1]),
         "trade_days": len(rows), "scale": 30,
         "analogs": analogs, "slots": slots,
@@ -7347,7 +7348,8 @@ D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸
                          bg="#F8FAFC", fg="#9E9E9E", font=("", 8)
                          ).pack(side=tk.RIGHT)
 
-            t5_status.set(f"✅ 完成 | {result['trade_days']}日 | {scale}min | 阈值≥{threshold}%")
+            t5_status.set(f"✅ 完成 | {result['trade_days']}日 | {scale}min | 阈值≥{threshold}%"
+                          f" | 数据截至 {result.get('data_until', '?')}")
 
         except Exception as _e:
             import traceback; traceback.print_exc()
@@ -7380,7 +7382,8 @@ D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸
             t5_sug_text.insert(
                 tk.END,
                 f"📅 {_name}({_code}) 类比日统计 · 目标 {target}（周{wd}）"
-                f" · {res.get('trade_days', '?')}个交易日\n" + "═" * 55 + "\n\n")
+                f" · {res.get('trade_days', '?')}个交易日"
+                f" · 数据截至 {res.get('data_until', '?')}\n" + "═" * 55 + "\n\n")
             for i, s in enumerate(res.get("suggestions", []), 1):
                 t5_sug_text.insert(tk.END, f"{i}. {s}\n\n")
             t5_sug_text.config(state="disabled")

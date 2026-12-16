@@ -1568,23 +1568,26 @@ def _na_saved(limit=300):
         conn.close()
 
 
-def open_yaogu_scan(parent, mode="yaogu"):
+def open_yaogu_scan(parent, mode="yaogu", embed=None):
     cfg = MODES.get(mode, MODES["yaogu"])
-    if _INSTANCE.get(mode) is not None:
-        try:
-            if _INSTANCE[mode].winfo_exists():
-                _INSTANCE[mode].lift()
-                _INSTANCE[mode].focus_force()
-                return
-        except Exception:
-            pass
+    if embed is not None:
+        win = embed
+    else:
+        if _INSTANCE.get(mode) is not None:
+            try:
+                if _INSTANCE[mode].winfo_exists():
+                    _INSTANCE[mode].lift()
+                    _INSTANCE[mode].focus_force()
+                    return
+            except Exception:
+                pass
 
-    win = tk.Toplevel(parent)
-    _INSTANCE[mode] = win
-    win.title(cfg["title"])
-    win.geometry("1280x840")
-    win.minsize(1000, 680)
-    win.configure(bg="#FAFAFA")
+        win = tk.Toplevel(parent)
+        _INSTANCE[mode] = win
+        win.title(cfg["title"])
+        win.geometry("1280x840")
+        win.minsize(1000, 680)
+        win.configure(bg="#FAFAFA")
 
     state = {"items": [], "counter": Counter(), "rows": [], "name_map": {},
              "running": False, "stage": "就绪",
@@ -1613,6 +1616,14 @@ def open_yaogu_scan(parent, mode="yaogu"):
                          state=tk.DISABLED,
                          command=lambda: _comprehensive())
     btn_comp.pack(side=tk.LEFT, padx=(0, 8), pady=6)
+    tk.Button(top, text="⚡高频参与", bg="#00897B", fg="white",
+              font=("", 12, "bold"), relief=tk.FLAT,
+              command=lambda: _hf_participation()).pack(
+        side=tk.LEFT, padx=(0, 6), pady=6)
+    tk.Button(top, text="🚀 预测大涨", bg="#B71C1C", fg="white",
+              font=("", 12, "bold"), relief=tk.FLAT,
+              command=lambda: _predict_rise()).pack(
+        side=tk.LEFT, padx=(0, 6), pady=6)
     tk.Button(top, text="🐟 个股类比", bg="#1565C0", fg="white",
               font=("", 13, "bold"), relief=tk.FLAT,
               command=lambda: _stock_analog()).pack(
@@ -1621,15 +1632,23 @@ def open_yaogu_scan(parent, mode="yaogu"):
               font=("", 13, "bold"), relief=tk.FLAT,
               command=lambda: open_low_start(win)).pack(
         side=tk.LEFT, padx=(0, 8), pady=6)
+    tk.Button(top, text="📤 提取保存", bg="#00838F", fg="white",
+              font=("", 13, "bold"), relief=tk.FLAT,
+              command=lambda: _export_watch(win)).pack(
+        side=tk.LEFT, padx=(0, 8), pady=6)
+    tk.Button(top, text="📁 目录", bg="#455A64", fg="white",
+              font=("", 13, "bold"), relief=tk.FLAT,
+              command=lambda: _choose_export_dir(win)).pack(
+        side=tk.LEFT, padx=(0, 8), pady=6)
     tk.Label(top, text="关键词:", bg="#F3E5F5", fg="#4A148C",
              font=("", 12, "bold")).pack(side=tk.LEFT)
     kw_var = tk.StringVar(value=cfg["kw"])
-    tk.Entry(top, textvariable=kw_var, font=("", 12), width=38,
+    tk.Entry(top, textvariable=kw_var, font=("", 12), width=26,
              bg="white", fg="black").pack(side=tk.LEFT, padx=6, pady=6)
     status_var = tk.StringVar(value=f"就绪：点「开始扫描」抓取{cfg['prefix']}资讯")
     tk.Label(top, textvariable=status_var, bg="#F3E5F5", fg="#6A1B9A",
              font=("", 12)).pack(side=tk.LEFT, padx=8)
-    prog = ttk.Progressbar(top, mode="determinate", length=220)
+    prog = ttk.Progressbar(top, mode="determinate", length=150)
     prog.pack(side=tk.RIGHT, padx=10, pady=10)
 
     nb = ttk.Notebook(win)
@@ -3739,6 +3758,59 @@ def open_yaogu_scan(parent, mode="yaogu"):
             traceback.print_exc()
             messagebox.showerror("综合判断", f"打开失败：{e}", parent=win)
 
+    def _hf_participation():
+        """⚡ 高频参与度：大数据建模衡量高频资金在个股中的参与活跃程度"""
+        rows = state.get("rows") or []
+        if not rows:
+            _restore_last()
+            rows = state.get("rows") or []
+        if not rows:
+            messagebox.showinfo(
+                "提示", "暂无扫描结果：请点「开始扫描」抓取，"
+                        "或先用「📂 从资讯库获取」载入已存数据",
+                parent=win)
+            return
+        focus = None
+        for tv in (tv_lt, tv_sc, tv_disc):
+            try:
+                sel = tv.selection()
+            except Exception:
+                sel = ()
+            if not sel:
+                continue
+            v = tv.item(sel[0], "values")
+            if v and len(v) > 1:
+                focus = str(v[1]).zfill(6)
+                break
+        try:
+            from ui.hf_participation import show_hf_participation
+            show_hf_participation(win, rows, mode=mode, focus=focus)
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror("高频参与度", f"打开失败：{e}", parent=win)
+
+    def _predict_rise():
+        """🚀 预测大涨：判断当前选中股（或弹窗内输入）今日是否大涨并溯源信号"""
+        rows = state.get("rows") or []
+        focus = None
+        for tv in (tv_lt, tv_sc, tv_disc):
+            try:
+                sel = tv.selection()
+            except Exception:
+                sel = ()
+            if not sel:
+                continue
+            v = tv.item(sel[0], "values")
+            if v and len(v) > 1:
+                focus = (str(v[1]).zfill(6), str(v[0]))
+                break
+        try:
+            from ui.predict_rise import show_predict_rise
+            show_predict_rise(win, pool=rows, focus=focus)
+        except Exception as e:
+            traceback.print_exc()
+            messagebox.showerror("预测大涨", f"打开失败：{e}", parent=win)
+
     def _stock_analog():
         """当前选中个股 → 🐟 个股类比分时弹窗。"""
         row = None
@@ -4196,8 +4268,213 @@ def open_yaogu_scan(parent, mode="yaogu"):
         _INSTANCE.pop(mode, None)
         win.destroy()
 
-    win.bind("<Escape>", lambda _e: _on_close())
-    win.protocol("WM_DELETE_WINDOW", _on_close)
+    if embed is None:
+        win.bind("<Escape>", lambda _e: _on_close())
+        win.protocol("WM_DELETE_WINDOW", _on_close)
+
+
+_EXPORT_CFG = os.path.expanduser("~/.stockyidong_export_dir.json")
+_DEFAULT_EXPORT_DIR = os.path.expanduser("~/Desktop")
+
+
+def _export_dir():
+    """导出目录：默认桌面，可在「📁 目录」里改。"""
+    d = ""
+    try:
+        with open(_EXPORT_CFG, "r", encoding="utf-8") as f:
+            d = (json.load(f) or {}).get("dir") or ""
+    except Exception:
+        d = ""
+    if not d:
+        d = _DEFAULT_EXPORT_DIR
+    if not os.path.isdir(d):
+        alt = os.path.expanduser("~")
+        d = alt if not os.path.isdir(d) else d
+    return d
+
+
+def _choose_export_dir(win):
+    from tkinter import filedialog
+    cur = _export_dir()
+    d = filedialog.askdirectory(parent=win, title="选择导出目录",
+                                initialdir=cur, mustexist=True)
+    if not d:
+        return
+    try:
+        with open(_EXPORT_CFG, "w", encoding="utf-8") as f:
+            json.dump({"dir": d}, f, ensure_ascii=False)
+    except Exception:
+        pass
+    try:
+        messagebox.showinfo("导出目录", f"已设置为：\n{d}", parent=win)
+    except Exception:
+        pass
+
+
+def _export_watch(win):
+    """📤 提取当前窗口所有表格里的股票 → 同花顺自选 / 文本 / 图片（带时间）。"""
+    import re
+    import os
+    import datetime
+
+    pat = re.compile(r"^\d{6}$")
+    rows = {}
+
+    def _walk(w):
+        yield w
+        try:
+            ch = w.winfo_children()
+        except Exception:
+            ch = []
+        for c in ch:
+            yield from _walk(c)
+
+    for w in _walk(win):
+        try:
+            if not isinstance(w, ttk.Treeview):
+                continue
+        except Exception:
+            continue
+        heads = []
+        try:
+            for col in w["columns"]:
+                heads.append(str(w.heading(col, "text")))
+        except Exception:
+            pass
+        name_col = next((i for i, h in enumerate(heads)
+                         if "名称" in h or "股票" in h), 1)
+        for iid in w.get_children():
+            try:
+                vals = list(w.item(iid, "values"))
+            except Exception:
+                continue
+            code = None
+            for v in vals:
+                s = str(v).strip()
+                if pat.match(s):
+                    code = s
+                    break
+            if not code:
+                continue
+            nm = ""
+            if 0 <= name_col < len(vals):
+                nm = str(vals[name_col]).strip()
+            if not nm or pat.match(nm):
+                for v in vals:
+                    s = str(v).strip()
+                    if 2 <= len(s) <= 10 and not re.search(r"[\d.%¥+]", s):
+                        nm = s
+                        break
+            src = "表格" if "妖股" not in " ".join(heads) else "妖股"
+            if any("板块" in h for h in heads):
+                src = "板块/主线"
+            d = rows.setdefault(code, {"name": nm, "src": set()})
+            if nm and not d["name"]:
+                d["name"] = nm
+            d["src"].add(src)
+
+    if not rows:
+        messagebox.showinfo("提取保存", "当前窗口没提取到股票，请先扫描或打开综合判断。",
+                            parent=win)
+        return
+
+    ts = datetime.datetime.now()
+    stamp = ts.strftime("%Y%m%d_%H%M")
+    human = ts.strftime("%Y-%m-%d %H:%M:%S")
+    outdir = _export_dir()
+    try:
+        os.makedirs(outdir, exist_ok=True)
+    except Exception:
+        outdir = os.path.expanduser("~")
+
+    def _mk(c):
+        if c.startswith(("6", "9")):
+            return "sh" + c
+        if c.startswith(("8", "4")):
+            return "bj" + c
+        return "sz" + c
+
+    items = sorted(rows.items(), key=lambda kv: kv[0])
+    p_ths = os.path.join(outdir, f"同花顺自选_{stamp}.txt")
+    p_code = os.path.join(outdir, f"代码清单_{stamp}.txt")
+    p_read = os.path.join(outdir, f"自选清单_{stamp}.txt")
+    p_png = os.path.join(outdir, f"自选清单_{stamp}.png")
+
+    with open(p_ths, "w", encoding="utf-8") as f:
+        f.write("\n".join(_mk(c) for c, _ in items) + "\n")
+    with open(p_code, "w", encoding="utf-8") as f:
+        f.write("\n".join(c for c, _ in items) + "\n")
+    with open(p_read, "w", encoding="utf-8") as f:
+        f.write(f"提取时间：{human}\n共 {len(items)} 只\n")
+        f.write("格式说明：同花顺 → 自选股 → 导入，选 “同花顺自选_*.txt”\n")
+        f.write("=" * 56 + "\n")
+        for c, d in items:
+            f.write(f"{c}  {d['name'] or '—'}  [{'/'.join(sorted(d['src']))}]\n")
+
+    try:
+        from PIL import Image as _Img, ImageDraw as _Draw, ImageFont as _Font
+        W, rh, pad = 780, 30, 16
+        H = 116 + rh * len(items)
+        img = _Img.new("RGB", (W, H), "#FFFFFF")
+        dr = _Draw.Draw(img)
+        try:
+            _fp_list = ["/System/Library/Fonts/STHeiti Light.ttc",
+                        "/System/Library/Fonts/Hiragino Sans GB.ttc",
+                        "/System/Library/Fonts/Supplemental/Songti.ttc",
+                        "/Library/Fonts/Arial Unicode.ttf"]
+            _fpath = None
+            for _p in _fp_list:
+                try:
+                    _Font.truetype(_p, 20)
+                    _fpath = _p
+                    break
+                except Exception:
+                    continue
+            if _fpath:
+                ft = _Font.truetype(_fpath, 19)
+                fb = _Font.truetype(_fpath, 23)
+                fs = _Font.truetype(_fpath, 16)
+            else:
+                ft = fb = fs = _Font.load_default()
+        except Exception:
+            ft = fb = fs = _Font.load_default()
+        dr.rectangle([0, 0, W, 58], fill="#00695C")
+        dr.text((pad, 15), f"自选股清单 · 共 {len(items)} 只", font=fb,
+                fill="#FFFFFF")
+        dr.text((pad, 68), f"提取时间 {human}", font=fs, fill="#37474F")
+        dr.text((pad + 420, 68), "同花顺导入：同花顺自选_*.txt",
+                font=fs, fill="#37474F")
+        dr.line([pad, 94, W - pad, 94], fill="#B0BEC5")
+        y = 100
+        for i, (c, d) in enumerate(items, 1):
+            if i % 2 == 1:
+                dr.rectangle([8, y - 3, W - 8, y + rh - 4], fill="#F5F7FA")
+            dr.text((pad, y), f"{i:>3}", font=fs, fill="#90A4AE")
+            dr.text((pad + 46, y), c, font=ft, fill="#1565C0")
+            dr.text((pad + 150, y), (d["name"] or "—")[:10], font=ft,
+                    fill="#212121")
+            dr.text((pad + 320, y), "/".join(sorted(d["src"])), font=fs,
+                    fill="#6D4C41")
+            y += rh
+        img.save(p_png)
+        png_ok = True
+    except Exception as e:
+        print(f"[提取保存] 图片生成失败: {e}", flush=True)
+        png_ok = False
+
+    msg = (f"已提取 {len(items)} 只股票\n\n"
+           f"同花顺自选：{p_ths}\n纯代码清单：{p_code}\n"
+           + (f"图片：{p_png}\n" if png_ok else "")
+           + f"文本：{p_read}\n\n目录：{outdir}\n"
+           f"（要换目录点顶部「📁 目录」）")
+    try:
+        messagebox.showinfo("提取保存完成", msg, parent=win)
+    except Exception:
+        pass
+    try:
+        win._export_dir = outdir
+    except Exception:
+        pass
 
 
 def open_mainline_scan(parent):

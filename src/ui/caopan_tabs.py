@@ -1652,15 +1652,20 @@ _ZUXUN = [
 ]
 
 
-def build_zuxun_tab(parent, get_snap=None, make_canvas=None):
+def build_zuxun_tab(parent, get_snap=None, make_canvas=None, app=None):
     fr = tk.Frame(parent, bg=_BG)
     head = tk.Label(fr, text="📜 A股祖训 · 用血换来的 30 条铁律（按类别整理）",
                     bg=_PANEL, fg=_GOLD, font=("", 13, "bold"), anchor="w",
                     padx=12, pady=8)
     head.pack(fill=tk.X, padx=6, pady=(4, 0))
 
-    body = tk.Frame(fr, bg=_BG)
-    body.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+    pw = tk.PanedWindow(fr, orient="vertical", sashwidth=6, bg=_BG, bd=0,
+                        sashrelief="flat")
+    pw.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+
+    body = tk.Frame(pw, bg=_BG, height=300)
+    body.pack_propagate(False)
+    pw.add(body, minsize=140, stretch="never")
     for i in range(3):
         body.columnconfigure(i, weight=1, uniform="z")
 
@@ -1668,7 +1673,8 @@ def build_zuxun_tab(parent, get_snap=None, make_canvas=None):
                   padx=12, pady=8)
     sb = ttk.Scrollbar(body, orient="vertical", command=txt.yview)
     txt.configure(yscrollcommand=sb.set, state="normal")
-    txt.grid(row=0, column=0, columnspan=3, sticky="nsew")
+    txt.grid(row=0, column=0, columnspan=2, sticky="nsew")
+    sb.grid(row=0, column=2, sticky="ns")
     body.rowconfigure(0, weight=1)
 
     txt.tag_configure("cat", font=("", 14, "bold"), foreground=_GOLD,
@@ -1686,7 +1692,109 @@ def build_zuxun_tab(parent, get_snap=None, make_canvas=None):
         return "break"
     txt.bind("<MouseWheel>", _wheel)
     fr.body_text = txt
+
+    # ── 下半：与「📜A股祖训」按钮弹窗同款的分类 Tab ──
+    sub = ttk.Notebook(pw)
+    pw.add(sub, minsize=220, stretch="always")
+    _build_zuxun_sub_tabs(sub, app, tk, ttk)
     return fr, (lambda snap: None)
+
+
+# 祖训分类（与 tab_dapan._show_zuxun_dialog 的分类完全一致）
+_ZUXUN_CATS = [
+    ("🆘 高开低开", [0, 1, 2, 3]),
+    ("⏰ 盘中时段", [4, 5, 6, 7]),
+    ("🔄 做T警示", [8, 9, 10, 11]),
+    ("📈 趋势判断", [12, 13, 14, 15]),
+    ("🕐 时间窗口", [16, 17, 18, 19]),
+    ("💥 去杠杆强平", [20, 21, 22]),
+    ("📊 量能观察", [23, 24, 25, 26]),
+    ("⛔ 铁律纪律", [27, 28, 29, 30, 31, 32]),
+]
+
+
+def _build_zuxun_sub_tabs(nb, app, tk, ttk):
+    """把祖训弹窗的分类 Tab + 今日匹配警示 + 游资 搬进操盘计划的祖训页"""
+    from tkinter import scrolledtext
+
+    zx_list = []
+    try:
+        from ui.tab_dapan import DapanMixin as _DM
+        zx_list = list(getattr(_DM, "_ZUXUN_LIST", []) or [])
+    except Exception:
+        zx_list = []
+
+    diag = None
+    if app is not None and hasattr(app, "_diagnose_today_market"):
+        try:
+            diag = app._diagnose_today_market()
+        except Exception:
+            diag = None
+    matched = set((diag or {}).get("matched_indices") or [])
+
+    font_size = {"v": 13}
+
+    def _add_tab(title, indices, open_):
+        frame = ttk.Frame(nb)
+        nb.add(frame, text=title)
+        if not open_:
+            frame = frame
+        box = tk.Frame(frame, bg="#FAFAFA")
+        box.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+        txt = scrolledtext.ScrolledText(box, wrap=tk.WORD,
+                                        font=("Menlo", font_size["v"]),
+                                        bg="#FAFAFA", fg="#1A237E", padx=12, pady=8)
+        txt.pack(fill=tk.BOTH, expand=True)
+        txt.tag_configure("hit", background="#FFEBEE", foreground="#C62828",
+                          font=("Menlo", font_size["v"], "bold"))
+        txt.tag_configure("code", foreground="#B71C1C",
+                          font=("Menlo", font_size["v"], "bold"))
+        if not zx_list:
+            txt.insert("end", "（祖训库未加载：请确认 tab_dapan 模块可用）\n")
+        for idx in indices:
+            if idx >= len(zx_list):
+                continue
+            code, title_, slogan, reason, action = zx_list[idx]
+            hit = idx in matched
+            txt.insert("end", "═" * 58 + "\n")
+            txt.insert("end", f"{code}  {title_}" + ("  🎯[今日命中]" if hit else "") + "\n",
+                       ("hit",) if hit else ("code",))
+            txt.insert("end", f"  📌 口诀: {slogan}\n")
+            txt.insert("end", f"  💡 原因: {reason}\n")
+            txt.insert("end", f"  🎯 应对: {action}\n")
+        txt.configure(state=tk.DISABLED)
+        return txt
+
+    for title, idxs in _ZUXUN_CATS:
+        _add_tab(title, idxs, True)
+
+    # 今日匹配警示（有实时诊断才有内容）
+    f_hit = ttk.Frame(nb)
+    nb.add(f_hit, text="🎯 今日匹配警示")
+    t_hit = scrolledtext.ScrolledText(f_hit, wrap=tk.WORD, font=("Menlo", font_size["v"]),
+                                      bg="#FAFAFA", fg="#C62828", padx=12, pady=8)
+    t_hit.pack(fill=tk.BOTH, expand=True, padx=6, pady=6)
+    if diag:
+        t_hit.insert("end", f"🎯 今日判断：{diag.get('verdict', '--')}\n\n")
+        hits = [zx_list[i] for i in sorted(matched) if i < len(zx_list)]
+        if hits:
+            for code, title_, slogan, reason, action in hits:
+                t_hit.insert("end", f"{code}  {title_}\n  📌 口诀: {slogan}\n"
+                                    f"  🎯 应对: {action}\n{'-' * 50}\n")
+        else:
+            t_hit.insert("end", "（今日无命中条目）\n")
+    else:
+        t_hit.insert("end", "（未取到实时诊断，请在主界面刷新大盘数据后再看）\n")
+    t_hit.configure(state=tk.DISABLED)
+
+    # 游资（批量导入 Word/PDF + 提取 Skill + 图形化）
+    try:
+        from ui.zuxun_hotmoney import build_hotmoney_tab
+        f_hot = ttk.Frame(nb)
+        nb.add(f_hot, text="🔥 游资")
+        build_hotmoney_tab(f_hot, root=nb.winfo_toplevel())
+    except Exception as _e:
+        print(f"[📜祖训] 游资Tab加载失败: {_e}", flush=True)
 
 
 # ══════════════════════════════════════════════════════════════

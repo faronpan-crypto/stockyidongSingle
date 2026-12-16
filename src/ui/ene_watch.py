@@ -793,7 +793,25 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
                 else "stock")
         open_carousel_popup(dlg, name or code, code, kind)
 
+    def _open_hf_ene():
+        """⚡ 当前 ENE 标的 → 高频参与度弹窗（无标的则弹窗内下拉框自选）"""
+        code = state.get("sel") or (tree.selection()[0] if tree.selection() else None)
+        name = state.get("sel_name")
+        if code and not name:
+            try:
+                it = _find_item(code)
+                name = it.get("name") if it else None
+            except Exception:
+                name = None
+        try:
+            from ui.hf_participation import show_hf_participation
+        except Exception:
+            from src.ui.hf_participation import show_hf_participation
+        show_hf_participation(dlg, [], mode="ene", focus=code, name=name or "")
+
     status_var = tk.StringVar(value="就绪")
+    _btn(head, "⚡ 高频参与度", "#00897B", _open_hf_ene, padx=8).pack(
+        side=tk.RIGHT, padx=6, pady=7)
     tk.Label(head, textvariable=status_var, font=("", 9),
              bg="#0f1620", fg=_DIM).pack(side=tk.RIGHT, padx=8)
     _btn(head, "关闭", "#455A64", dlg.destroy).pack(side=tk.RIGHT, padx=8, pady=7)

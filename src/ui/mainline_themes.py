@@ -429,12 +429,28 @@ class _ThemeTab:
 
         nb2 = ttk.Notebook(lv)
         lv.add(nb2, weight=2)
+        self.nb2 = nb2
         self.news_tree = self._make_list_tab(
             nb2, "📰 热点新闻", ("time", "title", "src"),
             [("时间", 100), ("标题", 520), ("来源", 70)])
         self.art_tree = self._make_list_tab(
             nb2, "📄 产业分析", ("time", "title", "src"),
             [("时间", 100), ("标题", 520), ("来源", 70)])
+
+        # 🕳 黄金坑：坑中 / 近坑（出坑确认）
+        self.pit_tree = self._make_list_tab(
+            nb2, "🕳 黄金坑",
+            ("code", "name", "price", "state", "neck", "depth", "fj"),
+            [("代码", 62), ("名称", 80), ("现价", 62), ("状态", 74),
+             ("距坑沿%", 70), ("坑深%", 56), ("风警线", 56)])
+        self.pit_tree.tag_configure("in", foreground=_GOLD,
+                                    font=("", 11, "bold"))
+        self.pit_tree.tag_configure("near", foreground="#00C853")
+        self.pit_tree.bind("<Double-1>", self._pick_pit)
+        self.pit_tree.bind("<<TreeviewSelect>>", self._pick_pit)
+        self.pit_rows = []
+        self.pit_busy = False
+        nb2.bind("<<NotebookTabChanged>>", self._on_subtab, add="+")
         self.news_status = tk.StringVar(value="")
         tk.Label(left, textvariable=self.news_status, font=("", 9),
                  bg=_PANEL, fg=_DIM).pack(anchor="w", padx=8, pady=(0, 4))
@@ -449,7 +465,7 @@ class _ThemeTab:
                  bg=_BG, fg=_GOLD).pack(side=tk.LEFT, padx=4)
         tk.Label(bar, text="附图:", font=("", 10),
                  bg=_BG, fg=_DIM).pack(side=tk.LEFT, padx=(10, 2))
-        for nm in ("KDJ", "MACD", "RSI"):
+        for nm in ("KDJ", "MACD", "RSI", "风警线"):
             v = tk.BooleanVar(value=(nm == "KDJ"))
             self.ind_vars[nm] = v
             tk.Checkbutton(bar, text=nm, variable=v, font=("", 10),
@@ -669,6 +685,124 @@ class _ThemeTab:
                 except Exception:
                     pass
 
+    # ── 🕳 黄金坑：坑中 / 近坑 ──
+    def _on_subtab(self, _e=None):
+        try:
+            t = self.nb2.tab(self.nb2.select(), "text")
+        except Exception:
+            return
+        if "黄金坑" not in t:
+            return
+        v = self.ind_vars.get("风警线")
+        if v is not None and not v.get():
+            v.set(True)
+            self._redraw()
+        self._load_pits()
+
+    def _load_pits(self):
+        if self.pit_busy:
+            return
+        codes = [(c, self.tree.set(c, "name"))
+                 for c in self.tree.get_children()]
+        if not codes:
+            return
+        self.pit_busy = True
+        self.status_var.set(f"⏳ 计算黄金坑（{len(codes)} 只，需拉日K）…")
+
+        def work():
+            out = []
+            try:
+                try:
+                    from ui.tab_index_pattern import fetch_kline
+                except Exception:
+                    from src.ui.tab_index_pattern import fetch_kline
+                try:
+                    from ui.speculator_watch import (_calc_fengjing,
+                                                     _golden_pits)
+                except Exception:
+                    from src.ui.speculator_watch import (_calc_fengjing,
+                                                         _golden_pits)
+                import numpy as _np
+                for code, name in codes:
+                    try:
+                        with _KLINE_LOCK:
+                            df = fetch_kline(code, "stock", days=150)
+                        if df is None or len(df) < 40:
+                            continue
+                        h = _np.asarray(df["high"], float)
+                        l = _np.asarray(df["low"], float)
+                        c = _np.asarray(df["close"], float)
+                        fj = _calc_fengjing(h, l, c, 34, 13)
+                        pits = _golden_pits(fj, 18, 3)
+                        now = float(c[-1])
+                        fv = float(fj[-1])
+                        fv = 50.0 if _np.isnan(fv) else fv
+                        h60, l60 = float(_np.nanmax(h[-60:])), \
+                            float(_np.nanmin(l[-60:]))
+                        depth = (h60 - l60) / h60 * 100 if h60 else 0.0
+                        neck, state = h60, ""
+                        n = len(fj) - 1
+                        if pits:
+                            p = pits[-1]
+                            seg = c[max(0, p["start"] - 3):p["end"] + 1]
+                            neck = float(_np.nanmax(seg)) if len(seg) else h60
+                            if p["exit"] >= n - 3:
+                                state = "刚出坑"
+                            elif p["end"] >= n - 3 and now <= neck * 1.01:
+                                state = "坑中"
+                        if not state:
+                            if now <= l60 * 1.03:
+                                state = "坑中"
+                            elif fv <= 22:
+                                state = "坑中(风警)"
+                            elif now <= neck * 1.02 and fv <= 40:
+                                state = "近坑"
+                            else:
+                                state = "已出坑"
+                        out.append({"code": code, "name": name,
+                                    "price": now, "state": state,
+                                    "neck": (neck - now) / now * 100,
+                                    "depth": depth, "fj": fv})
+                    except Exception:
+                        continue
+            except Exception:
+                traceback.print_exc()
+            self.q.put(lambda: self._apply_pits(out))
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _apply_pits(self, rows):
+        self.pit_busy = False
+        order = {"坑中": 0, "坑中(风警)": 1, "近坑": 2, "刚出坑": 3,
+                 "已出坑": 4}
+        rows.sort(key=lambda r: (order.get(r["state"], 5), r["neck"]))
+        self.pit_rows = rows
+        self.pit_tree.delete(*self.pit_tree.get_children())
+        for r in rows:
+            tag = ("in" if r["state"].startswith("坑") else
+                   "near" if r["state"] in ("近坑", "刚出坑") else "")
+            neck_txt = (f"高{-r['neck']:.0f}%" if r["state"] == "已出坑"
+                        else f"{r['neck']:+.1f}%")
+            self.pit_tree.insert("", "end", values=(
+                r["code"], r["name"], f"{r['price']:.2f}", r["state"],
+                neck_txt, f"{r['depth']:.0f}", f"{r['fj']:.0f}"),
+                tags=(tag,) if tag else ())
+        n_in = sum(1 for r in rows if r["state"].startswith("坑"))
+        n_near = sum(1 for r in rows if r["state"] == "近坑")
+        n_out = sum(1 for r in rows if r["state"] == "刚出坑")
+        self.status_var.set(
+            f"🕳 坑中 {n_in} · 近坑 {n_near} · 刚出坑 {n_out} · "
+            f"共 {len(rows)} 只 · {time.strftime('%H:%M:%S')}")
+
+    def _pick_pit(self, _e=None):
+        sel = self.pit_tree.selection()
+        if not sel:
+            return
+        code = self.pit_tree.set(sel[0], "code")
+        if code in self.tree.get_children():
+            self.tree.selection_set(code)
+            self.tree.see(code)
+
     # ── 选股 → K线 ──
     def _on_pick(self, _e=None):
         sel = self.tree.selection()
@@ -802,17 +936,20 @@ class _ThemeTab:
 # ═══════════════════════════════════════════════════════════════
 # 主窗口
 # ═══════════════════════════════════════════════════════════════
-def show_mainline_themes_dialog(root, app=None):
+def show_mainline_themes_dialog(root, app=None, parent=None):
     import tkinter as tk
 
-    win = tk.Toplevel(root)
-    win.title("🧭 主线题材 · 八大主线（华为/半导体/商业航天…）")
-    win.geometry("1680x980")
-    win.configure(bg=_BG)
-    try:
-        win.transient(root)
-    except Exception:
-        pass
+    if parent is not None:
+        win = parent
+    else:
+        win = tk.Toplevel(root)
+        win.title("🧭 主线题材 · 八大主线（华为/半导体/商业航天…）")
+        win.geometry("1680x980")
+        win.configure(bg=_BG)
+        try:
+            win.transient(root)
+        except Exception:
+            pass
 
     head = tk.Frame(win, bg="#0f1620", height=46)
     head.pack(fill=tk.X)
@@ -822,8 +959,9 @@ def show_mainline_themes_dialog(root, app=None):
     tk.Label(head, text="八大主线 · 个股基本面 + 热点新闻 + 产业分析 + 右侧K线附图",
              font=("", 10), bg="#0f1620", fg=_DIM).pack(
         side=tk.LEFT, padx=6)
-    tk.Button(head, text="关闭", bg="#455A64",
-              command=win.destroy).pack(side=tk.RIGHT, padx=10, pady=6)
+    if parent is None:
+        tk.Button(head, text="关闭", bg="#455A64",
+                  command=win.destroy).pack(side=tk.RIGHT, padx=10, pady=6)
 
     nb = ttk.Notebook(win)
     nb.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)

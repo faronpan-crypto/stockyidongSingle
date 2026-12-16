@@ -22,6 +22,7 @@ import json
 import os
 import queue
 import threading
+import time
 import traceback
 from datetime import datetime, timedelta
 
@@ -181,19 +182,38 @@ def _etf_for(name):
 # ══════════════════════════════════════════════════════════════
 # 存档：每个交易日一份 JSON（当日只算一次，之后直接读库存）
 # ══════════════════════════════════════════════════════════════
+_TD_CACHE = {"ts": 0.0, "td": None}
+
+
 def latest_trade_date():
-    """最新交易日（指数日线最后一根；取不到则退回最近工作日）。"""
-    try:
+    """最新交易日（进程内缓存 10 分钟）
+
+    原实现走 akshare 拉指数日线，网络不通时会重试 + sleep（实测卡 6 秒），
+    导致点开「操盘计划」要等很久。现改为：新浪快接口 → 本地存档 → 最近工作日。
+    """
+    now = time.time()
+    if _TD_CACHE["td"] and now - _TD_CACHE["ts"] < 600:
+        return _TD_CACHE["td"]
+    try:                                   # ① 新浪指数日线（约 0.2s）
         try:
-            from ui.tab_index_pattern import fetch_kline
-        except Exception:
-            from src.ui.tab_index_pattern import fetch_kline
-        df = fetch_kline("000001", kind="index", days=200)
-        if df is not None and len(df):
-            return str(df["date"].iloc[-1])[:10]
+            from quant.live_sources import fetch_kline as _sina_kline
+        except ImportError:
+            from src.quant.live_sources import fetch_kline as _sina_kline
+        _rows = _sina_kline("sh000001", 240, 5)
+        if _rows:
+            _td = str(_rows[-1]["day"])[:10]
+            _TD_CACHE.update(ts=now, td=_td)
+            return _td
     except Exception:
         pass
-    d = datetime.now()
+    try:                                   # ② 本地存档日期
+        _a = list_archives()
+        if _a:
+            _TD_CACHE.update(ts=now, td=_a[-1])
+            return _a[-1]
+    except Exception:
+        pass
+    d = datetime.now()                     # ③ 最近工作日
     while d.weekday() >= 5:
         d -= timedelta(days=1)
     return d.strftime("%Y-%m-%d")
@@ -710,6 +730,34 @@ def _timing(analog, tom, pos):
 # ══════════════════════════════════════════════════════════════
 # 弹窗
 # ══════════════════════════════════════════════════════════════
+def _find_selected_stock(win):
+    """在窗口内任意表格的选中行里找 6 位代码 → (code, name)"""
+    import re as _re
+
+    def _walk(w):
+        for c in w.winfo_children():
+            yield c
+            yield from _walk(c)
+
+    for c in _walk(win):
+        try:
+            if "treeview" not in c.winfo_class().lower():
+                continue
+            sel = c.selection()
+        except Exception:
+            continue
+        for it in sel:
+            vals = [str(v) for v in (c.item(it, "values") or ())]
+            code = next((v for v in vals if _re.fullmatch(r"\d{6}", v)), None)
+            if not code:
+                continue
+            nm = next((v for v in vals
+                       if v != code and not _re.fullmatch(r"[\d.%+\-]+", v)),
+                      "")
+            return code, nm
+    return None, ""
+
+
 def show_caopan_plan(root, app=None):
     """打开「🎯 操盘计划」窗口。"""
     import matplotlib
@@ -755,6 +803,28 @@ def show_caopan_plan(root, app=None):
     _log_btn = tk.Button(top, text="📝 操盘计划日志", bg=_CARD, fg=_CYAN,
                          relief="flat", font=("", 10), padx=10)
     _log_btn.pack(side=tk.RIGHT, padx=6)
+
+    def _open_hf_caopan():
+        """⚡ 高频参与度：分析当前 Tab 里选中的个股"""
+        code, nm = _find_selected_stock(win)
+        try:
+            from ui.hf_participation import show_hf_participation
+        except Exception:
+            from src.ui.hf_participation import show_hf_participation
+        show_hf_participation(win, [], mode="caopan", focus=code,
+                              name=nm or "", app=app)
+
+    tk.Button(top, text="⚡ 高频参与度", bg="#00695C", fg="white", relief="flat",
+              font=("", 10, "bold"), padx=10,
+              command=_open_hf_caopan).pack(side=tk.RIGHT, padx=6)
+
+    # 先把窗口与顶栏画出来，避免后续构建 Tab 时用户看到「点了没反应」
+    try:
+        win.update_idletasks()
+        win.deiconify()
+        win.lift()
+    except Exception:
+        pass
 
     # ── 标签页：今日计划 + 气象/统计/祖训/驾驶舱 ──
     nb = ttk.Notebook(win)
@@ -857,7 +927,7 @@ def show_caopan_plan(root, app=None):
         _f_stats, _d_stats = _ct.build_mainline_tab(nb, _get_snap, _mk_canvas, win)
         nb.add(_f_stats, text="🐉 主线妖股")
         _t_draw.append(("主线妖股", _d_stats))
-        _f_zx, _d_zx = _ct.build_zuxun_tab(nb, _get_snap, _mk_canvas)
+        _f_zx, _d_zx = _ct.build_zuxun_tab(nb, _get_snap, _mk_canvas, app=app)
         nb.add(_f_zx, text="📜 A股祖训")
         _t_draw.append(("祖训", _d_zx))
         _f_ref, _d_ref = _ct.build_quant_ref_tab(nb, _get_snap, _mk_canvas, win)
@@ -881,6 +951,36 @@ def show_caopan_plan(root, app=None):
                             text="📈 指数日走势形态统计\n（切换到本页自动加载）")
         _hint_ip.pack(pady=30)
 
+        # ── 🐉 妖股 / 🔥 主线 / 🧭 主线题材 / 🏆 获取强龙（内嵌，切到本页构建）──
+        _f_yao = tk.Frame(nb, bg="#FAFAFA")
+        nb.add(_f_yao, text="🐉 妖股")
+        _hint_yao = tk.Label(_f_yao, bg="#FAFAFA", fg="#546E7A",
+                             font=("", 12),
+                             text="🐉 妖股扫描\n（切换到本页自动加载）")
+        _hint_yao.pack(pady=30)
+
+        _f_main = tk.Frame(nb, bg="#FFFFFF")
+        nb.add(_f_main, text="🔥 主线")
+        _hint_main = tk.Label(_f_main, bg="#FFFFFF", fg="#546E7A",
+                              font=("", 12),
+                              text="🔥 主线扫描（主线板块 + 成分股扫描）\n"
+                                   "（切换到本页自动加载）")
+        _hint_main.pack(pady=30)
+
+        _f_theme = tk.Frame(nb, bg="#0f1620")
+        nb.add(_f_theme, text="🧭 主线题材")
+        _hint_theme = tk.Label(_f_theme, bg="#0f1620", fg="#90A4AE",
+                               font=("", 12),
+                               text="🧭 主线题材 · 八大主线工作台\n（切换到本页自动加载）")
+        _hint_theme.pack(pady=30)
+
+        _f_strong = tk.Frame(nb, bg="#FFFFFF")
+        nb.add(_f_strong, text="🏆 获取强龙")
+        _hint_strong = tk.Label(_f_strong, bg="#FFFFFF", fg="#546E7A",
+                                font=("", 12),
+                                text="🏆 获取强龙 · 四源打分选股\n（切换到本页自动加载）")
+        _hint_strong.pack(pady=30)
+
         _lazy_done = set()
 
         def _lazy_build(which):
@@ -899,7 +999,7 @@ def show_caopan_plan(root, app=None):
                     _hint_big.destroy()
                 except Exception as e:
                     _hint_big.config(text=f"大基金加载失败：{e}")
-            else:
+            elif which == "ip":
                 _hint_ip.config(text="⏳ 正在加载指数形态（首次需拉取行情）…")
                 _f_ip.update_idletasks()
                 try:
@@ -913,18 +1013,115 @@ def show_caopan_plan(root, app=None):
                     _hint_ip.destroy()
                 except Exception as e:
                     _hint_ip.config(text=f"指数形态加载失败：{e}")
+            elif which == "yao":
+                _hint_yao.config(text="⏳ 正在加载妖股扫描…")
+                _f_yao.update_idletasks()
+                try:
+                    try:
+                        from ui.yaogu_scan import open_yaogu_scan
+                    except Exception:
+                        from src.ui.yaogu_scan import open_yaogu_scan
+                    open_yaogu_scan(win, "yaogu", embed=_f_yao)
+                    _hint_yao.destroy()
+                except Exception as e:
+                    _hint_yao.config(text=f"妖股加载失败：{e}")
+            elif which == "main":
+                _hint_main.config(text="⏳ 正在加载主线扫描…")
+                _f_main.update_idletasks()
+                try:
+                    try:
+                        from ui.yaogu_scan import open_yaogu_scan
+                    except Exception:
+                        from src.ui.yaogu_scan import open_yaogu_scan
+                    open_yaogu_scan(win, "mainline", embed=_f_main)
+                    _hint_main.destroy()
+                except Exception as e:
+                    _hint_main.config(text=f"主线扫描加载失败：{e}")
+            elif which == "theme":
+                _hint_theme.config(text="⏳ 正在加载主线题材…")
+                _f_theme.update_idletasks()
+                try:
+                    try:
+                        from ui.mainline_themes import \
+                            show_mainline_themes_dialog
+                    except Exception:
+                        from src.ui.mainline_themes import \
+                            show_mainline_themes_dialog
+                    show_mainline_themes_dialog(win, app, parent=_f_theme)
+                    _hint_theme.destroy()
+                except Exception as e:
+                    _hint_theme.config(text=f"主线题材加载失败：{e}")
+            elif which == "strong":
+                _hint_strong.config(text="⏳ 正在加载获取强龙（读库存）…")
+                _f_strong.update_idletasks()
+                try:
+                    app._show_strong(parent=_f_strong)
+                    _hint_strong.destroy()
+                except Exception as e:
+                    _hint_strong.config(text=f"获取强龙加载失败：{e}")
 
         def _on_nb(_e=None):
             try:
                 t = nb.tab(nb.select(), "text")
-                if "大基金" in t:
+                if "板块轮动" in t:
+                    _flow_boot()
+                elif "大基金" in t:
                     _lazy_build("big")
                 elif "指数形态" in t:
                     _lazy_build("ip")
+                elif "主线妖股" in t:
+                    pass
+                elif "妖股" in t:
+                    _lazy_build("yao")
+                elif "主线题材" in t:
+                    _lazy_build("theme")
+                elif "主线" in t and "题材" not in t:
+                    _lazy_build("main")
+                elif "获取强龙" in t:
+                    _lazy_build("strong")
             except Exception:
                 pass
 
         nb.bind("<<NotebookTabChanged>>", _on_nb, add="+")
+
+        # 🌊 板块轮动（嵌入看板，首次切到本页才构建）
+        _f_flow = tk.Frame(nb, bg="#F5F7FA")
+        nb.add(_f_flow, text="🌊 板块轮动")
+        _hint_flow = tk.Label(_f_flow, bg="#F5F7FA", fg="#546E7A", font=("", 12),
+                              text="🌊 板块资金轮动看板\n（切换到本页自动加载）")
+        _hint_flow.pack(pady=30)
+        _flow_state = {"win": None}
+
+        def _flow_boot():
+            if _flow_state["win"] is not None or _flow_state.get("err"):
+                return
+            try:
+                from ui.tab_flow_race import FlowRaceWindow
+            except ImportError:
+                from src.ui.tab_flow_race import FlowRaceWindow
+            try:
+                _hint_flow.destroy()
+            except Exception:
+                pass
+            try:
+                _flow_state["win"] = FlowRaceWindow(win, app=app, frame=_f_flow)
+            except TypeError:
+                # 模块版本较旧（进程内已加载旧代码）：退化为独立窗口，避免报错
+                _flow_state["err"] = True
+                try:
+                    FlowRaceWindow(win, app=app)
+                    tk.Label(_f_flow, bg="#F5F7FA", fg="#546E7A", font=("", 11),
+                             text="🌊 板块轮动已在独立窗口打开\n（当前进程加载的是旧版模块，重启程序后即可内嵌）"
+                             ).pack(pady=30)
+                except Exception as _e2:
+                    tk.Label(_f_flow, text=f"板块轮动打开失败：{_e2}",
+                             bg="#F5F7FA", fg="#C62828").pack(pady=20)
+            except Exception as _e_flow:
+                import traceback as _tb_flow
+                _tb_flow.print_exc()
+                _flow_state["err"] = True
+                tk.Label(_f_flow, text=f"板块轮动加载失败：{_e_flow}",
+                         bg="#F5F7FA", fg="#C62828").pack(pady=20)
         _f_cock, _d_cock = _ct.build_cockpit_tab(
             nb, _get_snap, _mk_canvas, lambda: _refresh_cockpit(),
             _get_analysis, lambda: _state.get("cockpit"))

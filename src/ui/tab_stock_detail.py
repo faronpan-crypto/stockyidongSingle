@@ -3646,6 +3646,25 @@ class StockDetailMixin:
 
             ttk.Button(top_frame, text="🔄 刷新", command=lambda: redraw()).pack(side=tk.LEFT, padx=(15, 4))
 
+            # ⚡ 高频参与度（当前 K 线标的）
+            def _open_hf_ich():
+                import re as _re
+                raw = symbol_var.get().strip()
+                code = None
+                if raw in sym_map:
+                    code = sym_map[raw][0]
+                else:
+                    m = _re.search(r"(\d{6})", raw)
+                    code = m.group(1) if m else None
+                try:
+                    from ui.hf_participation import show_hf_participation
+                except Exception:
+                    from src.ui.hf_participation import show_hf_participation
+                show_hf_participation(win, [], mode="kline", focus=code,
+                                      name=raw.split("(")[0])
+            ttk.Button(top_frame, text="⚡ 高频参与度",
+                       command=_open_hf_ich).pack(side=tk.LEFT, padx=(8, 2))
+
             # ❓ 解释按钮
             def _show_ichimoku_help(_event=None):
                 help_win = tk.Toplevel(win)

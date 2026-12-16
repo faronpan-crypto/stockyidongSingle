@@ -88,6 +88,19 @@ class KlineTab:
                  bg="#E3F2FD", fg="#0D47A1").pack(side=tk.LEFT, padx=6)
         tk.Button(bar, text="🔄 刷新", bg="#FFFFFF", fg="black",
                   command=self._manual_refresh).pack(side=tk.RIGHT, padx=6)
+
+        def _open_hf():
+            """⚡ 当前 K 线标的 → 高频参与度弹窗"""
+            try:
+                from ui.hf_participation import show_hf_participation
+            except Exception:
+                from src.ui.hf_participation import show_hf_participation
+            show_hf_participation(self.win, [], mode="kline",
+                                  focus=getattr(self, "code", None),
+                                  name=getattr(self, "name", "") or "")
+        tk.Button(bar, text="⚡ 高频参与度", bg="#00897B", fg="white",
+                  font=("", 10, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=_open_hf).pack(side=tk.RIGHT, padx=4)
         self.status_var = tk.StringVar(value="")
         tk.Label(bar, textvariable=self.status_var, font=("", 9),
                  bg="#E3F2FD", fg="#546E7A").pack(side=tk.RIGHT, padx=6)

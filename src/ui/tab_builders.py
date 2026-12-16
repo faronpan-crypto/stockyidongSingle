@@ -7226,7 +7226,7 @@ except Exception as e:
             from src.ui.mainline_themes import show_mainline_themes_dialog
         show_mainline_themes_dialog(self.root, self)
 
-    def _show_mainline_dialog(self):
+    def _show_mainline_dialog(self, parent=None):
         """🔥 主线雷达: 选出 2-3 周内最强主线板块,多维评分 + AI 策略建议"""
         import datetime
         import ssl
@@ -7247,10 +7247,11 @@ except Exception as e:
         except Exception as e:
             messagebox.showerror("错误", f"matplotlib 导入失败: {e}", parent=self.root)
             return
-        win = self._safe_toplevel(self.root)
-        win.title("🔥 主线雷达 · 最强板块扫描")
-        win.geometry("1600x950")
-        win.transient(self.root)
+        win = parent if parent is not None else self._safe_toplevel(self.root)
+        if parent is None:
+            win.title("🔥 主线雷达 · 最强板块扫描")
+            win.geometry("1600x950")
+            win.transient(self.root)
         # ============ 1 顶部 Banner ============
         banner = tk.Frame(win, bg="#E64A19", height=72)
         banner.pack(fill=tk.X)
@@ -12382,218 +12383,210 @@ except Exception as e:
     # 🎯 量化预测 —— 市场走势预测 5 维闭环
     # ================================================================
     def _scan_quant_forecast_data(self, target_date=None):
-        """采集量化预测所需全部数据。target_date='YYYYMMDD' 或 None(=最近交易日)"""
-        import tushare as _ts, pandas as pd
-        _token = (os.environ.get("TUSHARE_TOKEN","") or getattr(self,"ts_token","") or TS_DEFAULT_TOKEN or "").strip()
-        if not _token: return {"error": "TUSHARE_TOKEN 未配置"}
-        os.environ["TUSHARE_TOKEN"] = _token; _ts.set_token(_token)
-        _pro = _ts.pro_api()
-        from datetime import datetime, timedelta
-        result = {}
+        """采集量化预测所需全部数据（真实行情）。
 
-        # 日期解析: 先用用户指定, 再找最近交易日
-        if target_date and len(str(target_date))==8:
-            _user_date = str(target_date)
-        else:
-            _user_date = datetime.now().strftime("%Y%m%d")
-
-        _today = _user_date
+        ⚠️ 本机 tushare token 接口限频（部分接口 1 次/小时）、东财 push2 不可达，
+        原实现依赖 tushare，所以界面长期是 -- / ❌。现改为新浪 + 腾讯公开接口：
+          指数日线 / 全 A 涨跌家数(真实) / 板块广度 / 6060 乖离·广度 / 冰点奇迹日
+        返回结构与旧版一致，额外多出 _pack（供 6060 图表与文案使用）。
+        """
         try:
-            # 先查用户指定日是否是交易日, 如果不是则往前找最近的
-            _cal_start = (datetime.strptime(_user_date,"%Y%m%d") - timedelta(days=14)).strftime("%Y%m%d")
-            _cal = _pro.trade_cal(exchange="SSE", start_date=_cal_start, end_date=_user_date)
-            if _cal is not None and len(_cal) > 0:
-                _open = _cal[_cal["is_open"]==1]["cal_date"]
-                if len(_open) > 0:
-                    _today = str(_open.sort_values().iloc[-1])  # 取最后一个 ≤ target_date 的交易日
-        except Exception as _e_cal:
-            print(f"[量化扫描] trade_cal 警告: {_e_cal}", flush=True)
-        result["td"] = _today
-        if _today != _user_date:
-            print(f"[量化扫描] 用户指定 {_user_date} → 使用最近交易日 {_today}", flush=True)
+            from quant.live_sources import market_pack, market_narrative
+        except ImportError:  # 兼容以 src 为根路径的启动方式
+            from src.quant.live_sources import market_pack, market_narrative
 
-        # 指数历史 500 天
-        _index_map = {"000001.SH":"上证指数","399001.SZ":"深证成指","399006.SZ":"创业板指"}
+        result = {"source": "新浪/腾讯实时行情"}
+        pack = market_pack(target_date=target_date)
+        result["td"] = pack.get("td") or datetime.now().strftime("%Y%m%d")
+        result["_pack"] = pack
+        result["errors"] = pack.get("errors") or []
+
+        # ───────── 1. 指数指标（真实日线） ─────────
         index_hist = {}
-        for _code, _name in _index_map.items():
+        for _name, _item in (pack.get("index") or {}).items():
             try:
-                _hist = _pro.index_daily(ts_code=_code, start_date=(datetime.now()-timedelta(days=3650)).strftime("%Y%m%d"), end_date=_today)
-                if _hist is None or len(_hist) < 60: continue
-                _hist = _hist.sort_values("trade_date").reset_index(drop=True)
-                closes = _hist["close"].astype(float).values
-                ma20 = float(np.mean(closes[-20:])) if len(closes)>=20 else None
-                ma60 = float(np.mean(closes[-60:])) if len(closes)>=60 else None
-                ma250 = float(np.mean(closes[-250:])) if len(closes)>=250 else None
-                close_now = float(closes[-1]); prev_close = float(closes[-2]) if len(closes)>=2 else close_now
+                _rows = (_item or {}).get("rows") or []
+                if len(_rows) < 60:
+                    index_hist[_name] = {"_err": (_item or {}).get("err") or "日线不足 60 根"}
+                    continue
+                closes = np.array([r["close"] for r in _rows], dtype=float)
+                dates = [str(r["day"])[:10] for r in _rows]
+                vols = np.array([r.get("volume") or 0 for r in _rows], dtype=float)
+                ma20 = float(np.mean(closes[-20:])) if len(closes) >= 20 else None
+                ma60 = float(np.mean(closes[-60:])) if len(closes) >= 60 else None
+                ma250 = float(np.mean(closes[-250:])) if len(closes) >= 250 else None
+                close_now = float(closes[-1])
+                prev_close = float(closes[-2]) if len(closes) >= 2 else close_now
                 arr_score = 0
                 if ma20 and ma60 and ma250:
                     if ma20 > ma60 > ma250: arr_score = 100
                     elif ma20 < ma60 < ma250: arr_score = 0
                     else: arr_score = 50
-                dev20 = (close_now-ma20)/ma20*100 if ma20 else 0
-                dev60 = (close_now-ma60)/ma60*100 if ma60 else 0
-                dev250 = (close_now-ma250)/ma250*100 if ma250 else 0
-                if len(closes)>=35:
+                dev20 = (close_now - ma20) / ma20 * 100 if ma20 else 0
+                dev60 = (close_now - ma60) / ma60 * 100 if ma60 else 0
+                dev250 = (close_now - ma250) / ma250 * 100 if ma250 else 0
+                if len(closes) >= 35:
                     ema12 = _ema(closes, 12); ema26 = _ema(closes, 26)
                     dif = ema12 - ema26; dea = _ema(dif, 9)
                     dif_dir = 1 if dif[-1] > dif[-2] else -1
-                    dea_pos = dif[-1] > 0
-                else: dif_dir = 0; dea_pos = False; dif = np.array([0.0]); dea = np.array([0.0])
-                rsi = _rsi(closes, 14) if len(closes)>=15 else 50.0
-                ret_20d = (closes[-1]/closes[-21]-1)*100 if len(closes)>=21 else 0
-                ma_score = arr_score; macd_score = 50
-                if dea_pos and dif_dir>0: macd_score=80
-                elif not dea_pos and dif_dir<0: macd_score=20
-                elif dea_pos and dif_dir<0: macd_score=45
-                elif not dea_pos and dif_dir>0: macd_score=60
-                trend_score = max(0, min(100, 50 + ret_20d*3))
-                quant_score = arr_score*0.4 + macd_score*0.3 + rsi/100*100*0.2 + trend_score*0.1
+                    dea_pos = bool(dif[-1] > 0)
+                else:
+                    dif_dir = 0; dea_pos = False; dif = np.array([0.0]); dea = np.array([0.0])
+                rsi = _rsi(closes, 14) if len(closes) >= 15 else 50.0
+                ret_20d = (closes[-1] / closes[-21] - 1) * 100 if len(closes) >= 21 else 0
+                # 量能：近 5 日均量 / 近 20 日均量
+                vol_ratio = float(np.mean(vols[-5:]) / max(np.mean(vols[-20:]), 1e-9)) if len(vols) >= 20 else 1.0
+                ma_score = arr_score
+                macd_score = 50
+                if dea_pos and dif_dir > 0: macd_score = 80
+                elif not dea_pos and dif_dir < 0: macd_score = 20
+                elif dea_pos and dif_dir < 0: macd_score = 45
+                elif not dea_pos and dif_dir > 0: macd_score = 60
+                trend_score = float(max(0, min(100, 50 + ret_20d * 3)))
+                quant_score = arr_score * 0.4 + macd_score * 0.3 + rsi * 0.2 + trend_score * 0.1
                 index_hist[_name] = {
-                    "close":close_now, "pct_chg":(close_now-prev_close)/prev_close*100,
-                    "ma20":ma20, "ma60":ma60, "ma250":ma250,
-                    "arr_score":arr_score, "dev20":dev20, "dev60":dev60, "dev250":dev250,
-                    "dif":float(dif[-1]), "dea":float(dea[-1]), "dif_dir":dif_dir, "dea_pos":dea_pos,
-                    "rsi":float(rsi), "ret_20d":ret_20d,
-                    "ma_score":ma_score, "macd_score":macd_score, "trend_score":trend_score,
-                    "quant_score":quant_score, "closes":closes,
+                    "close": close_now, "pct_chg": (close_now - prev_close) / prev_close * 100 if prev_close else 0,
+                    "ma20": ma20, "ma60": ma60, "ma250": ma250,
+                    "arr_score": arr_score, "dev20": dev20, "dev60": dev60, "dev250": dev250,
+                    "dif": float(dif[-1]), "dea": float(dea[-1]), "dif_dir": dif_dir, "dea_pos": dea_pos,
+                    "rsi": float(rsi), "ret_20d": ret_20d, "vol_ratio": vol_ratio,
+                    "ma_score": ma_score, "macd_score": macd_score, "trend_score": trend_score,
+                    "quant_score": quant_score, "closes": closes, "dates": dates, "vols": vols,
                 }
-            except Exception as e: index_hist[_name] = {"_err":str(e)}
+            except Exception as e:  # noqa: BLE001
+                index_hist[_name] = {"_err": str(e)}
         result["index"] = index_hist
 
-        # Breadth
+        # ───────── 2. 市场宽广度（真实涨跌家数） ─────────
+        _br = dict(pack.get("breadth") or {})
+        _sec_rows = (pack.get("sector_breadth") or {}).get("rows") or []
+        mcl_pts, mcl_trend = 0.0, "无数据"
         try:
-            _basic = _pro.daily_basic(trade_date=_today, fields="ts_code,turnover_rate,volume_ratio")
-            _daily = _pro.daily(trade_date=_today, fields="ts_code,pct_chg,amount,vol")
-            if _basic is not None and len(_basic)>0 and _daily is not None and len(_daily)>0:
-                _df = _basic.merge(_daily, on="ts_code", how="inner")
-                up = len(_df[_df["pct_chg"]>0]); dn = len(_df[_df["pct_chg"]<0]); flat = len(_df[_df["pct_chg"]==0])
-                red_pct = up/max(up+dn+flat,1)*100
-                limit_up = len(_df[_df["pct_chg"]>=9.5]); limit_dn = len(_df[_df["pct_chg"]<=-9.5])
-                up_amt = _df[_df["pct_chg"]>0]["amount"].sum(); dn_amt = _df[_df["pct_chg"]<0]["amount"].sum()
-                trin = ((up/max(dn,1))/(up_amt/max(dn_amt,1))) if dn>0 and dn_amt>0 else 1.0
-                # ⚡ 优化: MCL 用 3 条指数涨跌差近似 (1 次调用, 秒级完成 — 原来要拉 120 天 daily 太慢!)
-                mcl_val_pct = 0.0; mcl_trend = "无数据"
-                try:
-                    _idx_hist_list = []
-                    for _ic, _in in _index_map.items():
-                        _ih = _pro.index_daily(ts_code=_ic, start_date=(datetime.now()-timedelta(days=180)).strftime("%Y%m%d"), end_date=_today)
-                        if _ih is not None and len(_ih) >= 45:
-                            _ih = _ih.sort_values("trade_date")
-                            _idx_hist_list.append(_ih["pct_chg"].fillna(0).values)
-                    if len(_idx_hist_list) >= 2:
-                        # 每天的市场广度 = 上涨指数数 - 下跌指数数 (3 条指数)
-                        _min_len = min(len(x) for x in _idx_hist_list)
-                        _bd = np.zeros(_min_len, dtype=float)
-                        for i in range(_min_len):
-                            _up_cnt = sum(1 for arr in _idx_hist_list if arr[-_min_len+i] > 0)
-                            _dn_cnt = sum(1 for arr in _idx_hist_list if arr[-_min_len+i] < 0)
-                            _bd[i] = _up_cnt - _dn_cnt  # 范围 [-3, 3]
-                        # MCL = EMA(bd,19) - EMA(bd,39), 用标准差归一化
-                        if len(_bd) >= 45:
-                            _e19 = _ema(_bd, 19); _e39 = _ema(_bd, 39)
-                            mcl = float(_e19[-1] - _e39[-1])
-                            _std = float(np.std(_bd[-60:])) if len(_bd)>=60 else 1.0
-                            mcl_val_pct = mcl / max(_std, 0.1) * 50  # 归一化到 %
-                            if mcl_val_pct > 20: mcl_trend = "超买·回落风险"
-                            elif mcl_val_pct > 5: mcl_trend = "偏强"
-                            elif mcl_val_pct < -20: mcl_trend = "超卖·反弹概率"
-                            elif mcl_val_pct < -5: mcl_trend = "偏弱"
-                            else: mcl_trend = "中性"
-                except Exception: pass
-                result["breadth"] = {
-                    "total":len(_df), "up":up, "dn":dn, "flat":flat, "red_pct":red_pct,
-                    "limit_up":limit_up, "limit_dn":limit_dn, "trin":trin,
-                    "trin_label":("强" if trin<0.7 else ("中性" if trin<1.3 else "弱")),
-                    "mcl_pct":mcl_val_pct, "mcl_trend":mcl_trend,
-                }
-            else: result["breadth"] = {"error":"daily 返回空"}
-        except Exception as e: result["breadth"] = {"error":str(e)}
+            if len(_sec_rows) >= 60:
+                _bd = np.array([r["up_pct"] - 50.0 for r in _sec_rows], dtype=float)
+                _mcl = float(_ema(_bd, 19)[-1] - _ema(_bd, 39)[-1])
+                mcl_pts = _mcl
+                if _mcl > 6: mcl_trend = "超买·回落风险"
+                elif _mcl > 2: mcl_trend = "多头扩散"
+                elif _mcl < -6: mcl_trend = "超卖·反弹概率"
+                elif _mcl < -2: mcl_trend = "空头扩散"
+                else: mcl_trend = "中性"
+        except Exception:  # noqa: BLE001
+            pass
+        _br["mcl_pts"] = mcl_pts
+        _br["mcl_pct"] = mcl_pts          # 兼容旧渲染
+        _br["mcl_trend"] = mcl_trend
+        result["breadth"] = _br
 
-        # 历史形态拟合
+        # ───────── 3. 6060 乖离 / 6060 广度 / 冰点奇迹日 ─────────
+        result["bias6060"] = pack.get("bias6060") or {}
+        result["breadth6060"] = pack.get("breadth6060") or {}
+        result["sector_breadth"] = pack.get("sector_breadth") or {}
+        result["extremes"] = pack.get("extremes") or {}
+
+        # ───────── 4. 历史形态拟合 ─────────
         try:
             _sh = index_hist.get("上证指数")
-            if _sh and len(_sh.get("closes",[])) >= 260:
+            if _sh and len(_sh.get("closes", [])) >= 260:
                 closes = _sh["closes"]; _sim = []
-                cur_dev20 = float((closes[-1]-np.mean(closes[-20:]))/np.mean(closes[-20:])*100)
-                cur_dev60 = float((closes[-1]-np.mean(closes[-60:]))/np.mean(closes[-60:])*100)
-                cur_dev250 = float((closes[-1]-np.mean(closes[-250:]))/np.mean(closes[-250:])*100)
-                cur_ret20 = float((closes[-1]/closes[-21]-1)*100)
+                cur_dev20 = float((closes[-1] - np.mean(closes[-20:])) / np.mean(closes[-20:]) * 100)
+                cur_dev60 = float((closes[-1] - np.mean(closes[-60:])) / np.mean(closes[-60:]) * 100)
+                cur_dev250 = float((closes[-1] - np.mean(closes[-250:])) / np.mean(closes[-250:]) * 100)
+                cur_ret20 = float((closes[-1] / closes[-21] - 1) * 100)
                 cur_arr = _sh["arr_score"]
                 cur_feat = np.array([cur_dev20, cur_dev60, cur_dev250, cur_ret20, cur_arr])
-                for i in range(260, len(closes)-60, 20):
-                    _c = closes[:i+1]
-                    if len(_c)<250: continue
-                    d20 = float((_c[-1]-np.mean(_c[-20:]))/np.mean(_c[-20:])*100)
-                    d60 = float((_c[-1]-np.mean(_c[-60:]))/np.mean(_c[-60:])*100)
-                    d250 = float((_c[-1]-np.mean(_c[-250:]))/np.mean(_c[-250:])*100)
-                    r20 = float((_c[-1]/_c[-21]-1)*100) if len(_c)>=21 else 0
-                    m20=np.mean(_c[-20:]); m60=np.mean(_c[-60:]); m250=np.mean(_c[-250:])
-                    if m20>m60>m250: ma_a=100
-                    elif m20<m60<m250: ma_a=0
-                    else: ma_a=50
-                    f20 = float((closes[i+20]/closes[i]-1)*100) if i+20<len(closes) else None
-                    f60 = float((closes[i+60]/closes[i]-1)*100) if i+60<len(closes) else None
-                    f = np.array([d20,d60,d250,r20,ma_a])
-                    dist = float(np.sqrt(np.sum(((cur_feat-f)/np.array([3,3,5,8,50]))**2)))
-                    _sim.append({"idx":i,"dist":dist,"future_20":f20,"future_60":f60,"ma_arr":ma_a})
-                _sim.sort(key=lambda x:x["dist"])
+                for i in range(260, len(closes) - 60, 20):
+                    _c = closes[:i + 1]
+                    if len(_c) < 250: continue
+                    d20 = float((_c[-1] - np.mean(_c[-20:])) / np.mean(_c[-20:]) * 100)
+                    d60 = float((_c[-1] - np.mean(_c[-60:])) / np.mean(_c[-60:]) * 100)
+                    d250 = float((_c[-1] - np.mean(_c[-250:])) / np.mean(_c[-250:]) * 100)
+                    r20 = float((_c[-1] / _c[-21] - 1) * 100) if len(_c) >= 21 else 0
+                    m20 = np.mean(_c[-20:]); m60 = np.mean(_c[-60:]); m250 = np.mean(_c[-250:])
+                    if m20 > m60 > m250: ma_a = 100
+                    elif m20 < m60 < m250: ma_a = 0
+                    else: ma_a = 50
+                    f20 = float((closes[i + 20] / closes[i] - 1) * 100) if i + 20 < len(closes) else None
+                    f60 = float((closes[i + 60] / closes[i] - 1) * 100) if i + 60 < len(closes) else None
+                    f = np.array([d20, d60, d250, r20, ma_a])
+                    dist = float(np.sqrt(np.sum(((cur_feat - f) / np.array([3, 3, 5, 8, 50])) ** 2)))
+                    _sim.append({"idx": i, "dist": dist, "future_20": f20, "future_60": f60, "ma_arr": ma_a})
+                _sim.sort(key=lambda x: x["dist"])
                 top5 = _sim[:5]
-                up20 = sum(1 for s in top5 if s["future_20"] and s["future_20"]>0)
-                up60 = sum(1 for s in top5 if s["future_60"] and s["future_60"]>0)
+                up20 = sum(1 for s in top5 if s["future_20"] and s["future_20"] > 0)
+                up60 = sum(1 for s in top5 if s["future_60"] and s["future_60"] > 0)
                 _v20 = [s["future_20"] for s in top5 if s["future_20"] is not None]
                 _v60 = [s["future_60"] for s in top5 if s["future_60"] is not None]
-                avg20 = float(np.mean(_v20)) if _v20 else 0
-                avg60 = float(np.mean(_v60)) if _v60 else 0
                 result["historical_sim"] = {
-                    "cur_dev20":cur_dev20,"cur_dev60":cur_dev60,"cur_dev250":cur_dev250,"cur_ma_arr":cur_arr,
-                    "top5":top5,"up_prob_20":up20/max(len(top5),1)*100,
-                    "up_prob_60":up60/max(len(top5),1)*100,"avg_ret_20":avg20,"avg_ret_60":avg60,
+                    "cur_dev20": cur_dev20, "cur_dev60": cur_dev60, "cur_dev250": cur_dev250,
+                    "cur_ma_arr": cur_arr, "top5": top5,
+                    "up_prob_20": up20 / max(len(top5), 1) * 100,
+                    "up_prob_60": up60 / max(len(top5), 1) * 100,
+                    "avg_ret_20": float(np.mean(_v20)) if _v20 else 0,
+                    "avg_ret_60": float(np.mean(_v60)) if _v60 else 0,
                 }
-            else: result["historical_sim"] = {"error":"数据不足"}
-        except Exception as e: result["historical_sim"] = {"error":str(e)}
+            else:
+                result["historical_sim"] = {"error": "数据不足"}
+        except Exception as e:  # noqa: BLE001
+            result["historical_sim"] = {"error": str(e)}
 
-        # KNN 最近邻
+        # ───────── 5. KNN 最近邻 ─────────
         try:
             _sh = index_hist.get("上证指数")
-            if _sh and len(_sh.get("closes",[])) >= 260:
+            if _sh and len(_sh.get("closes", [])) >= 260:
                 closes = _sh["closes"]; window = 60
-                cur = (closes[-window:]-np.min(closes[-window:]))/max(np.max(closes[-window:])-np.min(closes[-window:]),0.001)
+                cur = (closes[-window:] - np.min(closes[-window:])) / max(
+                    np.max(closes[-window:]) - np.min(closes[-window:]), 0.001)
                 knn = []
-                for i in range(250, len(closes)-window-20, 5):
-                    w = closes[i:i+window]
-                    if len(w)<window: continue
-                    wn = (w-np.min(w))/max(np.max(w)-np.min(w),0.001)
-                    d = float(np.sqrt(np.sum((cur-wn)**2)))
-                    f20 = float((closes[i+window+20]/closes[i+window]-1)*100) if i+window+20<len(closes) else None
-                    f60 = float((closes[i+window+60]/closes[i+window]-1)*100) if i+window+60<len(closes) else None
-                    knn.append({"dist":d,"f20":f20,"f60":f60})
-                knn.sort(key=lambda x:x["dist"])
+                for i in range(250, len(closes) - window - 20, 5):
+                    w = closes[i:i + window]
+                    if len(w) < window: continue
+                    wn = (w - np.min(w)) / max(np.max(w) - np.min(w), 0.001)
+                    d = float(np.sqrt(np.sum((cur - wn) ** 2)))
+                    f20 = float((closes[i + window + 20] / closes[i + window] - 1) * 100) if i + window + 20 < len(closes) else None
+                    f60 = float((closes[i + window + 60] / closes[i + window] - 1) * 100) if i + window + 60 < len(closes) else None
+                    knn.append({"dist": d, "f20": f20, "f60": f60})
+                knn.sort(key=lambda x: x["dist"])
                 top_k = knn[:7]
-                up = sum(1 for s in top_k if s["f20"] and s["f20"]>0)
-                result["knn"] = {"top_k":top_k,"up_rate":up/max(len(top_k),1)*100,"n_samples":len(knn)}
-            else: result["knn"] = {"error":"数据不足"}
-        except Exception as e: result["knn"] = {"error":str(e)}
+                up = sum(1 for s in top_k if s["f20"] and s["f20"] > 0)
+                result["knn"] = {"top_k": top_k, "up_rate": up / max(len(top_k), 1) * 100, "n_samples": len(knn)}
+            else:
+                result["knn"] = {"error": "数据不足"}
+        except Exception as e:  # noqa: BLE001
+            result["knn"] = {"error": str(e)}
 
-        # 综合评分
+        # ───────── 6. 综合评分（纳入 6060 与冰点奇迹日） ─────────
         try:
-            _sh = index_hist.get("上证指数",{})
-            br = result.get("breadth",{})
-            hs = result.get("historical_sim",{})
-            kn = result.get("knn",{})
-            qs = _sh.get("quant_score",50)
-            bs = br.get("red_pct",50)
-            trin_s = max(0,min(100,(1.5-br.get("trin",1.0))/1.0*100))
-            sim_s = hs.get("up_prob_60",50)
-            knn_s = kn.get("up_rate",50)
-            total = qs*0.30 + bs*0.20 + trin_s*0.15 + sim_s*0.20 + knn_s*0.15
-            if total>=65: conclusion = "🟢 中期上行概率较大，可适度积极"
-            elif total>=50: conclusion = "🟢🟡 中性偏多，控制仓位等待确认"
-            elif total>=38: conclusion = "🟡 震荡整理，观望为主"
-            elif total>=25: conclusion = "🟡🔴 中期下行风险，防御/轻仓"
+            _sh = index_hist.get("上证指数", {})
+            br = result.get("breadth", {})
+            hs = result.get("historical_sim", {})
+            kn = result.get("knn", {})
+            qs = _sh.get("quant_score", 50)
+            bs = br.get("red_pct", 50)
+            trin_s = max(0, min(100, (1.5 - br.get("trin", 1.0)) / 1.0 * 100))
+            sim_s = hs.get("up_prob_60", 50)
+            knn_s = kn.get("up_rate", 50)
+            _w6 = pack.get("breadth6060") or {}
+            _b6 = ((pack.get("bias6060") or {}).get("上证指数") or {})
+            _ex = pack.get("extremes") or {}
+            score6060 = 50 + (_w6.get("above_pct", 50) - 50) * 0.3 + (_b6.get("bias", 0) or 0) * 2.0
+            if _ex.get("is_cool"): score6060 += 8
+            if _ex.get("is_hot"): score6060 -= 6
+            score6060 = max(0, min(100, score6060))
+            total = (qs * 0.28 + bs * 0.18 + trin_s * 0.12 + sim_s * 0.18
+                     + knn_s * 0.12 + score6060 * 0.12)
+            if total >= 65: conclusion = "🟢 中期上行概率较大，可适度积极"
+            elif total >= 50: conclusion = "🟢🟡 中性偏多，控制仓位等待确认"
+            elif total >= 38: conclusion = "🟡 震荡整理，观望为主"
+            elif total >= 25: conclusion = "🟡🔴 中期下行风险，防御/轻仓"
             else: conclusion = "🔴 中期大概率下行，谨慎操作"
-            result["final"] = {"quant_score":qs,"breadth_score":bs,"trin_score":trin_s,
-                "sim_score":sim_s,"knn_score":knn_s,"total":total,"conclusion":conclusion}
-        except Exception as e: result["final"] = {"error":str(e)}
+            _verdict, _why = market_narrative(pack)
+            result["final"] = {"quant_score": qs, "breadth_score": bs, "trin_score": trin_s,
+                               "sim_score": sim_s, "knn_score": knn_s, "score6060": score6060,
+                               "total": total, "conclusion": conclusion,
+                               "verdict": _verdict, "why": _why}
+        except Exception as e:  # noqa: BLE001
+            result["final"] = {"error": str(e)}
         return result
 
     def _show_quant_forecast_dialog(self):
@@ -12629,11 +12622,12 @@ except Exception as e:
         t1_score.pack()
         tk.Label(t1_right, text="综合分 (0-100)", font=("",9), bg="#263238", fg="#90A4AE").pack()
 
-        # 底部: 四维度小标签
+        # 底部: 六维度小标签（含 6060 乖离 / 6060 广度）
         dim_frame = tk.Frame(t1_frame, bg="#263238"); dim_frame.pack(side=tk.RIGHT, padx=(0,6), pady=4)
         t1_dims = {}
         for _name, _key, _col in [("趋势动量","trend","#64B5F6"),("量价配合","volume","#81C784"),
-                                   ("广度扩散","breadth","#BA68C8"),("资金情绪","capital","#FF8A65")]:
+                                   ("广度扩散","breadth","#BA68C8"),("资金情绪","capital","#FF8A65"),
+                                   ("6060乖离","bias6060","#CE93D8"),("6060广度","breadth6060","#4DB6AC")]:
             _cf = tk.Frame(dim_frame, bg="#263238")
             _cf.pack(side=tk.TOP, anchor="e", pady=1)
             tk.Label(_cf, text=f"{_name}:", font=("",9), bg="#263238", fg="#B0BEC5").pack(side=tk.LEFT)
@@ -12751,7 +12745,7 @@ except Exception as e:
                     limit_up = br.get("limit_up")
                     limit_dn = br.get("limit_dn")
                     trin = br.get("trin")
-                    mcl = br.get("mcl")
+                    mcl = br.get("mcl_pts")
                     # 广度子项
                     if red_pct is not None:
                         if red_pct > 65: breadth_score += 15
@@ -12767,31 +12761,23 @@ except Exception as e:
                         else: breadth_score -= 10
                     breadth_score = max(0, min(100, breadth_score))
 
-                    # —— 资金情绪打分 ——
+                    # —— 资金情绪打分（真实数据：赚钱效应 + 成交额 + 中位数） ——
                     capital_score = 50
-                    cap = data.get("capital", data.get("fund_flow", {}))
-                    # 北向资金
                     try:
-                        if "north_net" in cap:
-                            nn = cap["north_net"]
-                            if nn and isinstance(nn, (int, float)):
-                                if nn > 50: capital_score += 15
-                                elif nn < -50: capital_score -= 15
-                    except Exception: pass
-                    # 两融余额变化
-                    try:
-                        if "margin_chg" in cap:
-                            mc = cap["margin_chg"]
-                            if mc and isinstance(mc, (int, float)):
-                                if mc > 0: capital_score += 10
-                                else: capital_score -= 10
-                    except Exception: pass
-                    # 涨停连板高度 (从 breadth)
-                    try:
-                        lb = br.get("max_board") or br.get("lianban_height")
-                        if lb and isinstance(lb, (int, float)):
-                            if lb >= 5: capital_score += 10
-                            elif lb <= 2: capital_score -= 5
+                        _u5, _d5 = br.get("up5"), br.get("dn5")
+                        if _u5 is not None and _d5 is not None:
+                            _eff = _u5 - _d5
+                            if _eff >= 100: capital_score += 15
+                            elif _eff >= 30: capital_score += 8
+                            elif _eff <= -100: capital_score -= 15
+                            elif _eff <= -30: capital_score -= 8
+                        _med = br.get("median_pct")
+                        if _med is not None:
+                            if _med > 0.5: capital_score += 8
+                            elif _med < -0.5: capital_score -= 8
+                        _amt = br.get("amount_total") or 0
+                        if _amt >= 18000: capital_score += 6      # 万亿以上放量
+                        elif 0 < _amt <= 8000: capital_score -= 6  # 明显缩量
                     except Exception: pass
                     capital_score = max(0, min(100, capital_score))
 
@@ -12810,12 +12796,22 @@ except Exception as e:
                     except Exception: pass
                     volume_score = max(0, min(100, volume_score))
 
-                    # —— 四维度输出 ——
+                    # —— 维度输出（含真实 6060 乖离 / 广度） ——
+                    _b6v = (data.get("bias6060") or {}).get("上证指数") or {}
+                    _w6v = data.get("breadth6060") or {}
                     def _upd_dims():
                         t1_dims["trend"].config(text=f"{trend_score:.0f}")
                         t1_dims["volume"].config(text=f"{volume_score:.0f}")
                         t1_dims["breadth"].config(text=f"{breadth_score:.0f}")
                         t1_dims["capital"].config(text=f"{capital_score:.0f}")
+                        if _b6v.get("bias") is not None:
+                            _bv = _b6v["bias"]
+                            t1_dims["bias6060"].config(
+                                text=f"{_bv:+.2f}%", fg=C_UP if _bv >= 0 else C_DN)
+                        if _w6v.get("above_pct") is not None:
+                            _wv = _w6v["above_pct"]
+                            t1_dims["breadth6060"].config(
+                                text=f"{_wv:.0f}%", fg=C_UP if _wv >= 50 else C_DN)
                     win.after(0, _upd_dims)
 
                     # —— 综合加权 (趋势40% + 广度25% + 资金20% + 量价15%) ——
@@ -12864,26 +12860,21 @@ except Exception as e:
                         t1_date_lbl.config(text=f"📅 target_date={tdate}")
 
                     def _upd_top():
+                        _fin = data.get("final") or {}
+                        _nar = _fin.get("verdict") or ""
+                        _why = " · ".join((_fin.get("why") or [])[:3])
                         t1_score.config(text=f"{composite:.0f}", fg=color)
                         t1_verdict.config(text=verdict, fg=color)
-                        t1_reason.config(text=f"📊 综合分 {composite:.0f}/100 | {reason}")
+                        t1_reason.config(text=f"📊 综合分 {composite:.0f}/100 | {reason}\n"
+                                              f"🧭 真实数据：{_nar} {_why}")
                     win.after(0, _upd_top)
 
                     status_var.set(f"✅ 扫描完成 | 综合分 {composite:.0f} | 结论: {verdict}")
 
-                    # —— 更新 Tab1 宽广度卡 ——
-                    def _upd_breadth():
-                        if red_pct is not None: b_vars["红盘率 (上涨占比)"].config(text=f"{red_pct:.1f}%", fg="#333")
-                        if limit_up is not None: b_vars["涨停家数"].config(text=str(limit_up), fg=C_UP)
-                        if limit_dn is not None: b_vars["跌停家数"].config(text=str(limit_dn), fg=C_DN)
-                        if trin is not None:
-                            _c = C_UP if trin < 0.8 else (C_DN if trin > 1.3 else "#333")
-                            b_vars["TRIN 广度指数"].config(text=f"{trin:.2f}", fg=_c)
-                        if mcl is not None:
-                            b_vars["MCL"].config(text=f"{mcl:.1f}", fg=C_UP if mcl > 0 else C_DN)
-                            b_vars["MCL 趋势"].config(text="金叉↑ 多头" if mcl > 0 else "死叉↓ 空头",
-                                                        fg="#1565C0" if mcl > 0 else C_DN)
-                    win.after(0, _upd_breadth)
+                    # —— 更新 Tab1 宽广度卡（真实数据共用填充器） ——
+                    win.after(0, lambda: _fill_breadth_cards(data))
+                    # —— 更新 6060 图表 Tab ——
+                    win.after(0, lambda: _render_6060_tab(data))
 
                     # —— 更新 Tab2 三大指数表 ——
                     def _upd_idx():
@@ -12962,12 +12953,268 @@ except Exception as e:
         tab6=tk.Frame(nb); nb.add(tab6,text="📊 回溯验证")
         tab7=tk.Frame(nb); nb.add(tab7,text="⚙️ 引擎")
 
+        # ═══════════════════════════════════════════════════════════════════
+        # 🆕 Tab8: 🌈 6060 乖离度 · 宽广度 · 冰点/奇迹日（均线+乖离 结合图）
+        # ═══════════════════════════════════════════════════════════════════
+        tab8 = tk.Frame(nb); nb.add(tab8, text="🌈 6060乖离·冰点奇迹")
+
+        top8 = tk.Frame(tab8, bg="#ECEFF1"); top8.pack(fill=tk.X)
+        tk.Label(top8, text=" 🌈 6060 乖离度 + 宽广度 + 冰点/奇迹日（数据源：新浪/腾讯实时行情）",
+                 bg="#ECEFF1", fg="#263238", font=("", 11, "bold")).pack(side=tk.LEFT, padx=6, pady=4)
+        g_status = tk.Label(top8, text="点击 🔄布鲁斯扫描 或下方重算按钮刷新", bg="#ECEFF1", fg="#546E7A", font=("", 9))
+        g_status.pack(side=tk.LEFT, padx=10)
+        refresh8_holder = tk.Frame(top8, bg="#ECEFF1"); refresh8_holder.pack(side=tk.RIGHT, padx=6)
+
+        # 指标卡
+        f_g = tk.LabelFrame(tab8, text="📐 6060 / 广度 指标（真实数据）", font=("", 11, "bold"))
+        f_g.pack(fill=tk.X, padx=8, pady=(6, 4))
+        g_vars = {}
+        _g_cards = [("60分钟乖离 (上证)", "#6A1B9A"), ("6060 广度 (行业+宽基)", "#00695C"),
+                    ("5根内 上穿 / 下穿", "#283593"), ("板块站上 MA60", "#EF6C00"),
+                    ("冰点 / 奇迹日", "#C62828"), ("全A成交额 / 红盘率", "#37474F")]
+        for _i, (_t, _fg) in enumerate(_g_cards):
+            cf = tk.Frame(f_g, bg="#F1F8E9", bd=1, relief=tk.SOLID)
+            cf.grid(row=0, column=_i, sticky="nsew", padx=4, pady=4)
+            tk.Label(cf, text=_t, font=("", 9), bg="#F1F8E9", fg="#666").pack(padx=6, pady=(4, 0))
+            _v = tk.Label(cf, text="--", font=("", 13, "bold"), bg="#F1F8E9", fg=_fg)
+            _v.pack(padx=6, pady=(0, 4))
+            g_vars[_t] = _v
+            f_g.grid_columnconfigure(_i, weight=1)
+
+        # 图表区
+        f_gchart = tk.LabelFrame(tab8, text="📈 上证日线 + MA20/MA60（红涨绿跌底色） & MA60 乖离线 · ❄冰点 / ☀奇迹日 标注",
+                                 font=("", 11, "bold"))
+        f_gchart.pack(fill=tk.BOTH, expand=True, padx=8, pady=(0, 4))
+        chart_box = tk.Frame(f_gchart, bg="#0F1115")
+        chart_box.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        # 结论文本
+        f_gtxt = tk.LabelFrame(tab8, text="📝 冰点/奇迹日 历史统计 · 6060 解读", font=("", 11, "bold"))
+        f_gtxt.pack(fill=tk.X, padx=8, pady=(0, 8))
+        g_txt = scrolledtext.ScrolledText(f_gtxt, wrap=tk.WORD, font=("Menlo", 10),
+                                          height=7, bg="#FFFDE7", fg="#333")
+        g_txt.pack(fill=tk.BOTH, expand=True, padx=4, pady=4)
+
+        _chart_state = {"canvas": None}
+
+        def _mpl_prep():
+            import matplotlib
+            matplotlib.use("TkAgg")
+            from matplotlib.figure import Figure
+            from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+            from matplotlib import font_manager
+            for fp in ("/System/Library/Fonts/PingFang.ttc",
+                       "/System/Library/Fonts/STHeiti Medium.ttc",
+                       "/System/Library/Fonts/Supplemental/Arial Unicode.ttf"):
+                if os.path.exists(fp):
+                    font_manager.fontManager.addfont(fp)
+                    matplotlib.rcParams["font.sans-serif"] = [
+                        font_manager.FontProperties(fname=fp).get_name(), "DejaVu Sans"]
+                    break
+            matplotlib.rcParams["axes.unicode_minus"] = False
+            return Figure, FigureCanvasTkAgg
+
+        def _draw_6060_chart(d):
+            ex = d.get("extremes") or {}
+            if ex.get("error") or not ex.get("dates"):
+                for w in chart_box.winfo_children(): w.destroy()
+                tk.Label(chart_box, text=f"❌ 日线数据不足：{ex.get('error','')}",
+                         bg="#0F1115", fg="#EF5350", font=("", 11)).pack(pady=30)
+                return
+            Figure, FigureCanvasTkAgg = _mpl_prep()
+            try:
+                from quant.live_sources import _ma as _ls_ma
+            except ImportError:
+                from src.quant.live_sources import _ma as _ls_ma
+
+            dates = ex["dates"]; closes = [float(x) for x in ex["closes"]]
+            ma60 = ex["ma60"]; bias = ex["bias_series"]
+            ma20 = _ls_ma(closes, 20)
+            n = len(dates); k = min(150, n); i0 = n - k
+            _d = dates[i0:]; _c = closes[i0:]; _m20 = ma20[i0:]
+            _m60 = ma60[i0:]; _b = bias[i0:]
+            xs = list(range(k))
+
+            # 板块广度（按日期对齐）
+            sec = (d.get("sector_breadth") or {}).get("rows") or []
+            sec_map = {r["date"]: r for r in sec}
+            above_pct = [sec_map.get(dt, {}).get("above60_pct") for dt in _d]
+
+            if _chart_state.get("canvas"):
+                try: _chart_state["canvas"].get_tk_widget().destroy()
+                except Exception: pass
+            fig = Figure(figsize=(11.6, 6.4), dpi=100, facecolor="#0F1115")
+            ax1 = fig.add_subplot(211)
+            ax2 = fig.add_subplot(212, sharex=ax1)
+            for ax in (ax1, ax2):
+                ax.set_facecolor("#0F1115")
+                ax.tick_params(colors="#B0BEC5", labelsize=8)
+                for sp in ax.spines.values(): sp.set_color("#37474F")
+                ax.grid(True, color="#263238", alpha=0.6, lw=0.6)
+
+            # ① 红绿底色（涨红跌绿，深浅随幅度）
+            for i in range(1, k):
+                try:
+                    pct = (_c[i] / _c[i - 1] - 1) * 100
+                except Exception: pct = 0
+                col = "#FF5252" if pct > 0 else "#26A69A"
+                ax1.axvspan(i - 0.5, i + 0.5, color=col, alpha=min(0.30, 0.05 + abs(pct) / 10), lw=0)
+            # 冰点/奇迹 背景带
+            cool_idx = [xs[_d.index(x["date"])] for x in ex.get("cool_days", []) if x["date"] in _d]
+            hot_idx = [xs[_d.index(x["date"])] for x in ex.get("hot_days", []) if x["date"] in _d]
+            for i in cool_idx: ax1.axvspan(i - 1, i + 1, color="#42A5F5", alpha=0.16, lw=0)
+            for i in hot_idx: ax1.axvspan(i - 1, i + 1, color="#FFD54F", alpha=0.16, lw=0)
+
+            ax1.plot(xs, _c, color="#ECEFF1", lw=1.6, label="上证收盘")
+            ax1.plot(xs, [_m20[i] for i in range(k)], color="#FFA726", lw=1.0, label="MA20")
+            ax1.plot(xs, [_m60[i] for i in range(k)], color="#FFD54F", lw=1.4, label="MA60")
+            _cy = [_c[i] for i in cool_idx]
+            _hy = [_c[i] for i in hot_idx]
+            if cool_idx:
+                ax1.scatter(cool_idx, _cy, marker="v", s=46, color="#42A5F5", zorder=5, label="冰点日")
+            if hot_idx:
+                ax1.scatter(hot_idx, _hy, marker="^", s=46, color="#FFD54F", zorder=5, label="奇迹日")
+            ax1.set_title(f"上证指数 近{k}个交易日 · 红涨绿跌底色 + MA20/MA60 + 冰点(蓝▼)/奇迹日(金▲)",
+                          color="#ECEFF1", fontsize=10, loc="left")
+            from matplotlib.lines import Line2D
+            handles, labels = ax1.get_legend_handles_labels()
+            if not cool_idx:
+                handles.append(Line2D([], [], marker="v", ls="", color="#42A5F5")); labels.append("冰点日")
+            if not hot_idx:
+                handles.append(Line2D([], [], marker="^", ls="", color="#FFD54F")); labels.append("奇迹日")
+            ax1.legend(handles, labels, loc="upper left", fontsize=7, facecolor="#161A20",
+                       edgecolor="#37474F", labelcolor="#CFD8DC", ncol=5)
+            ax1.set_ylabel("点位", color="#90A4AE", fontsize=8)
+            ax1.tick_params(labelbottom=False)
+
+            # ② 乖离线
+            _bc = ["#FF5252" if (v or 0) >= 0 else "#26A69A" for v in _b]
+            ax2.bar(xs, [0 if v is None else v for v in _b], color=_bc, width=0.75, alpha=0.85)
+            _lo = ex.get("thr_low", -5); _hi = ex.get("thr_high", 5)
+            ax2.axhline(0, color="#78909C", lw=0.8)
+            ax2.axhline(_lo, color="#42A5F5", ls="--", lw=0.9)
+            ax2.axhline(_hi, color="#FFD54F", ls="--", lw=0.9)
+            ax2.fill_between(xs, _lo, min(min([v for v in _b if v is not None] or [0]), _lo),
+                             color="#42A5F5", alpha=0.08)
+            ax2.text(1, _lo, f"冰点线 {_lo:+.2f}%", color="#42A5F5", fontsize=7, va="top")
+            ax2.text(1, _hi, f"奇迹线 {_hi:+.2f}%", color="#FFD54F", fontsize=7, va="bottom")
+            ax2.set_ylabel("MA60 乖离 %", color="#90A4AE", fontsize=8)
+            ax2b = ax2.twinx()
+            ax2b.set_facecolor("#0F1115")
+            ax2b.plot(xs, [v if v is not None else float("nan") for v in above_pct],
+                      color="#B39DDB", lw=1.1, alpha=0.85)
+            ax2b.set_ylabel("板块站上MA60 %", color="#B39DDB", fontsize=7, labelpad=1)
+            ax2b.tick_params(colors="#B39DDB", labelsize=7)
+            for sp in ax2b.spines.values(): sp.set_color("#37474F")
+            ax2b.set_ylim(0, 105)
+
+            _step = max(1, k // 9)
+            ax2.set_xticks(xs[::_step])
+            ax2.set_xticklabels([_d[i][2:] for i in range(0, k, _step)], rotation=0, fontsize=7)
+            fig.tight_layout(pad=0.6)
+            canvas = FigureCanvasTkAgg(fig, master=chart_box)
+            canvas.draw()
+            canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+            _chart_state["canvas"] = canvas
+
+        def _render_6060_tab(d):
+            try:
+                br = d.get("breadth") or {}
+                b6 = (d.get("bias6060") or {}).get("上证指数") or {}
+                w6 = d.get("breadth6060") or {}
+                sec = (d.get("sector_breadth") or {}).get("latest") or {}
+                ex = d.get("extremes") or {}
+                fin = d.get("final") or {}
+
+                if b6.get("bias") is not None:
+                    g_vars["60分钟乖离 (上证)"].config(
+                        text=f"{b6['bias']:+.2f}%\n{b6.get('state','')}·均线{'↑' if b6.get('slope',0)>=0 else '↓'}",
+                        fg=C_UP if b6["bias"] >= 0 else C_DN)
+                if w6.get("above_pct") is not None:
+                    g_vars["6060 广度 (行业+宽基)"].config(
+                        text=f"{w6['above_pct']:.0f}%\n{w6.get('above',0)}/{w6.get('n',0)} 站上",
+                        fg=C_UP if w6["above_pct"] >= 50 else C_DN)
+                    g_vars["5根内 上穿 / 下穿"].config(
+                        text=f"{w6.get('up5',0)} / {w6.get('dn5',0)}", fg="#283593")
+                if sec:
+                    g_vars["板块站上 MA60"].config(
+                        text=f"{sec.get('above60_pct',0):.0f}%\n平均乖离 {sec.get('avg_bias20',0):+.2f}%",
+                        fg=C_UP if sec.get("above60_pct",0) >= 50 else C_DN)
+                if not ex.get("error"):
+                    if ex.get("is_cool"):
+                        g_vars["冰点 / 奇迹日"].config(text="❄ 冰点日\n超卖·反弹窗口", fg="#1565C0")
+                    elif ex.get("is_hot"):
+                        g_vars["冰点 / 奇迹日"].config(text="☀ 奇迹日\n超买·注意回撤", fg="#E65100")
+                    else:
+                        g_vars["冰点 / 奇迹日"].config(
+                            text=f"常态\n乖离 {ex.get('cur_bias',0):+.2f}%", fg="#455A64")
+                if br and not br.get("error"):
+                    g_vars["全A成交额 / 红盘率"].config(
+                        text=f"{br.get('amount_total',0):,.0f}亿\n红盘 {br.get('red_pct',0):.0f}%", fg="#37474F")
+
+                # 文本
+                g_txt.delete("1.0", tk.END)
+                p = lambda s="": g_txt.insert(tk.END, s + "\n")
+                if fin.get("verdict"):
+                    p(f"🧭 真实数据判断：{fin['verdict']}")
+                    for w in (fin.get("why") or [])[:6]:
+                        p(f"   · {w}")
+                if not ex.get("error"):
+                    for kk, nm in ((1, "后1日"), (3, "后3日"), (5, "后5日"), (10, "后10日")):
+                        cs = (ex.get("cool_stat") or {}).get(kk) or {}
+                        hs = (ex.get("hot_stat") or {}).get(kk) or {}
+                        if cs.get("n"):
+                            p(f"❄ 冰点日（乖离≤{ex['thr_low']:+.2f}%, MA60向下）{ex.get('cool_n',0)}次 "
+                              f"{nm}上涨概率 {cs.get('win',0):.0f}% 均值 {cs.get('avg',0):+.2f}%")
+                        if hs.get("n"):
+                            p(f"☀ 奇迹日（乖离≥{ex['thr_high']:+.2f}%, MA60向上）{ex.get('hot_n',0)}次 "
+                              f"{nm}上涨概率 {hs.get('win',0):.0f}% 均值 {hs.get('avg',0):+.2f}%")
+                    if ex.get("cool_days"):
+                        _l = ex["cool_days"][-1]
+                        p(f"   最近冰点：{_l['date']} 收 {_l['close']:.2f} 乖离 {_l['bias']:+.2f}% "
+                          f"→ 后3日 {( _l['fwd'].get(3) or 0):+.2f}%")
+                    if ex.get("hot_days"):
+                        _l = ex["hot_days"][-1]
+                        p(f"   最近奇迹：{_l['date']} 收 {_l['close']:.2f} 乖离 {_l['bias']:+.2f}% "
+                          f"→ 后3日 {( _l['fwd'].get(3) or 0):+.2f}%")
+                if w6.get("above_pct") is not None:
+                    p(f"🧩 6060 广度：{w6.get('n',0)} 个行业+宽基中 {w6.get('above',0)} 站上 60 分钟线"
+                      f"（{w6['above_pct']:.0f}%），刚上穿 {w6.get('just_up',0)} / 刚下穿 {w6.get('just_dn',0)}，"
+                      f"平均乖离 {w6.get('avg_bias',0):+.2f}%")
+                if b6.get("bias") is not None:
+                    p(f"📏 6060 乖离：上证 60 分钟收 {b6.get('price',0):.2f} vs MA60 {b6.get('ma60',0):.2f} "
+                      f"= {b6['bias']:+.2f}%（{b6.get('state','')}，均线{'向上' if b6.get('slope',0)>=0 else '向下'}"
+                      f"{'，' + str(b6.get('up_ago')) + ' 根前刚上穿' if b6.get('state') == '刚上穿' else ''}"
+                      f"{'，' + str(b6.get('dn_ago')) + ' 根前刚下穿' if b6.get('state') == '刚下穿' else ''}）")
+                for e in (d.get("errors") or [])[:3]:
+                    p(f"⚠️ 部分数据源异常：{e}")
+                g_status.config(text=f"✅ 已更新 {datetime.now().strftime('%H:%M:%S')}", fg="#2E7D32")
+                _draw_6060_chart(d)
+            except Exception as e:
+                import traceback; traceback.print_exc()
+                g_status.config(text=f"❌ {e}", fg="#C62828")
+
+        def _reload_6060():
+            g_status.config(text="⏳ 拉取真实行情中...", fg="#EF6C00")
+            def _bg8():
+                try:
+                    data = self._scan_quant_forecast_data(target_date=(date_var.get().strip() or None))
+                    win.after(0, lambda: _render_6060_tab(data))
+                except Exception as _e8:
+                    _msg = str(_e8)
+                    win.after(0, lambda m=_msg: g_status.config(text=f"❌ {m}", fg="#C62828"))
+            threading.Thread(target=_bg8, daemon=True).start()
+        tk.Button(refresh8_holder, text="🔄 重算 6060 图表", bg="#00695C", fg="white",
+                  relief="flat", cursor="hand2", command=_reload_6060).pack(side=tk.RIGHT, pady=2)
+
         # Tab1 卡片
         f_br = tk.LabelFrame(tab1, text="📊 今日市场宽广度 (Breadth)", font=("",11,"bold"))
         f_br.pack(fill=tk.X, padx=8, pady=8)
         b_vars={}
         for _i,(_t,_fg,_hk) in enumerate([("红盘率 (上涨占比)","#333","red_pct"),("涨停家数",C_UP,"limit_up"),("跌停家数",C_DN,"limit_dn"),
-                                          ("TRIN 广度指数","#555","trin"),("MCL","#555","mcl"),("MCL 趋势","#1565C0","breadth")]):
+                                          ("上涨 / 下跌家数","#333","red_pct"),("涨跌中位数","#333","breadth"),("全A成交额","#37474F","breadth"),
+                                          ("TRIN 广度指数","#555","trin"),("MCL","#555","mcl"),("MCL 趋势","#1565C0","breadth"),
+                                          ("6060 乖离度","#6A1B9A","breadth"),("6060 广度","#00695C","breadth"),("冰点 / 奇迹日","#E65100","breadth")]):
             r=_i//3; c=_i%3
             cf=tk.Frame(f_br,bg="#FFF8E1",bd=1,relief=tk.SOLID)
             cf.grid(row=r,column=c,sticky="nsew",padx=4,pady=4)
@@ -12980,10 +13227,48 @@ except Exception as e:
             _v=tk.Label(cf,text="--",font=("",14,"bold"),bg="#FFF8E1",fg=_fg); _v.pack(padx=6,pady=(0,4))
             b_vars[_t]=_v
         for c in range(3): f_br.grid_columnconfigure(c,weight=1)
-        for r in range(2): f_br.grid_rowconfigure(r,weight=1)
-        tk.Label(tab1,text="📐 TRIN=(上涨/下跌)/(上涨额/下跌额) → <0.7强, >1.3弱\n"
-                 "MCL=EMA(涨跌差,19)-EMA(涨跌差,39) → 正值多头扩散, 负值空头扩散",
+        for r in range(4): f_br.grid_rowconfigure(r,weight=1)
+        tk.Label(tab1,text="📐 数据源：新浪/腾讯实时行情（真实涨跌家数，非模拟）\n"
+                 "TRIN=(上涨/下跌)/(上涨额/下跌额) → <0.7强, >1.3弱\n"
+                 "MCL=EMA(广度,19)-EMA(广度,39)（单位：广度百分点）→ 正值多头扩散, 负值空头扩散\n"
+                 "6060 乖离度 = 上证 60 分钟收盘 ÷ 60 根均线 - 1；6060 广度 = 行业+宽基中站上 60 分钟线的占比",
                  fg="#555",justify=tk.LEFT).pack(anchor="w",padx=12,pady=6)
+
+        def _fill_breadth_cards(d):
+            """真实广度数据 → Tab1 卡片（布鲁斯扫描 / T+1 面板两条路径共用）"""
+            br = d.get("breadth") or {}
+            if not br or "error" in br:
+                b_vars["红盘率 (上涨占比)"].config(text="❌ 数据源异常", fg="#C62828")
+                b_vars["上涨 / 下跌家数"].config(text=str(br.get("error", ""))[:24], fg="#C62828")
+                return
+            b_vars["红盘率 (上涨占比)"].config(text=f"{br['red_pct']:.1f}%",
+                                          fg=C_UP if br['red_pct'] >= 50 else C_DN)
+            b_vars["涨停家数"].config(text=f"{br['limit_up']}")
+            b_vars["跌停家数"].config(text=f"{br['limit_dn']}")
+            b_vars["上涨 / 下跌家数"].config(
+                text=f"{br.get('up',0)} / {br.get('dn',0)}", fg=C_UP if br.get('up',0)>=br.get('dn',0) else C_DN)
+            b_vars["涨跌中位数"].config(text=f"{br.get('median_pct',0):+.2f}%",
+                                      fg=C_UP if br.get('median_pct',0)>=0 else C_DN)
+            b_vars["全A成交额"].config(text=f"{br.get('amount_total',0):,.0f} 亿")
+            b_vars["TRIN 广度指数"].config(text=f"{br['trin']:.2f} ({br['trin_label']})")
+            b_vars["MCL"].config(text=f"{br.get('mcl_pts',0):+.1f} pt", fg=C_UP if br.get('mcl_pts',0)>0 else C_DN)
+            b_vars["MCL 趋势"].config(text=br.get('mcl_trend',''))
+            _b6 = (d.get("bias6060") or {}).get("上证指数") or {}
+            if _b6.get("bias") is not None:
+                b_vars["6060 乖离度"].config(
+                    text=f"{_b6['bias']:+.2f}% {_b6.get('state','')}",
+                    fg=C_UP if _b6['bias'] >= 0 else C_DN)
+            _w6 = d.get("breadth6060") or {}
+            if _w6.get("above_pct") is not None:
+                b_vars["6060 广度"].config(
+                    text=f"{_w6['above_pct']:.0f}% 穿{_w6.get('just_up',0)}/{_w6.get('just_dn',0)}",
+                    fg="#00695C")
+            _ex = d.get("extremes") or {}
+            if not _ex.get("error"):
+                if _ex.get("is_cool"): _tag, _c = "❄ 冰点日", "#1565C0"
+                elif _ex.get("is_hot"): _tag, _c = "☀ 奇迹日", "#E65100"
+                else: _tag, _c = f"常态 {_ex.get('cur_bias',0):+.2f}%", "#555"
+                b_vars["冰点 / 奇迹日"].config(text=_tag, fg=_c)
 
         # Tab2
         f_sc = tk.LabelFrame(tab2, text="📈 技术指标量化评分 (0-100)", font=("",11,"bold"))
@@ -13137,26 +13422,19 @@ except Exception as e:
                 self.root.after(0, lambda: scan_btn.config(state=tk.NORMAL))
                 _log("🎉 全部完成!")
             except Exception as e:
-                import traceback; _err=traceback.format_exc()
+                import traceback; _err=traceback.format_exc(); _emsg=str(e)
                 _log(f"❌ 异常: {_err}")
-                self.root.after(0, lambda: status_var.set(f"❌ {e}"))
+                self.root.after(0, lambda m=_emsg: status_var.set(f"❌ {m}"))
                 self.root.after(0, lambda: scan_btn.config(state=tk.NORMAL))
                 self.root.after(0, lambda: pct_var.set(0))
                 self.root.after(0, lambda: prog_txt.config(text=f"❌ 扫描失败"))
                 try:
-                    self.root.after(0, lambda: messagebox.showerror("失败", f"{e}\n\n{_err[-800:]}", parent=win))
+                    self.root.after(0, lambda m=_emsg, t=_err: messagebox.showerror("失败", f"{m}\n\n{t[-800:]}", parent=win))
                 except Exception as e3:
                     _log(f"❌ messagebox 也崩了: {e3}")
 
         def _render_breadth(d):
-            br=d.get("breadth",{})
-            if "error" in br: b_vars["红盘率 (上涨占比)"].config(text=f"❌"); return
-            b_vars["红盘率 (上涨占比)"].config(text=f"{br['red_pct']:.1f}%")
-            b_vars["涨停家数"].config(text=f"{br['limit_up']}")
-            b_vars["跌停家数"].config(text=f"{br['limit_dn']}")
-            b_vars["TRIN 广度指数"].config(text=f"{br['trin']:.2f} ({br['trin_label']})")
-            b_vars["MCL"].config(text=f"{br['mcl_pct']:.1f}%")
-            b_vars["MCL 趋势"].config(text=br['mcl_trend'])
+            _fill_breadth_cards(d)
 
         def _render_scores(d):
             idx=d.get("index",{})
@@ -13217,10 +13495,39 @@ except Exception as e:
             p(f"║  🔴 核心结论: {final.get('conclusion','--')}")
             p(f"║     综合评分 = {final.get('total',0):.1f} / 100")
             p("╚══════════════════════════════════════════════════════════════╝")
-            p(); p("─"*60); p("一、市场宽广度 Breadth"); p("─"*60)
-            p(f"  红盘率 {br.get('red_pct',0):.1f}%  上涨 {br.get('up',0)} / 下跌 {br.get('dn',0)}")
-            p(f"  涨停 {br.get('limit_up',0)}  跌停 {br.get('limit_dn',0)}")
-            p(f"  TRIN = {br.get('trin',1):.2f} ({br.get('trin_label','')})  MCL = {br.get('mcl_pct',0):.1f}% ({br.get('mcl_trend','')})")
+            p(); p("─"*60); p("一、市场宽广度 Breadth（新浪/腾讯真实行情）"); p("─"*60)
+            p(f"  红盘率 {br.get('red_pct',0):.1f}%  上涨 {br.get('up',0)} / 下跌 {br.get('dn',0)} / 平盘 {br.get('flat',0)}")
+            p(f"  涨停 {br.get('limit_up',0)}  跌停 {br.get('limit_dn',0)}  涨5%以上 {br.get('up5',0)} / 跌5%以上 {br.get('dn5',0)}")
+            p(f"  两市成交额 {br.get('amount_total',0):,.0f} 亿  涨跌中位数 {br.get('median_pct',0):+.2f}%")
+            p(f"  TRIN = {br.get('trin',1):.2f} ({br.get('trin_label','')})  MCL = {br.get('mcl_pts',0):+.1f} pt ({br.get('mcl_trend','')})")
+            _b6 = (d.get("bias6060") or {}).get("上证指数") or {}
+            _w6 = d.get("breadth6060") or {}
+            _sec = (d.get("sector_breadth") or {}).get("latest") or {}
+            _ex = d.get("extremes") or {}
+            p(); p("─"*60); p("一之2、6060 乖离 / 宽广度 / 冰点奇迹日"); p("─"*60)
+            if _b6.get("bias") is not None:
+                p(f"  6060 乖离度(上证60分钟) {_b6['bias']:+.2f}%  {_b6.get('state','')}  "
+                  f"均线{'向上' if _b6.get('slope',0)>=0 else '向下'}(斜率 {_b6.get('slope',0):+.2f}%)")
+            if _w6.get("above_pct") is not None:
+                p(f"  6060 广度 {_w6['above_pct']:.0f}% ({_w6.get('above',0)}/{_w6.get('n',0)})  "
+                  f"5根内上穿 {_w6.get('up5',0)} / 下穿 {_w6.get('dn5',0)}  平均乖离 {_w6.get('avg_bias',0):+.2f}%")
+            if _sec:
+                p(f"  行业站上 MA60 {_sec.get('above60_pct',0):.0f}%  站上 MA20 {_sec.get('above20_pct',0):.0f}%  "
+                  f"平均乖离 {_sec.get('avg_bias20',0):+.2f}%")
+            if not _ex.get("error"):
+                p(f"  冰点线 {_ex.get('thr_low',0):+.2f}% / 奇迹线 {_ex.get('thr_high',0):+.2f}%  "
+                  f"今日乖离 {_ex.get('cur_bias',0):+.2f}%"
+                  f"{'  ❄ 处于冰点区' if _ex.get('is_cool') else ('  ☀ 处于奇迹日区' if _ex.get('is_hot') else '')}")
+                _cs = (_ex.get("cool_stat") or {}).get(5) or {}
+                _hsp = (_ex.get("hot_stat") or {}).get(5) or {}
+                if _cs.get("n"):
+                    p(f"  冰点后5日：上涨概率 {_cs.get('win',0):.0f}% 均值 {_cs.get('avg',0):+.2f}% ({_cs.get('n')}次)")
+                if _hsp.get("n"):
+                    p(f"  奇迹后5日：上涨概率 {_hsp.get('win',0):.0f}% 均值 {_hsp.get('avg',0):+.2f}% ({_hsp.get('n')}次)")
+            if final.get("verdict"):
+                p(f"  🧭 真实数据判断：{final['verdict']}")
+                for w in (final.get("why") or [])[:6]:
+                    p(f"     · {w}")
             p(); p("─"*60); p("二、技术指标综合评分"); p("─"*60)
             if idx:
                 p(f"  上证 {idx.get('close',0):.2f}  {idx.get('pct_chg',0):+.2f}%  MA偏离 {idx.get('dev20',0):+.2f}%/{idx.get('dev60',0):+.2f}%/{idx.get('dev250',0):+.2f}%")
@@ -13232,18 +13539,24 @@ except Exception as e:
             p(); p("─"*60); p("四、KNN 最近邻 (近两年)"); p("─"*60)
             if "error" not in kn: p(f"  Top7 → 20日上行 {kn['up_rate']:.0f}%  |  候选形态 {kn['n_samples']}")
             p(); p("─"*60); p("五、综合判断 (数据-模型-验证)"); p("─"*60)
-            p(f"  量化评分  30% × {final.get('quant_score',0):.0f}")
-            p(f"  Breadth   20% × {final.get('breadth_score',0):.0f}")
-            p(f"  TRIN      15% × {final.get('trin_score',0):.0f}")
-            p(f"  形态拟合  20% × {final.get('sim_score',0):.0f}")
-            p(f"  KNN       15% × {final.get('knn_score',0):.0f}")
+            p(f"  量化评分  28% × {final.get('quant_score',0):.0f}")
+            p(f"  Breadth   18% × {final.get('breadth_score',0):.0f}")
+            p(f"  TRIN      12% × {final.get('trin_score',0):.0f}")
+            p(f"  形态拟合  18% × {final.get('sim_score',0):.0f}")
+            p(f"  KNN       12% × {final.get('knn_score',0):.0f}")
+            p(f"  6060      12% × {final.get('score6060',50):.0f}")
             p(f"  ──────────────")
             p(f"  加权总分  100% = {final.get('total',0):.0f}")
             p(f"\n  ✅ 判定: {final.get('conclusion','')}")
             p(); p("═"*60); p("📌 本报告为量化模型自动生成, 仅供参考, 不构成投资建议")
 
-        scan_btn.config(command=lambda: threading.Thread(target=_run, daemon=True).start())
-        win.after(300, lambda: threading.Thread(target=_run, daemon=True).start())
+        def _scan_all():
+            """一次点击跑满：T+1 顶部分维度 + 各 Tab 报告（两条链路都走真实数据）"""
+            _run_t1_scan()
+            threading.Thread(target=_run, daemon=True).start()
+
+        scan_btn.config(command=_scan_all)
+        win.after(300, _scan_all)
 
         # ---- 🆕 Tab6: 回溯验证 ----
         f_val = tk.LabelFrame(tab6, text="🔬 策略回溯验证 (Walk-forward + 参数网格)", font=("",11,"bold"))

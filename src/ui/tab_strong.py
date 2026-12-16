@@ -120,6 +120,53 @@ def _news_web(name, code, limit=15):
     return out[:limit]
 
 
+_NEWS_POS = ["涨停", "中标", "订单", "增持", "回购", "净利润", "预增", "超预期",
+             "合作", "获批", "涨价", "提价", "净买入", "创新高", "签约", "扩产",
+             "分红", "扭亏", "上调", "龙虎榜", "机构调研", "突破", "量产"]
+_NEWS_NEG = ["跌停", "减持", "亏损", "处罚", "问询", "退市", "风险提示", "诉讼",
+             "质押", "解禁", "商誉", "下调", "预亏", "立案", "终止", "违规",
+             "爆仓", "闪崩", "警示函", "被查", "停牌", "诉讼"]
+
+
+def _news_sent(title, body):
+    """标题+正文关键词打分：返回 (分数, 方向, 命中利好, 命中利空)。"""
+    t = (title or "") + " " + (body or "")[:600]
+    p = [w for w in _NEWS_POS if w in t]
+    n = [w for w in _NEWS_NEG if w in t]
+    sc = max(-100, min(100, len(p) * 22 - len(n) * 26))
+    return sc, ("利好" if sc > 10 else "利空" if sc < -10 else "中性"), p, n
+
+
+def _news_body(url, title):
+    """从本地资讯库取正文（按标题或链接匹配）。"""
+    try:
+        import sqlite3
+        from data.db import DB_PATH
+        conn = sqlite3.connect(DB_PATH)
+        row = conn.execute(
+            "SELECT content FROM crawled_articles WHERE title=? LIMIT 1",
+            (title,)).fetchone()
+        if not row and url:
+            row = conn.execute(
+                "SELECT content FROM crawled_articles WHERE url=? LIMIT 1",
+                (url,)).fetchone()
+        conn.close()
+        return (row[0] or "").strip() if row else ""
+    except Exception:
+        return ""
+
+
+def _no_emoji(s):
+    """去掉 matplotlib/CJK 字体不支持的 emoji 与符号。"""
+    out = []
+    for ch in str(s or ""):
+        o = ord(ch)
+        if 0x1F000 <= o <= 0x1FAFF or 0x2600 <= o <= 0x27BF:
+            continue
+        out.append(ch)
+    return "".join(out).replace("⚠", "!").strip()
+
+
 def _sec_of(src, sec=None):
     """从来源字符串里解析板块名。"""
     if sec:
@@ -298,13 +345,19 @@ def _merge(cert, lm, ly, heli, emo, stock_cache=None):
 class StrongStockMixin:
     """🐉 获取强龙"""
 
-    def _show_strong(self):
+    def _show_strong(self, parent=None):
         try:
-            win = self._safe_toplevel(self.root)
+            if parent is not None:
+                win = parent
+            else:
+                try:
+                    win = self._safe_toplevel(self.root)
+                except Exception:
+                    win = tk.Toplevel(self.root)
         except Exception:
             win = tk.Toplevel(self.root)
-        win.title("🐉 获取强龙 · 合力 / 确定性 / 龙头 / 情绪 → 打标签打分选股")
         try:
+            win.title("🐉 获取强龙 · 合力 / 确定性 / 龙头 / 情绪 → 打标签打分选股")
             win.geometry("1500x900")
         except Exception:
             pass
@@ -315,6 +368,31 @@ class StrongStockMixin:
         tk.Label(head, text="四源入库 → 勾选刷新或读库存 → 合并打分 → 强龙榜 + 原因",
                  bg="#004D40", fg="#B2DFDB",
                  font=("", 11)).pack(side=tk.LEFT, padx=8)
+
+        def _open_hf_strong():
+            """⚡ 强龙榜选中标的 → 高频参与度弹窗"""
+            import re as _re
+            code = None
+            try:
+                s = tv.selection()
+                if s:
+                    vals = tv.item(s[0], "values") or ()
+                    for v in vals:
+                        m = _re.search(r"(\d{6})", str(v))
+                        if m:
+                            code = m.group(1)
+                            break
+            except Exception:
+                code = None
+            try:
+                from ui.hf_participation import show_hf_participation
+            except Exception:
+                from src.ui.hf_participation import show_hf_participation
+            show_hf_participation(win, [], mode="strong", focus=code)
+
+        tk.Button(head, text="⚡ 高频参与度", bg="#00897B", fg="white",
+                  font=("", 11, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=_open_hf_strong).pack(side=tk.RIGHT, padx=12, pady=7)
 
         top = tk.Frame(win, bg="#E0F2F1")
         top.pack(fill=tk.X, padx=6, pady=6)
@@ -399,14 +477,40 @@ class StrongStockMixin:
         tk.Label(nbar, text="双击打开链接", bg="#FFF8E1", fg="#BCAAA4",
                  font=("", 8)).pack(side=tk.RIGHT, padx=6)
         ncols = ("time", "src", "title")
-        ntv = ttk.Treeview(nf, columns=ncols, show="headings", height=7)
-        for c, h, w in zip(ncols, ("时间", "来源", "标题"), (128, 90, 980)):
+        hp = tk.PanedWindow(nf, orient=tk.HORIZONTAL, sashwidth=5,
+                            bg="#ECEFF1", bd=0)
+        hp.pack(fill=tk.BOTH, expand=True)
+        lf = tk.Frame(hp, bg="#FFFFFF")
+        ntv = ttk.Treeview(lf, columns=ncols, show="headings", height=7)
+        for c, h, w in zip(ncols, ("时间", "来源", "标题"), (128, 90, 560)):
             ntv.heading(c, text=h)
             ntv.column(c, width=w, anchor="w")
         ntv.tag_configure("web", foreground="#1565C0")
         ntv.tag_configure("ann", foreground="#6A1B9A")
         ntv.pack(fill=tk.BOTH, expand=True, padx=2, pady=2)
-        pane.add(nf, height=210)
+        hp.add(lf, width=780)
+
+        rf = tk.Frame(hp, bg="#FFFDE7")
+        rbar = tk.Frame(rf, bg="#FFFDE7")
+        rbar.pack(fill=tk.X)
+        tk.Label(rbar, text="📄 消息详情 + 情绪面解读", bg="#FFFDE7",
+                 fg="#E65100", font=("", 10, "bold")).pack(side=tk.LEFT, padx=6)
+        ttk.Button(rbar, text="🤖 AI 解读").pack(side=tk.RIGHT, padx=6, pady=2)
+        dtw = tk.Frame(rf, bg="#FFFDE7")
+        dtw.pack(fill=tk.BOTH, expand=True)
+        dtxt = tk.Text(dtw, wrap="word", font=("", 10), bg="#FFFDE7",
+                       relief="flat", padx=8, pady=6)
+        dsb = ttk.Scrollbar(dtw, orient="vertical", command=dtxt.yview)
+        dtxt.configure(yscrollcommand=dsb.set)
+        dsb.pack(side=tk.RIGHT, fill=tk.Y)
+        dtxt.pack(fill=tk.BOTH, expand=True)
+        dtxt.tag_configure("h", foreground="#E65100", font=("", 11, "bold"))
+        dtxt.tag_configure("pos", foreground="#C62828")
+        dtxt.tag_configure("neg", foreground="#2E7D32")
+        dtxt.tag_configure("dim", foreground="#78909C")
+        dtxt.tag_configure("ok", foreground="#00695C")
+        hp.add(rf, width=640)
+        pane.add(nf, height=250)
 
         # ── Tab2 标签明细 ──
         f2 = tk.Frame(nb, bg="#FFFFFF")
@@ -516,13 +620,16 @@ class StrongStockMixin:
             why.config(state="disabled")
             _load_news(d["code"], d["name"])
 
-        news_state = {"code": "", "name": "", "urls": {}, "seq": 0}
+        news_state = {"code": "", "name": "", "urls": {}, "items": {},
+                      "cur": None, "seq": 0}
         nq = queue.Queue()
+        aq = queue.Queue()
 
         def _fill_news(items):
             for i in ntv.get_children():
                 ntv.delete(i)
             news_state["urls"].clear()
+            news_state["items"].clear()
             for it in items:
                 src = it.get("source", "") or "—"
                 tag = ("ann" if src == "公告" else
@@ -531,6 +638,7 @@ class StrongStockMixin:
                     it.get("time", ""), src, it.get("title", "")),
                     tags=(tag,) if tag else ())
                 news_state["urls"][iid] = it.get("url", "")
+                news_state["items"][iid] = it
 
         def _load_news(code, name, net=None):
             if not code:
@@ -625,7 +733,132 @@ class StrongStockMixin:
             import webbrowser
             webbrowser.open(u)
 
+        def _show_news_detail(_e=None):
+            s = ntv.selection()
+            if not s:
+                return
+            it = news_state["items"].get(s[0])
+            if not it:
+                return
+            news_state["cur"] = it
+            d = state["rows"].get(news_state["code"]) or {}
+            body = _news_body(it.get("url", ""), it.get("title", ""))
+            sc, direc, pos, neg = _news_sent(it.get("title", ""), body)
+            dtxt.config(state="normal")
+            dtxt.delete("1.0", "end")
+            dtxt.insert("end", (it.get("title") or "") + "\n", "h")
+            dtxt.insert("end", f"{it.get('time', '')}　{it.get('source', '')}"
+                              f"　{d.get('name', '')}（{news_state['code']}）\n\n",
+                        "dim")
+            if it.get("url"):
+                dtxt.insert("end", it["url"] + "\n\n", "dim")
+            dtxt.insert("end", "【正文】\n", "h")
+            dtxt.insert("end", (body[:1500] if body else
+                                "（本地库无正文，双击左侧条目可打开原文）")
+                        + "\n\n", "" if body else "dim")
+            dtxt.insert("end", "【情绪面解读】\n", "h")
+            dtxt.insert("end", f"· 消息倾向：{direc}（{sc:+d}）\n",
+                        "pos" if sc > 0 else "neg" if sc < 0 else "dim")
+            if pos:
+                dtxt.insert("end", f"· 命中利好词：{'、'.join(pos[:5])}\n", "pos")
+            if neg:
+                dtxt.insert("end", f"· 命中利空词：{'、'.join(neg[:5])}\n", "neg")
+            direct = ((d.get("name") and d["name"] in it.get("title", ""))
+                      or news_state["code"] in it.get("title", ""))
+            dtxt.insert("end", "· 与个股关系：" +
+                        ("标题直接点名，属于个股级消息\n" if direct else
+                         "板块/市场层面提及，属于间接消息\n"), "dim")
+            if d:
+                dtxt.insert("end",
+                            f"· 该股画像：强龙榜第 {d.get('rank')}｜综合 "
+                            f"{d.get('score', 0):.1f}｜"
+                            f"{d.get('tag_txt') or '—'}\n", "dim")
+            emo = _scan_cache_load("emo") or {}
+            es = emo.get("score")
+            if es is not None:
+                if es >= 75:
+                    tip = "利好容易被资金放大，但高潮期也要防「利好兑现」"
+                elif es <= 45:
+                    tip = "利空杀伤更大，利好也常被当作减仓机会"
+                else:
+                    tip = "消息影响中性，按原有买卖点执行"
+                dtxt.insert("end", f"· 情绪环境 {es:.0f}"
+                                   f"（{emo.get('verdict', '')}）：{tip}\n",
+                            "dim")
+            if sc >= 40:
+                dtxt.insert("end", "· 执行提示：偏正面，但只有落在「确定性买点」"
+                                   "上才加仓，否则只跟踪\n", "ok")
+            elif sc <= -40:
+                dtxt.insert("end", "· 执行提示：偏负面，若同时出现放量滞涨或跌破"
+                                   "止损位，直接减仓不等反抽\n", "neg")
+            else:
+                dtxt.insert("end", "· 执行提示：不要因为这条消息改变计划，继续按"
+                                   "确定性买点/止损位执行\n", "ok")
+            dtxt.config(state="disabled")
+
+        def _ai_news():
+            it = news_state["cur"]
+            if not it:
+                nst.configure(text="先点一条消息", fg="#C62828")
+                return
+            if not hasattr(self, "call_ai_model"):
+                messagebox.showinfo("AI 解读", "当前环境不支持 AI 调用")
+                return
+            d = state["rows"].get(news_state["code"]) or {}
+            body = _news_body(it.get("url", ""), it.get("title", ""))
+            emo = _scan_cache_load("emo") or {}
+            dtxt.config(state="normal")
+            dtxt.insert("end", "\n【AI 情绪解读】\n⏳ 生成中…\n", "dim")
+            dtxt.config(state="disabled")
+            prompt = (
+                "请基于下面这条消息，给出A股短线情绪面解读（不要编造事实，"
+                "信息不足就说“信息不足”）：\n"
+                f"消息标题：{it.get('title', '')}\n"
+                f"来源/时间：{it.get('source', '')} / {it.get('time', '')}\n"
+                f"正文节选：{body[:600] or '（无正文）'}\n"
+                f"个股画像：{d.get('name', '')}（{news_state['code']}）"
+                f" 强龙榜第{d.get('rank', '—')}名，综合{d.get('score', 0):.1f}，"
+                f"{d.get('tag_txt') or '—'}\n"
+                f"当前市场情绪：{emo.get('score', '—')}"
+                f"（{emo.get('verdict', '—')}）\n"
+                "输出三段，纯文本、每段不超过80字：\n"
+                "1) 这条消息对个股是利好/利空/中性，关键依据是什么；\n"
+                "2) 对短线情绪（接力意愿、板块地位）的影响；\n"
+                "3) 对交易执行的含义（加仓/观察/减仓，并说明触发条件）。")
+
+            def work():
+                try:
+                    txt = self.call_ai_model(
+                        prompt,
+                        system_prompt="你是严谨的A股短线情绪分析师，"
+                                      "只基于给定消息与画像推断，不编造数据。",
+                        max_tokens=500)
+                except Exception as e:
+                    txt = f"（AI 调用失败：{e}）"
+                aq.put(txt)
+
+            threading.Thread(target=work, daemon=True).start()
+
+        def _poll_ai():
+            try:
+                while True:
+                    txt = aq.get_nowait()
+                    dtxt.config(state="normal")
+                    dtxt.insert("end", txt.strip() + "\n", "ok")
+                    dtxt.config(state="disabled")
+            except queue.Empty:
+                pass
+            try:
+                win.after(400, _poll_ai)
+            except Exception:
+                pass
+
+        ntv.bind("<<TreeviewSelect>>", _show_news_detail)
         ntv.bind("<Double-1>", _open_news)
+        for b in rbar.winfo_children():
+            if isinstance(b, ttk.Button):
+                b.config(command=_ai_news)
+        win.after(400, _poll_ai)
         for b in nbar.winfo_children():
             if isinstance(b, ttk.Button):
                 b.config(command=lambda: _load_news(
@@ -644,6 +877,7 @@ class StrongStockMixin:
             self._strong_kline_popup(win, d, self.root)
 
         self._strong_chart_tab(nb, state)
+        self._paper_tab(nb, state)
 
         def _run():
             if state["busy"]:
@@ -757,10 +991,10 @@ class StrongStockMixin:
         tk.Label(bar, text="📊 多维度可视化 · 个股看各维度 / 维度看各股（可入库 PNG）",
                  bg="#E0F2F1", fg="#004D40", font=("", 11, "bold")).pack(
             side=tk.LEFT, padx=8, pady=5)
-        kind_var = tk.StringVar(value="个股雷达")
+        kind_var = tk.StringVar(value="综合榜")
         ttk.Combobox(bar, textvariable=kind_var, state="readonly", width=12,
-                     values=["个股雷达", "多股雷达", "维度分布",
-                             "鱼骨图", "网状图", "思维导图"]).pack(
+                     values=["综合榜", "象限气泡", "个股雷达", "多股雷达",
+                             "维度分布", "鱼骨图", "网状图", "思维导图"]).pack(
             side=tk.RIGHT, padx=4, pady=4)
         stock_var = tk.StringVar()
         stock_cb = ttk.Combobox(bar, textvariable=stock_var,
@@ -792,7 +1026,7 @@ class StrongStockMixin:
                 ("合力", "heli"), ("环境", "_env")]
         chart_dir = os.path.expanduser("~/.stockyidong_charts")
         index_file = os.path.join(chart_dir, "index.json")
-        last = {"rows": [], "kind": "个股雷达"}
+        last = {"rows": [], "kind": "综合榜", "rects": [], "points": []}
 
         def _rows():
             rs = sorted(state["rows"].values(), key=lambda x: -x["score"])
@@ -814,6 +1048,106 @@ class StrongStockMixin:
             stock_cb["values"] = vals
             if vals and stock_var.get() not in vals:
                 stock_var.set(vals[0])
+
+        def _clean(s):
+            """去掉 matplotlib 字体不支持的 emoji / 符号。"""
+            return _no_emoji(s)
+
+        def _grade_color(v):
+            return ("#1B5E20" if v >= 80 else "#2E7D32" if v >= 65 else
+                    "#F9A825" if v >= 50 else "#C62828")
+
+        def _rank_bars(rs, topn):
+            top = rs[:topn][::-1]
+            names, vals, colors = [], [], []
+            for i, x in enumerate(top):
+                rk = len(top) - i
+                pre = "① " if rk == 1 else "② " if rk == 2 else \
+                    "③ " if rk == 3 else ""
+                names.append(pre + x["name"])
+                vals.append(x["score"])
+                colors.append(_grade_color(x["score"]))
+            ax = fig.add_subplot(111)
+            ax.axvspan(0, 50, color="#FFEBEE", alpha=.55, zorder=0)
+            ax.axvspan(50, 65, color="#FFFDE7", alpha=.75, zorder=0)
+            ax.axvspan(65, 80, color="#F1F8E9", alpha=.85, zorder=0)
+            ax.axvspan(80, 108, color="#E8F5E9", alpha=.95, zorder=0)
+            bars = ax.barh(names, vals, height=.62, color=colors,
+                           edgecolor="#FFFFFF", linewidth=1.3, zorder=3)
+            ax.axvline(80, color="#C62828", ls="--", lw=1.1, alpha=.8,
+                       zorder=2)
+            for i, (b, x) in enumerate(zip(bars, top)):
+                c = colors[i]
+                ax.text(b.get_width() + 1.5, b.get_y() + b.get_height() / 2,
+                        f"{x['score']:.1f}", va="center", fontsize=9,
+                        fontweight="bold", color="#263238", zorder=4,
+                        bbox=dict(boxstyle="round,pad=0.22", fc="#FFFFFF",
+                                  ec=c, lw=1.1))
+                tag = _clean(x.get("tag_txt"))[:28]
+                ax.text(1.6, b.get_y() + b.get_height() / 2, tag,
+                        va="center", fontsize=7.3, color="#FFFFFF", zorder=4)
+                last["rects"].append((b, x))
+            for x0, txt in [(25, "50 以下：观察"), (57, "50-65：候选"),
+                            (72, "65-80：准龙头"), (94, "80+：强龙")]:
+                ax.text(x0, -1.0, txt, ha="center", fontsize=7.4,
+                        color="#78909C")
+            ax.text(79.4, len(top) - 0.35, "80 强龙线", color="#C62828",
+                    fontsize=7.8, va="bottom", ha="right", clip_on=False)
+            ax.set_xlim(0, 108)
+            ax.set_ylim(-1.15, len(top) - 0.2)
+            ax.set_xlabel("综合分（确定性30 + 龙头30 + 合力20 + 情绪20）",
+                          fontsize=9)
+            ax.grid(axis="x", ls=":", alpha=.35, zorder=0)
+            ax.tick_params(labelsize=9)
+            ax.set_title(f"强龙综合榜 · Top{len(top)}（点击柱子看K线）",
+                         fontsize=12.5, color="#004D40", pad=10)
+
+        def _quadrant(rs, topn):
+            ax = fig.add_subplot(111)
+            pts = [x for x in rs if x.get("cert") is not None
+                   and x.get("lead") is not None][:topn * 2]
+            if not pts:
+                ax.text(.5, .5, "确定性/龙头维度数据不足", ha="center",
+                        va="center", color="#90A4AE")
+                ax.axis("off")
+                return
+            xs = [x["cert"] for x in pts]
+            ys = [x["lead"] for x in pts]
+            ss = [90 + (x.get("heli") or 40) * 5 for x in pts]
+            cs = [x["score"] for x in pts]
+            ax.axvline(65, color="#B0BEC5", ls="--", lw=1, zorder=1)
+            ax.axhline(65, color="#B0BEC5", ls="--", lw=1, zorder=1)
+            sc = ax.scatter(xs, ys, s=ss, c=cs, cmap="RdYlGn", vmin=40,
+                            vmax=100, edgecolor="#37474F", linewidth=.7,
+                            alpha=.9, zorder=3)
+            fig.colorbar(sc, ax=ax, fraction=.03, pad=.02,
+                         label="综合分")
+            for k, x in enumerate(sorted(pts, key=lambda z: -z["score"])[:7]):
+                ax.annotate(_clean(x["name"]), (x["cert"], x["lead"]),
+                            xytext=(26 + (k % 3) * 46, 10 - (k % 4) * 13),
+                            textcoords="offset points", fontsize=8,
+                            color="#37474F",
+                            arrowprops=dict(arrowstyle="-", color="#B0BEC5",
+                                            lw=.6))
+                last["points"].append((x["cert"], x["lead"], x))
+            ax.axvspan(65, 108, ymin=.0, ymax=1.0, color="#E8F5E9",
+                       alpha=.45, zorder=0)
+            ax.text(104, 101, "强龙区\n（买点好 + 核心）", ha="right", va="top",
+                    fontsize=9, color="#1B5E20", fontweight="bold")
+            ax.text(102, 14, "买点好·非核心", ha="right", fontsize=8,
+                    color="#6D4C41")
+            ax.text(6, 101, "核心强·买点差", fontsize=8, color="#6D4C41")
+            ax.text(8, 16, "观察区", fontsize=8, color="#90A4AE")
+            ax.set_xlim(0, 108)
+            ax.set_ylim(0, 108)
+            ax.set_xlabel("确定性分（这一笔值不值得做）", fontsize=9)
+            ax.set_ylabel("龙头分（是不是资金共识核心）", fontsize=9)
+            ax.grid(ls=":", alpha=.3)
+            ax.text(0.01, -0.13, "确定性≈48 多为「无形态」上限：当日没有合格买点，"
+                                "不代表选错股", transform=ax.transAxes,
+                    fontsize=7.6, color="#90A4AE")
+            ax.set_title("象限气泡：右上=强龙（气泡=合力，颜色=综合分，点击看K线）",
+                         fontsize=11.5, color="#004D40", pad=8)
 
         def _radar_single(rs):
             r = None
@@ -838,7 +1172,7 @@ class StrongStockMixin:
             ax.set_yticklabels(["20", "40", "60", "80", "100"], fontsize=7,
                                color="#90A4AE")
             ax.set_title(f"{r['name']}（{r['code']}）　综合 {r['score']:.1f}　"
-                         f"{r.get('tag_txt') or ''}", fontsize=12, pad=18)
+                         f"{_clean(r.get('tag_txt'))}", fontsize=12, pad=18)
             for a, val in zip(ang[:-1], vals):
                 ax.annotate(f"{val:.0f}", xy=(a, min(100, val)),
                             xytext=(0, 0), textcoords="offset points",
@@ -997,10 +1331,15 @@ class StrongStockMixin:
             except Exception:
                 topn = 10
             last["rows"], last["kind"] = rs, kind
+            last["rects"], last["points"] = [], []
             fig.clear()
             fig.set_facecolor("#FFFFFF")
             try:
-                if kind == "个股雷达":
+                if kind == "综合榜":
+                    _rank_bars(rs, topn)
+                elif kind == "象限气泡":
+                    _quadrant(rs, topn)
+                elif kind == "个股雷达":
                     _radar_single(rs)
                 elif kind == "多股雷达":
                     _radar_multi(rs)
@@ -1056,6 +1395,53 @@ class StrongStockMixin:
             except Exception as e:
                 messagebox.showerror("打开失败", str(e))
 
+        def _on_pick(event):
+            if event.inaxes is None:
+                return
+            hit = None
+            for rect, row in last["rects"]:
+                try:
+                    if rect.contains(event)[0]:
+                        hit = row
+                        break
+                except Exception:
+                    continue
+            if hit is None and last["points"]:
+                best, bd = None, 1e9
+                for px, py, row in last["points"]:
+                    dd = ((px - event.xdata) / 3.0) ** 2 + (py - event.ydata) ** 2
+                    if dd < bd:
+                        best, bd = row, dd
+                if bd < 40:
+                    hit = best
+            if hit:
+                self._strong_kline_popup(win, hit, self.root)
+
+        def _on_move(event):
+            if event.inaxes is None:
+                return
+            for rect, row in last["rects"]:
+                try:
+                    if rect.contains(event)[0]:
+                        st.configure(
+                            text=f"{row['name']}（{row['code']}）综合 "
+                                 f"{row['score']:.1f}｜{row.get('tag_txt') or '—'}"
+                                 "｜点击看K线", fg="#00695C")
+                        return
+                except Exception:
+                    continue
+            if last["points"]:
+                for px, py, row in last["points"]:
+                    if abs(px - event.xdata) < 3 and abs(py - event.ydata) < 3:
+                        st.configure(
+                            text=f"{row['name']}（{row['code']}）确定性 "
+                                 f"{row.get('cert', 0):.0f} · 龙头 "
+                                 f"{row.get('lead', 0):.0f}｜点击看K线",
+                            fg="#00695C")
+                        return
+
+        canvas.mpl_connect("button_press_event", _on_pick)
+        canvas.mpl_connect("motion_notify_event", _on_move)
         kind_var.trace_add("write", lambda *a: _draw())
         stock_var.trace_add("write", lambda *a: _draw())
         self.root.after(300, _draw) if hasattr(self, "root") else None
@@ -1100,7 +1486,7 @@ class StrongStockMixin:
                 draw_ene_chart(
                     fig, df, state["inds"],
                     f"{name}（{code}） · 综合 {d.get('score', 0):.1f} · "
-                    f"{d.get('tag_txt') or ''}", None)
+                    f"{_no_emoji(d.get('tag_txt'))}", None)
                 canvas.draw()
             except Exception as e:
                 print(f"[强龙] K线绘制失败: {e}", flush=True)

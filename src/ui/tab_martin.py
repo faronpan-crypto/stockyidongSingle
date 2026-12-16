@@ -927,6 +927,24 @@ class MartinMixin:
                                     font=("", 10))
         quick_combo.pack(side=tk.LEFT)
 
+        # ⚡ 高频参与度（当前快速选股标的）
+        def _open_hf_martin():
+            import re as _re
+            raw = (manual_var.get() or "").strip()
+            m = _re.search(r"(\d{6})", raw)
+            code = m.group(1) if m else None
+            nm = _re.sub(r"^\s*\[[^\]]*\]\s*", "", raw)
+            nm = _re.sub(r"^\d{6}\s*", "", nm).strip()
+            try:
+                from ui.hf_participation import show_hf_participation
+            except Exception:
+                from src.ui.hf_participation import show_hf_participation
+            show_hf_participation(kw, [], mode="martin", focus=code, name=nm)
+
+        tk.Button(tb1, text="⚡ 高频参与度", bg="#00897B", fg="white",
+                  font=("", 10, "bold"), relief=tk.FLAT, cursor="hand2",
+                  command=_open_hf_martin).pack(side=tk.LEFT, padx=(8, 4))
+
         def _collect_quick_items(with_net=False):
             """聚合多池数据（纯数据，不碰 UI，可放后台线程）。"""
             all_items = []
