@@ -24,8 +24,9 @@ import wave
 
 import numpy as np
 
-from ui.climate_scenes import (SCENES, SCENE_AUDIO, SCENE_MUSIC,
-                               draw as draw_scene)
+from ui.climate_scenes import (ACTIONS, DRINKS, FOODS, FUNS, HOLIDAYS,
+                               PETS, SCENES, SCENE_AUDIO, SCENE_MUSIC,
+                               SPORTS, SPOTS, draw as draw_scene)
 
 SR = 44100
 _CFG_PATH = os.path.join(os.path.expanduser("~"), ".stockyidong_climate.json")
@@ -55,17 +56,179 @@ KINDS = {
 KIND_ORDER = ["rain", "wind", "thunder", "lightning", "snow", "fog", "clear",
               "festival", "beach", "scene"]
 
+# 🖼 元素背景：与天气并存但背景唯一（景点 / 运动 / 娱乐 / 美食 / 饮料 / 宠物 / 节日 / 行动）
+#    选中任一类元素 → 用 assets/climate_bg/<key>.jpg 作为整幅背景，替换「场景」背景
+EXTRA_KINDS = {
+    "spot": ("🏞 景点", SPOTS),
+    "sport": ("🏅 运动", SPORTS),
+    "fun": ("🎲 娱乐", FUNS),
+    "food": ("🍜 美食", FOODS),
+    "drink": ("🥤 饮料", DRINKS),
+    "pet": ("🐾 宠物", PETS),
+    "holiday": ("🎋 节日", HOLIDAYS),
+    "action": ("🏃 行动", ACTIONS),
+}
+EXTRA_ORDER = ["spot", "sport", "fun", "food", "drink", "pet", "holiday",
+               "action"]
+
+# 🖼 元素背景图（每类一张代表背景，单选；选中后替换「场景」背景）
+_BG_DIR = os.path.join(os.path.dirname(os.path.dirname(
+    os.path.abspath(__file__))), "assets", "climate_bg")
+
+# 所有存活的画布实例：设置变更时统一刷新（弹窗 / 气候情绪 Tab / 主界面叠加）
+_LIVE_OVERLAYS = []
+
+
+def _register_overlay(ov):
+    import weakref
+    _LIVE_OVERLAYS.append(weakref.ref(ov))
+
+
+# ── 每个元素的专属背景（懒生成）：assets/climate_bg/<key>_<元素>.jpg ──
+_GEN_BUSY: set = set()
+_GEN_FAILED: set = set()
+
+
+def _item_bg_file(key, item):
+    return os.path.join(_BG_DIR, f"{key}_{item}.jpg")
+
+
+def _item_bg_ready(key, item):
+    return bool(item) and os.path.exists(_item_bg_file(key, item))
+
+
+def _request_item_bg(key, item):
+    """该元素没有专属背景时，后台调万相文生图生成并落盘（只试一次）"""
+    if not key or not item:
+        return
+    tag = (key, item)
+    if tag in _GEN_BUSY or tag in _GEN_FAILED or _item_bg_ready(key, item):
+        return
+    _GEN_BUSY.add(tag)
+    label = EXTRA_KINDS.get(key, ("", []))[0]
+    cat = label.split()[-1] if label else ""
+
+    def work():
+        try:
+            try:
+                from ui.photo_style import _call_wanx_text2image
+            except ImportError:
+                from src.ui.photo_style import _call_wanx_text2image
+            prompt = (f"App 界面背景图：{item}，{cat}主题场景，写实摄影风格，"
+                      "广角横构图，自然光线，画面干净、无文字、无人物大特写，"
+                      "留白充足，适合作为半透明界面底图")
+            url = ""
+            for size in ("1280*720", "1024*1024"):
+                try:
+                    url = _call_wanx_text2image(prompt, size=size) or ""
+                    if url:
+                        break
+                except Exception as e:  # noqa: BLE001
+                    print(f"[气候] 文生图失败({size}) {item}: {e}", flush=True)
+            if not url:
+                _GEN_FAILED.add(tag)
+                return
+            import io as _io
+
+            import requests
+            from PIL import Image
+            r = requests.get(url, timeout=45)
+            r.raise_for_status()
+            im = Image.open(_io.BytesIO(r.content)).convert("RGB")
+            # 去掉右下角「AI生成」水印：用左侧同尺寸区域覆盖
+            try:
+                from PIL import ImageFilter
+                w, h = im.size
+                dw, dh = int(w * 0.14), int(h * 0.09)
+                bx, by = w - dw - int(w * 0.012), h - dh - int(h * 0.014)
+                patch = im.crop((max(0, bx - dw - 60), max(0, by - dh - 30),
+                                 bx - 60, by - 30)).resize((dw, dh),
+                                                           Image.LANCZOS)
+                patch = patch.filter(ImageFilter.GaussianBlur(1.2))
+                im.paste(patch, (bx, by))
+            except Exception:  # noqa: BLE001
+                pass
+            im.save(_item_bg_file(key, item), quality=88)
+            print(f"[气候] 已生成专属背景 {key}_{item}.jpg "
+                  f"{im.size[0]}x{im.size[1]}", flush=True)
+            notify_climate_changed()
+        except Exception as e:  # noqa: BLE001
+            print(f"[气候] 生成专属背景异常 {item}: {e}", flush=True)
+            _GEN_FAILED.add(tag)
+        finally:
+            _GEN_BUSY.discard(tag)
+
+    threading.Thread(target=work, daemon=True).start()
+
+
+def notify_climate_changed(cfg=None):
+    """配置变更广播：让所有已打开的气候画布立即重画（换背景/换天气）"""
+    if cfg is None:
+        cfg = load_climate()
+    for ref in list(_LIVE_OVERLAYS):
+        ov = ref()
+        if ov is None:
+            try:
+                _LIVE_OVERLAYS.remove(ref)
+            except ValueError:
+                pass
+            continue
+        try:
+            ov.configure(dict(cfg))
+        except Exception as e:  # noqa: BLE001
+            print(f"[气候] 广播刷新失败: {e}", flush=True)
+
+
+def stop_all_climate():
+    """彻底关闭气候效果：停所有画布动画、清空画布、停止声音，并记住「已关闭」
+
+    之后任何刷新（含 3 分钟自动刷新）都不会再把动画/声音拉起来；
+    用户在设置里重新选天气/季节时会自动解除关闭状态。
+    """
+    try:
+        cfg = load_climate()
+    except Exception:  # noqa: BLE001
+        cfg = dict(DEFAULT)
+    cfg["sound"] = False
+    cfg["music"] = False
+    cfg["off"] = True
+    try:
+        save_climate(cfg)
+    except Exception as e:  # noqa: BLE001
+        print(f"[气候] 保存关闭状态失败: {e}", flush=True)
+    for ref in list(_LIVE_OVERLAYS):
+        ov = ref()
+        if ov is None:
+            try:
+                _LIVE_OVERLAYS.remove(ref)
+            except ValueError:
+                pass
+            continue
+        try:
+            ov.cfg = dict(cfg)
+            ov.stop()
+            ov.cv.delete("climate")
+            ov.cv.delete("climbg")
+        except Exception as e:  # noqa: BLE001
+            print(f"[气候] 停止画布失败: {e}", flush=True)
+    print("[气候] ⏹ 已关闭全部气候效果（动画+声音）", flush=True)
+
 DEFAULT = {
     "season": "春",
     "weather": "rain",
     "variant": {"rain": "中雨", "wind": "微风", "thunder": "远雷",
                 "lightning": "云闪", "snow": "小雪", "fog": "薄雾",
-                "clear": "晴", "scene": "高山云海"},
+                "clear": "晴", "scene": "高山云海",
+                "spot": "", "sport": "", "fun": "", "food": "",
+                "drink": "", "pet": "", "holiday": "", "action": ""},
     "intensity": 60,
     "sound": True,
     "music": True,
     "persona": "off",
     "persona_img": "",
+    "persona_list": [],
+    "auto_item_bg": True,
+    "off": False,
 }
 
 # 人物像素材（气候弹窗左侧预览 + 场景内活动/烟花发射）
@@ -76,15 +239,33 @@ _PERSONA_DIR = os.path.join(os.path.dirname(_PERSONA_PATH), "personas")
 
 
 def _persona_file(cfg=None):
-    """当前人物头像：优先配置里选中的，其次内置默认头像。"""
-    p = str((cfg or {}).get("persona_img") or "")
+    """当前人物头像：优先配置里选中的（多选时取第一个），其次内置默认头像。"""
+    cfg = cfg or {}
+    for p in (cfg.get("persona_list") or []):
+        if p and os.path.isfile(str(p)):
+            return str(p)
+    p = str(cfg.get("persona_img") or "")
     if p and os.path.isfile(p):
         return p
     return _PERSONA_PATH
 
 
+def _persona_paths(cfg=None):
+    """当前入景头像：支持多选，返回去重后的绝对路径列表（无选择时用默认头像）。"""
+    cfg = cfg or {}
+    out, seen = [], set()
+    for p in (cfg.get("persona_list") or []):
+        ap = os.path.abspath(str(p))
+        if os.path.isfile(ap) and ap not in seen:
+            out.append(ap)
+            seen.add(ap)
+    if not out:
+        out = [os.path.abspath(_persona_file(cfg))]
+    return out[:9]
+
+
 def _persona_list():
-    """可选头像：内置 personas 目录 + 默认头像。"""
+    """头像库：内置 personas 目录 + 默认头像。"""
     out = []
     try:
         if os.path.isdir(_PERSONA_DIR):
@@ -458,9 +639,16 @@ class ClimateAudio:
         return p
 
     def start(self, cfg):
-        """按配置开始循环环境音与配乐。"""
+        """按配置开始循环环境音与配乐（尊重 cfg 里的 sound / music 开关）"""
         self.stop()
         if not self.enabled:
+            return
+        sound_on = bool(cfg.get("sound", True))
+        music_on = bool(cfg.get("music", True)) and self.music_on
+        if not sound_on:
+            # 用户已关掉环境音：不要再起底噪，只在需要时放配乐
+            if music_on:
+                self.start_music(cfg)
             return
         kind = cfg.get("weather", "rain")
         var = (cfg.get("variant") or {}).get(kind, "")
@@ -632,6 +820,7 @@ class ClimateOverlay:
         self._t = 0.0
         self._next_bolt = random.uniform(0.6, 2.2)
         self._spawn()
+        _register_overlay(self)
 
     def _spawn(self):
         w = max(self.cv.winfo_width(), 400)
@@ -670,7 +859,7 @@ class ClimateOverlay:
 
     # ── 控制 ──
     def start(self):
-        if self._running:
+        if self._running or getattr(self, "_off", False):
             return
         self._running = True
         self._tick()
@@ -691,6 +880,7 @@ class ClimateOverlay:
     def configure(self, cfg):
         self.cfg = dict(cfg)
         self._bg_done = False
+        self._off = bool(self.cfg.get("off"))
         try:
             self._persona_imgs.clear()   # 头像可能已更换，清空缓存
         except Exception:
@@ -698,9 +888,79 @@ class ClimateOverlay:
         self._init_particles()
 
     # ── 绘制 ──
+    def _elem_bg_key(self):
+        """当前生效的元素背景 key（单选，取第一个非空）"""
+        var = self.cfg.get("variant") or {}
+        for k in EXTRA_ORDER:
+            if var.get(k):
+                return k
+        return None
+
+    def _elem_bg_photo(self, key, w, h, item=""):
+        """加载元素背景图（等比铺满画布）
+
+        优先用该元素的专属背景 `climate_bg/<key>_<元素>.jpg`；
+        没有时退回分类代表图，并用确定性「取景+色调」区分同类不同项；
+        同时后台请求生成专属背景（生成完成后自动重画）。
+        """
+        cache = getattr(self, "_bg_imgs", None)
+        if cache is None:
+            cache = self._bg_imgs = {}
+        item = (item or "").strip()
+        dedicated = _item_bg_ready(key, item)
+        if not dedicated and item and self.cfg.get("auto_item_bg", True):
+            _request_item_bg(key, item)      # 懒生成专属背景
+        ck = (key, item, w, h, dedicated)
+        if ck in cache:
+            return cache[ck]
+        path = _item_bg_file(key, item) if dedicated \
+            else os.path.join(_BG_DIR, f"{key}.jpg")
+        if not os.path.exists(path):
+            return None
+        try:
+            from PIL import Image, ImageTk
+            im = Image.open(path).convert("RGB")
+            iw, ih = im.size
+            if dedicated:                     # 专属图：原图铺满，不做抖动
+                zoom, px, py = 1.0, 0.0, 0.0
+                hsh = 0
+            else:
+                hsh = abs(hash(item)) if item else 0
+                zoom = 1.0 + ((hsh >> 3) % 21) / 100.0    # 1.00~1.20 取景松紧
+                px = (((hsh >> 7) % 13) - 6) / 100.0      # 横向平移 ±6%
+                py = (((hsh >> 11) % 11) - 5) / 100.0     # 纵向平移 ±5%
+            s = max(w / iw, h / ih) * zoom
+            im = im.resize((max(w, int(iw * s)), max(h, int(ih * s))),
+                           Image.LANCZOS)
+            iw, ih = im.size
+            x = int((iw - w) / 2 + px * w)
+            y = int((ih - h) / 2 + py * h)
+            x = max(0, min(iw - w, x))
+            y = max(0, min(ih - h, y))
+            im = im.crop((x, y, x + w, y + h))
+            if item and not dedicated:                     # 每项轻微色调差异
+                fr = 0.93 + ((hsh >> 2) % 13) / 100.0
+                fg_ = 0.95 + ((hsh >> 5) % 9) / 100.0
+                fb = 0.93 + ((hsh >> 9) % 13) / 100.0
+                r_, g_, b_ = im.split()
+                r_ = r_.point(lambda v: min(255, int(v * fr)))
+                g_ = g_.point(lambda v: min(255, int(v * fg_)))
+                b_ = b_.point(lambda v: min(255, int(v * fb)))
+                im = Image.merge("RGB", (r_, g_, b_))
+            ph = ImageTk.PhotoImage(im)
+            cache.clear()            # 只保留当前一张，避免内存膨胀
+            cache[ck] = ph
+            return ph
+        except Exception as e:  # noqa: BLE001
+            print(f"[气候] 背景图加载失败 {path}: {e}", flush=True)
+            return None
+
     def _draw_bg(self, w, h):
         c = self.cv
         c.delete("climbg")
+        key = self._elem_bg_key()
+        if key and self._draw_elem_bg(c, w, h, key):
+            return
         season = self.cfg.get("season", "春")
         top, bot = SEASON_COLORS.get(season, SEASON_COLORS["春"])
         bands = 36
@@ -721,8 +981,43 @@ class ClimateOverlay:
                                outline="", stipple="gray12", tags="climbg")
         c.tag_lower("climbg")
 
+    def _draw_elem_bg(self, c, w, h, key):
+        """元素背景图铺满画布（替换季节渐变 / 场景背景），加底部压暗保证可读"""
+        item = (self.cfg.get("variant") or {}).get(key, "")
+        ph = self._elem_bg_photo(key, w, h, item)
+        if ph is None:
+            return False
+        c.create_image(0, 0, image=ph, anchor="nw", tags="climbg")
+        for i in range(9):          # 底部渐变压暗
+            c.create_rectangle(0, h * (0.74 + 0.03 * i), w, h,
+                               fill="#000000", outline="",
+                               stipple="gray12" if i < 5 else "gray25",
+                               tags="climbg")
+        vw, vh = max(70, w // 8), max(60, h // 8)
+        for x0, y0, x1, y1 in ((0, 0, vw, h), (w - vw, 0, w, h),
+                               (0, 0, w, vh)):   # 左右/顶部暗角
+            c.create_rectangle(x0, y0, x1, y1, fill="#000000", outline="",
+                               stipple="gray12", tags="climbg")
+        if item:                       # 左下角标注当前元素背景
+            label = EXTRA_KINDS.get(key, ("", []))[0]
+            txt = f"🖼 {label} {item}"
+            c.create_text(18, h - 18, text=txt, anchor="sw", fill="#000000",
+                          font=("PingFang SC", 13, "bold"), tags="climbg")
+            c.create_text(17, h - 19, text=txt, anchor="sw", fill="#ffe082",
+                          font=("PingFang SC", 13, "bold"), tags="climbg")
+        c.tag_lower("climbg")
+        return True
+
     def _tick(self):
         if not self._running:
+            return
+        if getattr(self, "_off", False):      # 已在设置里「关闭全部气候效果」
+            self._running = False
+            try:
+                self.cv.delete("climate")
+                self.cv.delete("climbg")
+            except Exception:  # noqa: BLE001
+                pass
             return
         c = self.cv
         w, h = c.winfo_width(), c.winfo_height()
@@ -760,7 +1055,8 @@ class ClimateOverlay:
             self._draw_festival(c, w, h, level, var)
         elif kind == "beach":
             self._draw_beach(c, w, h, var)
-        elif kind == "scene":
+        elif kind == "scene" and not self._elem_bg_key():
+            # 元素背景优先：选中元素时不再画程序化场景
             if self._scene_key != var:
                 self._scene_key = var
                 self.scene_state = {}
@@ -803,9 +1099,9 @@ class ClimateOverlay:
                 y = h * 0.26
         return (x / w, y / h)
 
-    def _persona_photo(self, height, flip=False):
+    def _persona_photo(self, height, flip=False, path=None):
         """人物像：等比缩放 + 圆角卡片 + 金色描边，带缓存。"""
-        path = _persona_file(self.cfg)
+        path = path or _persona_file(self.cfg)
         key = (int(height), bool(flip), path)
         if key in self._persona_imgs:
             return self._persona_imgs[key]
@@ -837,62 +1133,72 @@ class ClimateOverlay:
         return photo
 
     def _draw_persona(self, c, w, h):
+        """绘制入景人物：支持多头像（头像库多选）同时出现。"""
         mode = self.cfg.get("persona", "off")
         if mode not in ("walk", "firework"):
             return
+        paths = _persona_paths(self.cfg)
+        n = len(paths)
         try:
             hgt = int(max(80, min(150, h * 0.24)) // 10 * 10)
-            img = self._persona_photo(hgt)
-            img_f = self._persona_photo(hgt, True)
         except Exception:
             return
-        if mode == "walk":
-            # 往返漫步：三角波 + 上下轻微起伏 + 影子
-            cyc = (self._t / 16.0) % 2.0
-            tri = cyc if cyc <= 1 else 2 - cyc
-            x = w * (0.08 + 0.84 * tri)
-            y = h * 0.86 + math.sin(self._t * 5.5) * 4
-            flip = cyc > 1
-            c.create_oval(x - hgt * 0.34, y - 8, x + hgt * 0.34, y + 4,
-                          fill="#000000", outline="", stipple="gray25",
-                          tags="climate")
-            c.create_image(x, y, image=img_f if flip else img,
-                           anchor="s", tags="climate")
-        else:
-            # 烟花发射：升空 → 爆裂 → 等待
-            period = 5.2
-            ph = self._t % period
-            cx = w * 0.5
-            top_y = h * 0.26
-            if ph < 1.25:
-                prog = ph / 1.25
-                y = (h - 40) - (h - 40 - top_y) * (prog ** 0.85)
-                for i in range(9):
-                    yy = y + i * 15
-                    r = max(1.0, 3.2 - i * 0.3)
-                    c.create_oval(cx - r, yy - r, cx + r, yy + r,
-                                  fill="#ffd54f" if i % 2 else "#ffab40",
-                                  outline="", tags="climate")
-                c.create_image(cx, y, image=img, anchor="s",
-                               tags="climate")
-            elif ph < 3.6:
-                el = ph - 1.25
-                cols = ("#ff5252", "#ffd54f", "#4fc3f7", "#b39ddb",
-                        "#80cbc4", "#f48fb1")
-                for i in range(30):
-                    ang = i * (math.tau / 30)
-                    sp = 95 + (i % 5) * 22
-                    px = cx + math.cos(ang) * sp * el
-                    py = (top_y + math.sin(ang) * sp * el
-                          + 55 * el * el)
-                    r = max(1.0, 4.2 - el * 1.1)
-                    c.create_oval(px - r, py - r, px + r, py + r,
-                                  fill=cols[i % len(cols)], outline="",
-                                  tags="climate")
-                if el < 0.3:
-                    c.create_oval(cx - 26, top_y - 26, cx + 26,
-                                  top_y + 26, fill="#ffffff", outline="",
-                                  stipple="gray50", tags="climate")
+        for idx, path in enumerate(paths):
+            try:
+                img = self._persona_photo(hgt, False, path)
+                img_f = self._persona_photo(hgt, True, path)
+            except Exception:
+                continue
+            if mode == "walk":
+                # 往返漫步：三角波 + 上下轻微起伏 + 影子（多头像相位错开）
+                cyc = (self._t / 16.0 + idx * (2.0 / n)) % 2.0
+                tri = cyc if cyc <= 1 else 2 - cyc
+                x = w * (0.08 + 0.84 * tri)
+                y = (h * (0.86 - (idx % 2) * 0.05)
+                     + math.sin(self._t * 5.5 + idx) * 4)
+                c.create_oval(x - hgt * 0.34, y - 8, x + hgt * 0.34, y + 4,
+                              fill="#000000", outline="", stipple="gray25",
+                              tags="climate")
+                c.create_image(x, y, image=img_f if cyc > 1 else img,
+                               anchor="s", tags="climate")
+            else:
+                self._firework_persona(c, w, h, img, idx, n)
+
+    def _firework_persona(self, c, w, h, img, idx, n):
+        """烟花发射：升空 → 爆裂 → 等待（多头像并排错峰升空）。"""
+        period = 5.2
+        ph = (self._t + idx * 0.9) % period
+        cx = w * (0.5 + (idx - (n - 1) / 2) * 0.16)
+        top_y = h * 0.26
+        if ph < 1.25:
+            prog = ph / 1.25
+            y = (h - 40) - (h - 40 - top_y) * (prog ** 0.85)
+            for i in range(9):
+                yy = y + i * 15
+                r = max(1.0, 3.2 - i * 0.3)
+                c.create_oval(cx - r, yy - r, cx + r, yy + r,
+                              fill="#ffd54f" if i % 2 else "#ffab40",
+                              outline="", tags="climate")
+            c.create_image(cx, y, image=img, anchor="s",
+                           tags="climate")
+        elif ph < 3.6:
+            el = ph - 1.25
+            cols = ("#ff5252", "#ffd54f", "#4fc3f7", "#b39ddb",
+                    "#80cbc4", "#f48fb1")
+            for i in range(30):
+                ang = i * (math.tau / 30)
+                sp = 95 + (i % 5) * 22
+                px = cx + math.cos(ang) * sp * el
+                py = (top_y + math.sin(ang) * sp * el
+                      + 55 * el * el)
+                r = max(1.0, 4.2 - el * 1.1)
+                c.create_oval(px - r, py - r, px + r, py + r,
+                              fill=cols[i % len(cols)], outline="",
+                              tags="climate")
+            if el < 0.3:
+                c.create_oval(cx - 26, top_y - 26, cx + 26,
+                              top_y + 26, fill="#ffffff", outline="",
+                              stipple="gray50", tags="climate")
 
     def _draw_rain(self, c, w, h, level, var):
         speed = {"毛毛雨": 0.5, "小雨": 0.7, "中雨": 1.0, "大雨": 1.3,
@@ -1254,6 +1560,7 @@ def _bolt_points(x, y, end_y, w, h):
 # ═══════════════════════════ 设置弹窗 ═══════════════════════════
 def show_climate_dialog(parent):
     cfg = load_climate()
+    _was_off = bool(cfg.pop("off", None))   # 预览仍可显示；改动后才会真正重新开启
     audio = ClimateAudio()
     win = tk.Toplevel(parent)
     win.title("🌦 气候系统 — 四季 · 风雨雷电雪")
@@ -1286,10 +1593,33 @@ def show_climate_dialog(parent):
     body = tk.Frame(win, bg="#0b1220")
     body.pack(fill=tk.BOTH, expand=True)
 
-    # ── 左：设置 ──
-    panel = tk.Frame(body, bg="#0f1620", width=340)
-    panel.pack(side=tk.LEFT, fill=tk.Y)
-    panel.pack_propagate(False)
+    # ── 左：设置（内容较多，做成可滚动面板）──
+    pwrap = tk.Frame(body, bg="#0f1620", width=356)
+    pwrap.pack(side=tk.LEFT, fill=tk.Y)
+    pwrap.pack_propagate(False)
+    pcv = tk.Canvas(pwrap, bg="#0f1620", highlightthickness=0, width=338)
+    psb = tk.Scrollbar(pwrap, orient=tk.VERTICAL, command=pcv.yview)
+    pcv.configure(yscrollcommand=psb.set)
+    psb.pack(side=tk.RIGHT, fill=tk.Y)
+    pcv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+    panel = tk.Frame(pcv, bg="#0f1620")
+    pwin = pcv.create_window((0, 0), window=panel, anchor="nw")
+    panel.bind("<Configure>",
+               lambda e: pcv.configure(scrollregion=pcv.bbox("all")))
+    pcv.bind("<Configure>",
+             lambda e: pcv.itemconfigure(pwin, width=e.width))
+
+    def _panel_wheel(e):
+        """鼠标在左栏时滚轮滚动设置面板。"""
+        try:
+            over = (pwrap.winfo_rootx() <= e.x_root
+                    <= pwrap.winfo_rootx() + pwrap.winfo_width())
+        except Exception:
+            over = False
+        if over:
+            pcv.yview_scroll(-1 if getattr(e, "delta", 0) > 0 else 1, "units")
+
+    win.bind("<MouseWheel>", _panel_wheel, add="+")
     cv = tk.Canvas(body, bg="#0b1220", highlightthickness=0)
     cv.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
 
@@ -1356,9 +1686,11 @@ def show_climate_dialog(parent):
 
     def apply(rebuild=True):
         cfg["intensity"] = int(scale.get())
+        cfg.pop("off", None)            # 用户重新设置 = 解除「关闭全部效果」
         save_climate(cfg)
         if rebuild:
             ov.configure(cfg)
+        notify_climate_changed(cfg)      # 同步其它已打开的气候画布
         if cfg.get("sound") or cfg.get("music"):
             audio.start(cfg)
         else:
@@ -1408,6 +1740,11 @@ def show_climate_dialog(parent):
                 thumb["w"] = lb
             thumb["w"].config(image=_thumb)
             thumb["w"].image = _thumb
+            if cnt_ref["lbl"] is not None:
+                _n = len(_persona_paths(cfg))
+                cnt_ref["lbl"].config(
+                    text=f"当前入景头像：{_n} 个"
+                         + ("（多头像同时出现）" if _n > 1 else ""))
         except Exception:
             pass
 
@@ -1431,60 +1768,73 @@ def show_climate_dialog(parent):
              bg="#0f1620", fg="#78909c", font=("", 10),
              justify=tk.LEFT, anchor="w").pack(fill=tk.X, pady=(4, 0))
 
-    # ── 换头像：内置列表 + 导入本地图片 ──
+    # ── 🗂 头像库：导入 / 重命名 / 删除 / 单选 / 多选（多头像一起入景）──
     pbtns = tk.Frame(panel, bg="#0f1620")
     pbtns.pack(fill=tk.X, padx=10, pady=(4, 0))
+    cnt_ref = {"lbl": None}
 
     def _reset_persona():
         cfg.pop("persona_img", None)
+        cfg["persona_list"] = []
         apply()
         _refresh_thumb()
 
     def _pick_persona():
         from tkinter import filedialog as _fd
+        from tkinter import messagebox as _mb
+        from tkinter import simpledialog as _sd
         pd = tk.Toplevel(win)
-        pd.title("🖼 选择人物头像")
+        pd.title("🗂 头像库")
         pd.configure(bg="#0f1620")
-        pd.geometry("480x400")
+        pd.geometry("560x560")
         try:
             pd.transient(win)
             pd.grab_set()
         except Exception:
             pass
-        tk.Label(pd, text="🖼 选择人物头像（内置 + 已导入）",
+        tk.Label(pd, text="🗂 头像库（可多选，多个头像一起入景）",
                  bg="#0f1620", fg="#ffd54f",
                  font=("", 13, "bold"), anchor="w").pack(
             fill=tk.X, padx=12, pady=(10, 2))
-        tk.Label(pd, text="导入的图片会复制到 assets/personas 目录，下次可直接选",
+        tk.Label(pd, text="导入会复制到 assets/personas；按住 Shift / Cmd 可多选",
                  bg="#0f1620", fg="#78909c", font=("", 10), anchor="w").pack(
             fill=tk.X, padx=12, pady=(0, 6))
         lb = tk.Listbox(pd, bg="#132033", fg="#e6edf3", font=("", 12),
                         selectbackground="#1f6feb", bd=0,
+                        selectmode=tk.EXTENDED,
                         highlightthickness=0, activestyle="none")
         lb.pack(fill=tk.BOTH, expand=True, padx=12, pady=4)
         paths = []
+        hint = tk.Label(pd, text="", bg="#0f1620", fg="#8bc34a",
+                        font=("", 10), anchor="w")
+        hint.pack(fill=tk.X, padx=12)
+
+        def _sels():
+            return [paths[i] for i in lb.curselection() if i < len(paths)]
 
         def reload(sel=None):
             lb.delete(0, "end")
             paths.clear()
-            cur = os.path.abspath(_persona_file(cfg))
+            cur = {os.path.abspath(p) for p in _persona_paths(cfg)}
+            sel_abs = {os.path.abspath(s) for s in (sel or [])}
             for p in _persona_list():
                 paths.append(p)
-                mark = "✅ " if os.path.abspath(p) == cur else "🖼 "
-                lb.insert("end", mark + os.path.basename(p))
-            if sel and os.path.abspath(sel) in [
-                    os.path.abspath(x) for x in paths]:
-                idx = [os.path.abspath(x) for x in paths].index(
-                    os.path.abspath(sel))
-                lb.selection_clear(0, "end")
-                lb.selection_set(idx)
-                lb.see(idx)
+                ap = os.path.abspath(p)
+                name = os.path.basename(p)
+                if ap == os.path.abspath(_PERSONA_PATH):
+                    name = "默认头像（内置）"
+                lb.insert("end", ("✅ " if ap in cur else "🖼 ") + name)
+                if ap in sel_abs:
+                    lb.selection_set("end")
+            hint.config(text=f"当前入景：{len(cur)} 个头像")
 
         def use_sel():
-            s = lb.curselection()
+            s = _sels()
             if not s:
+                hint.config(text="请先在列表里选择头像（可多选）")
                 return
-            cfg["persona_img"] = paths[s[0]]
+            cfg["persona_list"] = [os.path.abspath(p) for p in s]
+            cfg["persona_img"] = os.path.abspath(s[0])
             apply()
             _refresh_thumb()
             pd.destroy()
@@ -1504,16 +1854,86 @@ def show_climate_dialog(parent):
                     f"persona_{time.strftime('%Y%m%d_%H%M%S')}{ext}")
                 import shutil
                 shutil.copyfile(p, dst)
-                reload(dst)
+                reload([dst])
             except Exception as e:
-                print(f"[换头像] 导入失败: {e}", flush=True)
+                print(f"[头像库] 导入失败: {e}", flush=True)
+                hint.config(text=f"导入失败：{e}")
+
+        def rename_sel():
+            s = _sels()
+            if len(s) != 1:
+                hint.config(text="重命名请只选 1 个头像")
+                return
+            p = s[0]
+            if os.path.abspath(p) == os.path.abspath(_PERSONA_PATH):
+                hint.config(text="内置默认头像不可改名")
+                return
+            old = os.path.splitext(os.path.basename(p))[0]
+            new = _sd.askstring("重命名头像", "新的名称：", initialvalue=old,
+                                parent=pd)
+            if not new:
+                return
+            new = new.strip().replace(os.sep, "_")
+            if not new or new == old:
+                return
+            dst = os.path.join(os.path.dirname(p),
+                               new + os.path.splitext(p)[1])
+            if os.path.exists(dst):
+                hint.config(text="同名头像已存在")
+                return
+            try:
+                os.rename(p, dst)
+            except Exception as e:
+                hint.config(text=f"重命名失败：{e}")
+                return
+            ap = os.path.abspath(p)
+            cfg["persona_list"] = [
+                os.path.abspath(dst) if os.path.abspath(x) == ap else x
+                for x in (cfg.get("persona_list") or [])]
+            if os.path.abspath(cfg.get("persona_img") or "") == ap:
+                cfg["persona_img"] = os.path.abspath(dst)
+            apply()
+            _refresh_thumb()
+            reload([dst])
+
+        def del_sel():
+            s = _sels()
+            rm = [p for p in s
+                  if os.path.abspath(p) != os.path.abspath(_PERSONA_PATH)]
+            if not rm:
+                hint.config(text="请选择要删除的头像（内置默认头像不可删）")
+                return
+            if not _mb.askyesno("删除头像", f"确定删除 {len(rm)} 个头像图片？",
+                                parent=pd):
+                return
+            rms = {os.path.abspath(p) for p in rm}
+            for p in rm:
+                try:
+                    os.remove(p)
+                except Exception as e:
+                    hint.config(text=f"删除失败：{e}")
+            cfg["persona_list"] = [
+                x for x in (cfg.get("persona_list") or [])
+                if os.path.abspath(x) not in rms]
+            if os.path.abspath(cfg.get("persona_img") or "") in rms:
+                cfg["persona_img"] = (cfg["persona_list"][0]
+                                      if cfg["persona_list"] else "")
+            apply()
+            _refresh_thumb()
+            reload()
 
         row = tk.Frame(pd, bg="#0f1620")
         row.pack(fill=tk.X, padx=12, pady=(2, 10))
-        tk.Button(row, text="📂 导入本地图片", bg="#1565C0", fg="white",
+        tk.Button(row, text="📂 导入", bg="#1565C0", fg="white",
                   relief=tk.FLAT, font=("", 11, "bold"),
                   command=import_img).pack(side=tk.LEFT)
-        tk.Button(row, text="确定", bg="#2E7D32", fg="white",
+        tk.Button(row, text="✏ 重命名", bg="#6A1B9A", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=rename_sel).pack(side=tk.LEFT, padx=6)
+        tk.Button(row, text="🗑 删除", bg="#C62828", fg="white",
+                  relief=tk.FLAT, font=("", 11, "bold"),
+                  command=del_sel).pack(side=tk.LEFT)
+        tk.Button(row, text="✔ 应用选中", bg="#2E7D32", fg="white",
                   relief=tk.FLAT, font=("", 11, "bold"),
                   command=use_sel).pack(side=tk.RIGHT, padx=4)
         tk.Button(row, text="取消", bg="#37474F", fg="white",
@@ -1522,12 +1942,17 @@ def show_climate_dialog(parent):
         lb.bind("<Double-1>", lambda _e: use_sel())
         reload()
 
-    tk.Button(pbtns, text="🖼 换头像", bg="#6A1B9A", fg="white",
+    tk.Button(pbtns, text="🗂 头像库", bg="#6A1B9A", fg="white",
               relief=tk.FLAT, font=("", 10, "bold"),
               command=_pick_persona).pack(side=tk.LEFT)
     tk.Button(pbtns, text="↺ 默认", bg="#37474F", fg="white",
               relief=tk.FLAT, font=("", 10, "bold"),
               command=_reset_persona).pack(side=tk.LEFT, padx=6)
+    cnt_lbl = tk.Label(panel, text="", bg="#0f1620", fg="#78909c",
+                       font=("", 10), anchor="w")
+    cnt_lbl.pack(fill=tk.X, padx=10, pady=(2, 0))
+    cnt_ref["lbl"] = cnt_lbl
+    _refresh_thumb()
 
     tk.Label(panel, text="🌤 天气类型", bg="#0f1620", fg="#4fc3f7",
              font=("", 13, "bold"), anchor="w").pack(fill=tk.X, padx=10,
@@ -1588,6 +2013,77 @@ def show_climate_dialog(parent):
         kind_btns[k] = b
     for cc in range(4):
         krow.columnconfigure(cc, weight=1)
+
+    # ── 🖼 元素背景：景点 / 运动 / 娱乐 / 美食 / 饮料 / 宠物 / 节日 / 行动 ──
+    tk.Label(panel, text="🖼 元素背景（单选，替换场景背景）", bg="#0f1620",
+             fg="#4fc3f7", font=("", 13, "bold"), anchor="w").pack(
+        fill=tk.X, padx=10, pady=(12, 2))
+    ex_frame = tk.Frame(panel, bg="#0f1620")
+    ex_frame.pack(fill=tk.X, padx=10)
+    ex_note = tk.Label(panel, text="", bg="#0f1620", fg="#78909c",
+                       font=("", 10), anchor="w", justify=tk.LEFT,
+                       wraplength=310)
+    extra_cbs = {}
+
+    def _extra_text():
+        var = cfg.get("variant") or {}
+        for k in EXTRA_ORDER:
+            if var.get(k):
+                it = var[k]
+                if _item_bg_ready(k, it):
+                    state = "专属背景"
+                elif cfg.get("auto_item_bg", True):
+                    state = "专属背景生成中（先用分类图，完成自动替换）"
+                else:
+                    state = "分类图（勾选「自动生成专属背景」可获得独立背景）"
+                return (f"当前背景：{EXTRA_KINDS[k][0]} {it} · {state}"
+                        f"（换选会替换，选「不选」恢复季节背景）")
+        return "选一个元素 → 用它当画面背景图（每个元素独立背景）；同一时间只保留一个"
+
+    def _sync_extra_widgets():
+        var = cfg.get("variant") or {}
+        for kk, cbx in extra_cbs.items():
+            cur = var.get(kk, "")
+            cbx.set(cur if cur in EXTRA_KINDS[kk][1] else "不选")
+
+    def _set_extra(k, val):
+        v = "" if val == "不选" else val
+        for kk in EXTRA_ORDER:          # 背景唯一：清掉其它类
+            cfg.setdefault("variant", {})[kk] = v if kk == k else ""
+        _sync_extra_widgets()
+        ex_note.config(text=_extra_text())
+        apply()
+
+    for i, k in enumerate(EXTRA_ORDER):
+        label, vals = EXTRA_KINDS[k]
+        tk.Label(ex_frame, text=label, bg="#0f1620", fg="#cfd8dc",
+                 font=("", 11), anchor="w").grid(row=i, column=0,
+                                                 sticky="w", pady=2)
+        cb = _pttk.Combobox(ex_frame, state="readonly", font=("", 11),
+                            width=16, values=["不选"] + list(vals))
+        cur = (cfg.get("variant") or {}).get(k, "")
+        cb.set(cur if cur in vals else "不选")
+        cb.grid(row=i, column=1, sticky="ew", padx=6, pady=2)
+        cb.bind("<<ComboboxSelected>>",
+                lambda e, kk=k, c=cb: _set_extra(kk, c.get()))
+        extra_cbs[k] = cb
+
+    v_auto = tk.BooleanVar(value=bool(cfg.get("auto_item_bg", True)))
+
+    def _toggle_auto():
+        cfg["auto_item_bg"] = bool(v_auto.get())
+        apply()
+        ex_note.config(text=_extra_text())
+
+    tk.Checkbutton(ex_frame, text="自动生成专属背景（首次约 10 秒，之后缓存）",
+                   variable=v_auto, command=_toggle_auto, bg="#0f1620",
+                   fg="#90a4ae", selectcolor="#1b2735",
+                   activebackground="#0f1620", activeforeground="#cfd8dc",
+                   font=("", 10), anchor="w").grid(
+        row=len(EXTRA_ORDER), column=0, columnspan=2, sticky="w", pady=(6, 0))
+    ex_frame.columnconfigure(1, weight=1)
+    ex_note.config(text=_extra_text())
+    ex_note.pack(fill=tk.X, padx=10, pady=(4, 0))
 
     tk.Label(panel, text="📊 强度", bg="#0f1620", fg="#4fc3f7",
              font=("", 13, "bold"), anchor="w").pack(fill=tk.X, padx=10,
@@ -1657,6 +2153,12 @@ def show_climate_dialog(parent):
     set_kind(cfg["weather"])
     if cfg.get("sound", True) or cfg.get("music", True):
         audio.start(cfg)
+    if _was_off:
+        tk.Label(win, text="⏹ 气候效果已关闭（动画+声音已停）——"
+                           "选任意天气/季节即可重新开启",
+                 bg="#8f1d1d", fg="white", font=("", 11, "bold"),
+                 padx=10, pady=4).place(relx=0.0, rely=1.0, x=14, y=-12,
+                                        anchor="sw")
 
     def on_close():
         try:
@@ -1667,6 +2169,23 @@ def show_climate_dialog(parent):
         win.destroy()
 
     win.protocol("WM_DELETE_WINDOW", on_close)
+
+    # ⏹ 彻底关闭气候效果：停所有画布动画 + 停声音 + 记住「已关闭」
+    def _close_all():
+        try:
+            stop_all_climate()
+        except Exception as e:  # noqa: BLE001
+            print(f"[气候] 关闭全部失败: {e}", flush=True)
+        on_close()
+
+    try:
+        btn_close_all = tk.Button(win, text="⏹ 关闭全部气候效果（动画+声音）",
+                                  command=_close_all, bg="#8f1d1d", fg="white",
+                                  relief="flat", font=("", 11, "bold"),
+                                  padx=10, pady=4)
+        btn_close_all.place(relx=1.0, rely=1.0, x=-14, y=-12, anchor="se")
+    except Exception:
+        pass
 
     # 双击画布全屏切换
     def toggle_full(_e=None):
@@ -1731,20 +2250,40 @@ HELP_TEXT = """🌦 气候系统
   雾：薄雾 / 浓雾 / 霾 / 平流雾
   晴：晴 / 多云 / 阴 / 彩虹 / 晚霞
 
-二、操作
-· 左侧点选四季与天气类型，再选变体
+二、头像库（👤 人物入景 → 🗂 头像库）
+· 导入：本地图片复制到 assets/personas 目录
+· 重命名 / 删除：只作用于库内图片，内置默认头像不可改
+· 选择：单击单选，Shift / Cmd 多选后「应用选中」即可多个头像一起入景
+· 多头像：场景中活动时相位错开分别行走；烟花发射时并排错峰升空
+· 当前入景头像数量显示在按钮下方，↺ 默认可清空选择
+
+三、元素背景（🖼 元素，单选替换场景背景）
+· 🏞 景点 100 处世界知名景点（埃菲尔铁塔 / 故宫 / 大峡谷…）
+· 🏅 运动 92 项（足球 / 滑雪 / 攀岩…）
+· 🎲 娱乐 24 项（打麻将 / 剧本杀 / 泡温泉…）
+· 🍜 美食 25 种菜系（川菜 / 日式料理 / 意大利菜…）
+· 🥤 饮料 14 种（咖啡 / 珍珠奶茶 / 啤酒…）
+· 🐾 宠物 12 种（猫咪 / 狗狗 / 仓鼠…）
+· 🎋 节日 39 个（春节 / 中秋 / 圣诞…）
+· 🏃 行动 30 种（开车 / 上班 / 烧饭…）
+· 背景唯一：选中一个元素即用它作为整幅画面背景图，替换「场景」背景；
+  换选会直接替换，选「不选」恢复季节渐变背景
+· 天气粒子（雨雪雷雾等）仍叠加在背景图之上，可自由组合
+
+四、操作
+· 左侧点选四季与天气类型，再选变体；左栏内容较多可用滚轮滚动
 · 强度滑块控制粒子密度与声音强弱
 · 「保存并模拟」立即生效并写入配置文件
 · 双击画面进入/退出全屏，Esc 返回
 · 关闭弹窗时自动停止动画与声音
 
-三、其他模块调用
+五、其他模块调用
 from ui.climate import get_climate, ClimateOverlay, ClimateAudio
 cfg = get_climate()
 ov = ClimateOverlay(canvas, cfg, ClimateAudio())
 ov.start()
 
-四、声音
+六、声音
 · 雨声：滤波白噪声 + 雨滴颗粒
 · 风声：阵风包络 + 呼啸音
 · 雷声：低频轰鸣 + 爆裂（雷/电自动触发）

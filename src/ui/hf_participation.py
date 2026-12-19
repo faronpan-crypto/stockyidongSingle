@@ -57,6 +57,54 @@ def _clamp(v, lo, hi):
     return max(lo, min(hi, v))
 
 
+def _ma(vals, n):
+    """简单移动平均：前 n-1 个为 nan，方便 matplotlib 留空。"""
+    out = [float("nan")] * len(vals)
+    if n <= 0 or len(vals) < n:
+        return out
+    s = sum(vals[:n])
+    out[n - 1] = s / n
+    for i in range(n, len(vals)):
+        s += vals[i] - vals[i - n]
+        out[i] = s / n
+    return out
+
+
+def _cluster_levels(pts, tol=0.006):
+    """把相近的分形点聚成价位簇：返回 [(簇均价, 命中次数)]，次数多的在前。"""
+    if not pts:
+        return []
+    pts = sorted(pts)
+    groups = [[pts[0]]]
+    for p in pts[1:]:
+        if p <= groups[-1][-1] * (1 + tol):
+            groups[-1].append(p)
+        else:
+            groups.append([p])
+    return sorted(((sum(g) / len(g), len(g)) for g in groups),
+                  key=lambda x: -x[1])
+
+
+def _support_resistance(highs, lows, cur, span=4):
+    """分形高低点聚类 → 当前价上方最近的「压力」/ 下方最近的「支撑」。
+
+    用左右各 span 根的分形（swing high/low），1% 内视为同一价位簇；
+    找不到时用窗口最高 / 最低兜底，保证总有参考线。
+    """
+    n = min(len(highs), len(lows))
+    hs, ls = [], []
+    for i in range(span, n - span):
+        if highs[i] >= max(highs[i - span:i + span + 1]):
+            hs.append(highs[i])
+        if lows[i] <= min(lows[i - span:i + span + 1]):
+            ls.append(lows[i])
+    res = [lv for lv, _ in _cluster_levels(hs) if lv > cur * 1.002]
+    sup = [lv for lv, _ in _cluster_levels(ls) if lv < cur * 0.998]
+    resistance = min(res) if res else (max(highs) if highs else cur)
+    support = max(sup) if sup else (min(lows) if lows else cur)
+    return support, resistance
+
+
 def _level(part: float):
     """参与度分档：返回 (档位名, 颜色, 建议)"""
     if part < 15:
@@ -191,7 +239,7 @@ _NOTES = [
 
 
 def _draw_chart(container, r):
-    """上半股价 K 线 + 下半逐根活跃度柱（红涨绿跌，分档高亮）"""
+    """上半 K 线 + MA60/MA120 + 压力/支撑线；下半逐根活跃度柱（红涨绿跌，分档高亮）"""
     import matplotlib
     matplotlib.use("TkAgg")
     from matplotlib.figure import Figure
@@ -214,6 +262,17 @@ def _draw_chart(container, r):
     act = r["act"][i0:]; ts = r["times"][i0:]
     xs = list(range(k))
 
+    # 5 分钟级 MA60 / MA120：用全量分钟数据计算，再按显示窗口截取
+    ma60 = _ma(r["closes"], 60)[i0:]
+    ma120 = _ma(r["closes"], 120)[i0:]
+    sup, res = _support_resistance(h, lo, c[-1]) if k else (None, None)
+
+    def _last_val(arr):
+        for v in reversed(arr):
+            if v == v:      # 跳过 nan
+                return v
+        return float("nan")
+
     fig = Figure(figsize=(9.4, 6.0), dpi=100, facecolor="#101418")
     ax1 = fig.add_subplot(211)
     ax2 = fig.add_subplot(212, sharex=ax1)
@@ -232,13 +291,46 @@ def _draw_chart(container, r):
             (x - 0.32, min(o[i], c[i])), 0.64, max(abs(c[i] - o[i]), 1e-6),
             facecolor=col, edgecolor=col, lw=0.5))
     ax1.plot(xs, c, color="#FFD54F", lw=0.9, alpha=0.75)
+    # 5 分钟 60 / 120 均线
+    ax1.plot(xs, ma60, color="#4FC3F7", lw=1.2, label="MA60")
+    ax1.plot(xs, ma120, color="#BA68C8", lw=1.2, label="MA120")
+    # 压力 / 支撑：分形高低点聚类后的最近一档
+    _last = c[-1] if c else r["price"]
+    _lbox = dict(boxstyle="round,pad=0.15", fc="#101418", ec="none", alpha=0.78)
+    if res:
+        ax1.axhline(res, color="#EF5350", ls="--", lw=1.0, alpha=0.9)
+        ax1.text(k - 0.6, res, f"压力 {res:.2f}（{(res / _last - 1) * 100:+.1f}%）",
+                 color="#EF9A9A", fontsize=7.5, ha="right", va="bottom",
+                 bbox=_lbox)
+    if sup:
+        ax1.axhline(sup, color="#26A69A", ls="--", lw=1.0, alpha=0.9)
+        ax1.text(k - 0.6, sup, f"支撑 {sup:.2f}（{(sup / _last - 1) * 100:+.1f}%）",
+                 color="#80CBC4", fontsize=7.5, ha="right", va="top",
+                 bbox=_lbox)
     ax1.set_title(f"{r['name']} {r['code']}  5分钟K线 · 高频参与度 {r['part']:.1f}（{r['level']}）"
                   f" · 多空差 {r['div']:+.2f}",
                   color="#ECEFF1", fontsize=10, loc="left")
     ax1.set_ylabel("价格", color="#90A4AE", fontsize=8)
     ax1.tick_params(labelbottom=False)
-    ax1.text(0.995, 0.94, f"{r['price']:.2f}", transform=ax1.transAxes,
+    ax1.text(0.995, 0.97, f"{r['price']:.2f}", transform=ax1.transAxes,
              ha="right", va="top", color="#4FC3F7", fontsize=9, fontweight="bold")
+    _m60, _m120 = _last_val(ma60), _last_val(ma120)
+    _l60 = f"MA60(5分) {_m60:.2f}" if _m60 == _m60 else "MA60(5分)"
+    _l120 = f"MA120(5分) {_m120:.2f}" if _m120 == _m120 else "MA120(5分)"
+    from matplotlib.lines import Line2D
+    _handles = [
+        Line2D([], [], color="#FFD54F", lw=1, label="收盘"),
+        Line2D([], [], color="#4FC3F7", lw=1.2, label=_l60),
+        Line2D([], [], color="#BA68C8", lw=1.2, label=_l120),
+        Line2D([], [], color="#EF5350", lw=1, ls="--", label="压力"),
+        Line2D([], [], color="#26A69A", lw=1, ls="--", label="支撑"),
+    ]
+    _leg = ax1.legend(handles=_handles, loc="upper left", fontsize=6.5,
+                      ncol=5, framealpha=0.22, facecolor="#101418",
+                      edgecolor="#37474F", handlelength=1.6,
+                      columnspacing=0.9, borderpad=0.3)
+    for _t in _leg.get_texts():
+        _t.set_color("#CFD8DC")
 
     # ② 逐根活跃度
     colors = []

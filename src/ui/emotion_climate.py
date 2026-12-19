@@ -553,8 +553,13 @@ class EmotionClimatePanel:
             self.lbl_title.config(fg="#ff5252")
         else:
             self.lbl_title.config(fg="#ffd54f")
-        if self.audio.enabled:
+        # 尊重「气候设置」里的 🔊 环境音 / 🎵 配乐 开关：
+        # 两个都关掉时不要重启任何声音（否则关掉后每次刷新又会响）
+        if self.audio.enabled and (cfg.get("sound", True)
+                                   or cfg.get("music", True)):
             self.audio.start(cfg)
+        else:
+            self.audio.stop()
 
     def _toggle_sound(self):
         self.audio.enabled = not self.audio.enabled

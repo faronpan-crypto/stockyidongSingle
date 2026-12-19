@@ -359,6 +359,8 @@ JUNK_TITLE = ("淘宝", "拼多多", "网盘", "日撸", "日赚", "月入", "�
               "引流", "电商", "傻瓜模式", "资源站", "资源群", "撸货")
 
 _INSTANCE = {}
+# 🚀 一键流程用：各模式（yaogu / mainline）的对外控制接口
+_API = {}
 
 
 # ══════════════════════════ 抓取与入库 ══════════════════════════
@@ -3558,33 +3560,38 @@ def open_yaogu_scan(parent, mode="yaogu", embed=None):
         except Exception:
             traceback.print_exc()
 
-    def _na_run(mode_):
+    def _na_run(mode_, quiet=False, limit=None):
         if state.get("ana_busy"):
-            messagebox.showinfo("提示", "正在分析中，请稍候或点「停止」",
-                                parent=win)
+            if not quiet:
+                messagebox.showinfo("提示", "正在分析中，请稍候或点「停止」",
+                                    parent=win)
             return
         if mode_ == "all":
             targets = _na_items_from_tv(tv_news)
         else:
             sel = tv_news.selection()
             if not sel:
-                messagebox.showinfo(
-                    "提示", "请先在「📰 资讯采集」里选中资讯（可多选）",
-                    parent=win)
+                if not quiet:
+                    messagebox.showinfo(
+                        "提示", "请先在「📰 资讯采集」里选中资讯（可多选）",
+                        parent=win)
                 return
             if mode_ == "one":
                 sel = sel[:1]
             targets = _na_items_from_tv(tv_news, sel)
         targets = [t for t in targets if t.get("title")]
+        if limit:
+            targets = targets[:limit]          # 一键流程：只分析最新若干条
         if not targets:
-            messagebox.showinfo("提示", "没有可分析的资讯，请先「开始扫描」",
-                                parent=win)
+            if not quiet:
+                messagebox.showinfo("提示", "没有可分析的资讯，请先「开始扫描」",
+                                    parent=win)
             return
         cache = _na_cache_all()
         hit_n = sum(1 for t in targets
                     if f"{t['title']}|{t.get('link', '')}" in cache)
         new_n = len(targets) - hit_n
-        if not messagebox.askyesno(
+        if not quiet and not messagebox.askyesno(
                 "AI 资讯分析",
                 f"共 {len(targets)} 条资讯：已有分析结果 {hit_n} 条（直接复用，"
                 f"不调用 AI），需新分析 {new_n} 条。\n"
@@ -4271,6 +4278,93 @@ def open_yaogu_scan(parent, mode="yaogu", embed=None):
     if embed is None:
         win.bind("<Escape>", lambda _e: _on_close())
         win.protocol("WM_DELETE_WINDOW", _on_close)
+
+    # ── 对外控制接口：供「🚀 一键主线妖股」按 采集 → 分析 → 综合判断 串行调用 ──
+    def _api_start():
+        if not state["running"]:
+            _start()
+        return True
+
+    def _api_analyze_all():
+        if state.get("ana_busy"):
+            return False
+        _na_run("all", quiet=True, limit=40)
+        return bool(state.get("ana_busy"))
+
+    def _api_refresh_comp():
+        """重算综合判断（先拆旧内容，保证数据是最新的）"""
+        try:
+            for w in list(tab_comp.winfo_children()):
+                w.destroy()
+        except Exception:
+            pass
+        comp_state["built"] = False
+        try:
+            _comprehensive()
+        except Exception:
+            traceback.print_exc()
+        return comp_state["built"]
+
+    def _api_refresh_charts():
+        """重画思维导图 / 多维图 / 词云（页面隐藏时画不准，显示后补一次）"""
+        for fn in (_draw_mindmap, _draw_chart):
+            try:
+                fn()
+            except Exception:
+                traceback.print_exc()
+        try:
+            _draw_wordcloud()
+        except Exception:
+            pass
+
+    def _api_snapshot():
+        """打包本次「股票池 + 资讯 + 综合判断文字」，供历史存档落盘"""
+        rows = state.get("rows") or state.get("comp_rows") or []
+        items = state.get("items") or []
+        lines = []
+        try:
+            def _walk(w):
+                yield w
+                for c in w.winfo_children():
+                    yield from _walk(c)
+            for w in _walk(tab_comp):
+                if not isinstance(w, tk.Canvas):
+                    continue
+                for i in w.find_all():
+                    try:
+                        if w.type(i) != "text":
+                            continue
+                        t = w.itemcget(i, "text")
+                        if t and str(t).strip():
+                            lines.append([str(t), str(w.itemcget(i, "fill")
+                                                      or "#e6edf3")])
+                    except Exception:
+                        pass
+        except Exception:
+            traceback.print_exc()
+        kws = []
+        try:
+            kws = [k for k in re.split(r"[,，\s]+", kw_var.get().strip()) if k]
+        except Exception:
+            pass
+        return {"mode": mode, "stocks": rows, "news": items,
+                "comp_lines": lines, "keywords": kws}
+
+    _api = {"mode": mode, "win": win, "state": state,
+            "status": status_var, "progress": prog, "nb": nb,
+            "tab_news": tab_news, "tab_nana": tab_nana,
+            "tab_mind": tab_mind, "tab_chart": tab_chart,
+            "tab_comp": tab_comp,
+            "start": _api_start, "analyze_all": _api_analyze_all,
+            "refresh_comp": _api_refresh_comp,
+            "refresh_charts": _api_refresh_charts,
+            "snapshot": _api_snapshot}
+    try:
+        _API[mode] = _api
+        target = embed if embed is not None else win
+        target._yaogu_api = _api
+    except Exception:
+        pass
 
 
 _EXPORT_CFG = os.path.expanduser("~/.stockyidong_export_dir.json")

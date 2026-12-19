@@ -344,6 +344,14 @@ def _collect() -> dict:
         except Exception:
             from src.ui.tab_index_pattern import fetch_kline
         df = fetch_kline("000001", kind="index", days=200)
+        try:      # 盘中日线缺当日 → 用实时行情补一根「今日」bar
+            try:
+                from ui.tab_index_pattern import patch_today_daily
+            except Exception:
+                from src.ui.tab_index_pattern import patch_today_daily
+            df = patch_today_daily(df, "sh000001")
+        except Exception as e:  # noqa: BLE001
+            print(f"[今日计划] 补今日bar失败: {e}", flush=True)
         out["kline"] = df
         if df is not None and len(df):
             out["trade_date"] = str(df["date"].iloc[-1])[:10]
@@ -730,9 +738,52 @@ def _timing(analog, tom, pos):
 # ══════════════════════════════════════════════════════════════
 # 弹窗
 # ══════════════════════════════════════════════════════════════
+def _remember_pick(win, tree):
+    """记录最近一次点击选中的股票，避免多个表格都有选中行时取错。"""
+    import re as _re
+    try:
+        sel = tree.selection()
+        if not sel:
+            return
+        vals = [str(v) for v in (tree.item(sel[0], "values") or ())]
+        code = next((v for v in vals if _re.fullmatch(r"\d{6}", v)), None)
+        if not code:
+            return
+        nm = next((v for v in vals
+                   if v != code and not _re.fullmatch(r"[\d.%+\-]+", v)), "")
+        win._last_pick_stock = (code, nm)
+    except Exception:
+        pass
+
+
+def _hook_pick_tracking(win):
+    """给窗口内所有表格挂跟踪：记住用户最后点的那只票。"""
+    def _walk(w):
+        for c in w.winfo_children():
+            yield c
+            yield from _walk(c)
+
+    for c in _walk(win):
+        try:
+            if "treeview" not in c.winfo_class().lower():
+                continue
+            if getattr(c, "_pick_hooked", False):
+                continue
+            c._pick_hooked = True
+            c.bind("<<TreeviewSelect>>",
+                   lambda e, t=c: _remember_pick(win, t), add="+")
+        except Exception:
+            continue
+
+
 def _find_selected_stock(win):
     """在窗口内任意表格的选中行里找 6 位代码 → (code, name)"""
     import re as _re
+
+    _hook_pick_tracking(win)
+    last = getattr(win, "_last_pick_stock", None)
+    if last and last[0]:
+        return last
 
     def _walk(w):
         for c in w.winfo_children():
@@ -797,6 +848,31 @@ def show_caopan_plan(root, app=None):
                        fg=_DIM)
         threading.Thread(target=_worker, args=(force,), daemon=True).start()
 
+    # ⏰ 跟随「指数形态」每 3 分钟自动刷新，同步重算今日计划各数据
+    #    （仓位/选股/择时卡片 + 四张图 + 气候情绪/主线妖股等联动页）
+    try:
+        try:
+            from ui.tab_index_pattern import register_today_plan_refresh
+        except Exception:
+            from src.ui.tab_index_pattern import register_today_plan_refresh
+
+        _auto_plan_last = {"t": 0.0}
+
+        def _auto_refresh_plan():
+            if not win.winfo_exists():
+                return False
+            now = time.time()
+            if now - _auto_plan_last["t"] < 150:   # 防抖：同一轮只算一次
+                return True
+            _auto_plan_last["t"] = now
+            print("[今日计划] ⏰ 3分钟联动刷新（重算仓位/选股/择时）", flush=True)
+            _reload(True)
+            return True
+
+        register_today_plan_refresh(_auto_refresh_plan)
+    except Exception as _e_plan:  # noqa: BLE001
+        print(f"[今日计划] 自动刷新注册失败: {_e_plan}", flush=True)
+
     tk.Button(top, text="🔄 重算", command=lambda: _reload(True), bg=_CARD,
               fg=_GOLD, relief="flat", font=("", 10),
               padx=10).pack(side=tk.RIGHT, padx=6)
@@ -817,6 +893,57 @@ def show_caopan_plan(root, app=None):
     tk.Button(top, text="⚡ 高频参与度", bg="#00695C", fg="white", relief="flat",
               font=("", 10, "bold"), padx=10,
               command=_open_hf_caopan).pack(side=tk.RIGHT, padx=6)
+
+    # 🚀 一键主线妖股（在高频参与度左边）：主线+妖股 资讯采集 → 最新资讯分析
+    #    → 思维导图 / 多维图 / 综合判断 全部更新，旁边实时显示进度
+    _one_status = tk.Label(top, text="", bg=_PANEL, fg=_DIM, font=("", 10),
+                           anchor="e")
+    _one_status.pack(side=tk.RIGHT, padx=(2, 4))
+    _one_btn = tk.Button(top, text="🚀 一键主线妖股", bg="#4527A0", fg="white",
+                         relief="flat", font=("", 10, "bold"), padx=10,
+                         command=lambda: _one_click())
+    _one_btn.pack(side=tk.RIGHT, padx=6)
+
+    def _open_hist():
+        """📚 历史数据：增删改 / 看综合图 / 对比分析 / MCP"""
+        try:
+            try:
+                from ui.yaogu_history import show_history_dialog
+            except ImportError:
+                from src.ui.yaogu_history import show_history_dialog
+            show_history_dialog(win, app=app)
+        except Exception as e:  # noqa: BLE001
+            print(f"[历史数据] 打开失败: {e}", flush=True)
+
+    tk.Button(top, text="📚 历史数据", bg="#37474F", fg="white", relief="flat",
+              font=("", 10, "bold"), padx=10,
+              command=_open_hist).pack(side=tk.RIGHT, padx=6)
+
+    def _open_stock_wheel():
+        """🎡 方向盘：对下方列表里选中的个股打开方向盘弹窗。"""
+        code, nm = _find_selected_stock(win)
+        if not code:
+            _status.config(text="⚠ 先在下方列表选中一只股票，再点「🎡 方向盘」",
+                           fg=_ORANGE)
+            return
+        label = f"{nm or ''} {code}".strip()
+        try:
+            try:
+                from ui.steering_cockpit import open_stock_wheel
+            except ImportError:
+                from src.ui.steering_cockpit import open_stock_wheel
+            open_stock_wheel(win, label)
+            _status.config(text=f"🎡 已打开 {label} 的方向盘", fg=_GREEN)
+        except Exception as e:  # noqa: BLE001
+            _status.config(text=f"⚠ 方向盘打开失败：{e}", fg=_RED)
+            print(f"[操盘计划] 方向盘弹窗失败: {e}", flush=True)
+
+    tk.Button(top, text="🎡 方向盘", bg="#1b3a5c", fg=_CYAN, relief="flat",
+              font=("", 10, "bold"), padx=10,
+              command=_open_stock_wheel).pack(side=tk.RIGHT, padx=6)
+
+    def _one_click():          # 兜底：Tab 构建成功后替换为真正的实现
+        return
 
     # 先把窗口与顶栏画出来，避免后续构建 Tab 时用户看到「点了没反应」
     try:
@@ -921,6 +1048,20 @@ def show_caopan_plan(root, app=None):
     _t_draw = []
     _f_climate = _f_stats = _f_zx = _f_cock = None
     try:
+        # 💰 仓位：建议总仓位 + 档位刻度 + 单笔计算器 + 回撤纪律（紧跟今日计划）
+        try:
+            import ui.caopan_tabs as _ct_pos
+        except ImportError:
+            from src.ui.caopan_tabs import __name__ as _  # noqa: F401
+            import src.ui.caopan_tabs as _ct_pos
+        _f_pos, _d_pos = _ct_pos.build_position_tab(nb, _get_analysis,
+                                                    _get_snap, win)
+        nb.add(_f_pos, text="💰 仓位")
+        _t_draw.append(("仓位", _d_pos))
+    except Exception as _e_pos:
+        print(f"[操盘计划] 💰 仓位 Tab 构建失败: {_e_pos}", flush=True)
+
+    try:
         _f_climate, _d_climate = _ct.build_climate_tab(nb, _get_snap, _mk_canvas)
         nb.add(_f_climate, text="🌦 气候情绪图")
         _t_draw.append(("气候情绪", _d_climate))
@@ -950,6 +1091,15 @@ def show_caopan_plan(root, app=None):
                             font=("", 12),
                             text="📈 指数日走势形态统计\n（切换到本页自动加载）")
         _hint_ip.pack(pady=30)
+
+        # ── 📐 ENE 轨道交易工作台（原独立弹窗，内嵌到这里，切到本页才构建）──
+        _f_ene = tk.Frame(nb, bg="#0f1620")
+        nb.insert(2, _f_ene, text="📐 ENE 轨道")
+        _hint_ene = tk.Label(_f_ene, bg="#0f1620", fg="#90A4AE",
+                             font=("", 12),
+                             text="📐 ENE 轨道交易工作台 · 观察池 + K线\n"
+                                  "（切换到本页自动加载）")
+        _hint_ene.pack(pady=30)
 
         # ── 🐉 妖股 / 🔥 主线 / 🧭 主线题材 / 🏆 获取强龙（内嵌，切到本页构建）──
         _f_yao = tk.Frame(nb, bg="#FAFAFA")
@@ -1013,6 +1163,18 @@ def show_caopan_plan(root, app=None):
                     _hint_ip.destroy()
                 except Exception as e:
                     _hint_ip.config(text=f"指数形态加载失败：{e}")
+            elif which == "ene":
+                _hint_ene.config(text="⏳ 正在加载 ENE 轨道工作台…")
+                _f_ene.update_idletasks()
+                try:
+                    try:
+                        from ui.ene_watch import show_ene_dialog
+                    except Exception:
+                        from src.ui.ene_watch import show_ene_dialog
+                    show_ene_dialog(win, app, parent_frame=_f_ene)
+                    _hint_ene.destroy()
+                except Exception as e:
+                    _hint_ene.config(text=f"ENE 加载失败：{e}")
             elif which == "yao":
                 _hint_yao.config(text="⏳ 正在加载妖股扫描…")
                 _f_yao.update_idletasks()
@@ -1068,9 +1230,20 @@ def show_caopan_plan(root, app=None):
                 elif "大基金" in t:
                     _lazy_build("big")
                 elif "指数形态" in t:
-                    _lazy_build("ip")
+                    if "ip" in _lazy_done:
+                        # 已构建：再次点 Tab 直接刷新当前子 Tab 数据
+                        _fn = getattr(_f_ip, "_ip_refresh", None)
+                        if callable(_fn):
+                            try:
+                                _fn()
+                            except Exception:
+                                pass
+                    else:
+                        _lazy_build("ip")
                 elif "主线妖股" in t:
                     pass
+                elif "ENE" in t:
+                    _lazy_build("ene")
                 elif "妖股" in t:
                     _lazy_build("yao")
                 elif "主线题材" in t:
@@ -1083,6 +1256,163 @@ def show_caopan_plan(root, app=None):
                 pass
 
         nb.bind("<<NotebookTabChanged>>", _on_nb, add="+")
+
+        # ══════════════════════════════════════════════════════════════
+        # 🚀 一键主线妖股：主线 + 妖股 资讯采集 → 最新资讯分析
+        #    → 思维导图 / 多维图 / 综合判断 全部更新（旁边显示进度）
+        # ══════════════════════════════════════════════════════════════
+        _one_state = {"busy": False, "phase": "", "api": None}
+
+        def _one_set(txt, fg=None):
+            try:
+                _one_status.config(text=txt, fg=fg or _GOLD)
+            except Exception:
+                pass
+
+        def _one_tick():
+            """主线程轮询：把当前阶段 + 子页状态拼到按钮旁"""
+            if not _one_state["busy"]:
+                return
+            msg = _one_state.get("phase") or ""
+            ap = _one_state.get("api")
+            if ap is not None:
+                try:
+                    st = str(ap["status"].get() or "")
+                except Exception:
+                    st = ""
+                if st:
+                    msg = f"{msg}｜{st}"
+            _one_set(msg[:78])
+            try:
+                win.after(800, _one_tick)
+            except Exception:
+                pass
+
+        def _one_wait(cond, timeout=900, step=0.6):
+            t0 = time.time()
+            while time.time() - t0 < timeout:
+                try:
+                    if cond():
+                        return True
+                except Exception:
+                    pass
+                time.sleep(step)
+            return False
+
+        def _one_worker():
+            try:
+                for which, tag in (("main", "主线"), ("yao", "妖股")):
+                    _one_state["phase"] = f"⏳ 构建{tag}页…"
+                    ev = threading.Event()
+
+                    def _mk(w=which, e=ev):
+                        try:
+                            _lazy_build(w)
+                        finally:
+                            e.set()
+
+                    win.after(0, _mk)
+                    ev.wait(180)
+                    frame = _f_main if which == "main" else _f_yao
+                    api = getattr(frame, "_yaogu_api", None)
+                    if api is None:
+                        _one_state["phase"] = f"⚠ {tag}页未就绪，跳过"
+                        continue
+                    _one_state["api"] = api
+                    # ① 资讯采集（含入库 / 评分 / 首轮渲染）
+                    _one_state["phase"] = f"① {tag} 资讯采集中…"
+                    if not api["state"].get("running"):
+                        win.after(0, api["start"])
+                        _one_wait(lambda: api["state"].get("running"), 12, 0.1)
+                    if api["state"].get("running"):
+                        _one_wait(lambda: not api["state"].get("running"), 1800)
+                    # ② 最新资讯逐条分析
+                    _one_state["phase"] = f"② {tag} 最新资讯分析中…"
+                    _abox = {}
+                    win.after(0, lambda a=api, b=_abox:
+                              b.setdefault("r", a["analyze_all"]()))
+                    _one_wait(lambda: "r" in _abox, 10, 0.1)
+                    if _abox.get("r"):
+                        _one_wait(lambda: not api["state"].get("ana_busy"), 3000)
+                    # ③ 思维导图 / 多维图 / 综合判断
+                    _one_state["phase"] = f"③ {tag} 思维导图/综合判断更新…"
+                    win.after(0, api["refresh_charts"])
+                    if api["state"].get("rows"):
+                        done = threading.Event()
+
+                        def _comp(a=api, e=done):
+                            try:
+                                a["refresh_comp"]()
+                            finally:
+                                e.set()
+
+                        win.after(0, _comp)
+                        done.wait(240)
+                    # ④ 历史存档：股票池 + 资讯 + 综合判断（含综合图）
+                    _one_state["phase"] = f"④ {tag} 写入历史存档…"
+                    _sbox = {}
+                    win.after(0, lambda a=api, b=_sbox:
+                              b.setdefault("v", a["snapshot"]()))
+                    _one_wait(lambda: "v" in _sbox, 30, 0.1)
+                    _snap = _sbox.get("v")
+                    if _snap:
+                        try:
+                            try:
+                                from ui.yaogu_history import save_record
+                            except ImportError:
+                                from src.ui.yaogu_history import save_record
+                            _rid = save_record(_snap, tag=tag)
+                            print(f"[一键] {tag} 已存档：{_rid}", flush=True)
+                        except Exception as _e:  # noqa: BLE001
+                            print(f"[一键] {tag} 存档失败: {_e}", flush=True)
+                    _one_state["api"] = None
+                _one_state["phase"] = "✅ 主线 + 妖股 已全部更新"
+                _one_set(_one_state["phase"], _GREEN)
+            except Exception as e:  # noqa: BLE001
+                print(f"[一键主线妖股] 失败: {e}", flush=True)
+                _one_set(f"❌ 一键更新失败：{str(e)[:40]}", _RED)
+            finally:
+                _one_state["busy"] = False
+                _one_state["api"] = None
+                try:
+                    win.after(0, lambda: _one_btn.config(state=tk.NORMAL))
+                except Exception:
+                    pass
+
+        def _one_click():      # noqa: F811  覆盖兜底实现
+            if _one_state["busy"]:
+                return
+            _one_state["busy"] = True
+            try:
+                _one_btn.config(state=tk.DISABLED)
+            except Exception:
+                pass
+            _one_set("⏳ 准备中…", _GOLD)
+            threading.Thread(target=_one_worker, daemon=True).start()
+            try:
+                win.after(500, _one_tick)
+            except Exception:
+                pass
+
+        def _one_redraw(_e=None):
+            """切到妖股 / 主线页时补画图（页隐藏时画布尺寸为 0，会画歪）"""
+            try:
+                t = nb.tab(nb.select(), "text")
+                if "主线妖股" in t:
+                    return
+                which = ("yao" if "妖股" in t
+                         else "main" if ("主线" in t and "题材" not in t)
+                         else None)
+                if not which:
+                    return
+                frame = _f_yao if which == "yao" else _f_main
+                api = getattr(frame, "_yaogu_api", None)
+                if api is not None:
+                    win.after(200, api["refresh_charts"])
+            except Exception:
+                pass
+
+        nb.bind("<<NotebookTabChanged>>", _one_redraw, add="+")
 
         # 🌊 板块轮动（嵌入看板，首次切到本页才构建）
         _f_flow = tk.Frame(nb, bg="#F5F7FA")
@@ -1128,6 +1458,20 @@ def show_caopan_plan(root, app=None):
         nb.add(_f_cock, text="🛰 全市场驾驶舱")
         _t_draw.append(("驾驶舱", _d_cock))
         nb.insert(0, _f_cock)   # 驾驶舱放在「今日计划」前面
+
+        # 🛡 国家队 ETF 出手监控（放量 / 量比 / 尾盘 / 份额代理）
+        try:
+            try:
+                from ui.etf_monitor import build_tab as _build_etfmon
+            except ImportError:
+                from src.ui.etf_monitor import build_tab as _build_etfmon
+            _f_nt = _build_etfmon(nb)
+            nb.add(_f_nt, text="🛡 国家队监控")
+            nb.insert(1, _f_nt)
+        except Exception as _e_nt:
+            import traceback as _tb_nt
+            _tb_nt.print_exc()
+            print(f"[操盘计划] 🛡 国家队监控 Tab 构建失败: {_e_nt}", flush=True)
     except Exception as e:
         print(f"[操盘计划] 扩展 Tab 构建失败: {e}")
         traceback.print_exc()
@@ -1630,41 +1974,22 @@ def _draw_charts(fig, canvas, sent, pool, sig, sectors, analog, tom,
     ax1.tick_params(labelbottom=False)
 
     # ② 分时类比
-    _ax_style(ax2, "② 上证 30 分钟分时类比（灰=历史类比日，橙=类比均值，红=今日）")
+    _an_today = (analog or {}).get("is_today", True)
+    _an_date = (analog or {}).get("data_date") or (analog or {}).get("today") or ""
+    _an_lbl = "今日" if _an_today else f"最近交易日 {str(_an_date)[5:]}"
+    _ax_style(ax2, f"② 上证 30 分钟分时类比（灰=历史类比日，橙=类比均值，红={_an_lbl}）")
     if analog:
-        slots = []
-        for s in sorted(set(list((analog.get("tvals") or {}).keys())
-                            + list((analog.get("mean_path") or {}).keys()))):
-            slots.append(s)
-        if slots:
-            x = np.arange(len(slots))
-            for a in (analog.get("analogs") or [])[:10]:
-                yy = [a["vals"].get(s, np.nan) for s in slots]
-                ax2.plot(x, yy, color=_DIM, lw=0.6, alpha=0.45)
-            mv = [analog["mean_path"].get(s, np.nan) for s in slots]
-            tv = [analog["tvals"].get(s, np.nan) for s in slots]
-            ax2.plot(x, mv, color=_ORANGE, lw=1.6, label="类比均值")
-            ax2.plot(x, tv, color=_RED, lw=1.8, label="今日")
-            ax2.axhline(0, color=_DIM, lw=0.5)
-            for s, p in (analog.get("hi_top") or [])[:2]:
-                if s in slots:
-                    i = slots.index(s)
-                    ax2.annotate(f"高{p}%", (i, np.nanmax(mv) if mv else 0),
-                                 fontsize=8, color=_GREEN, ha="center",
-                                 xytext=(0, 8), textcoords="offset points")
-            for s, p in (analog.get("lo_top") or [])[:2]:
-                if s in slots:
-                    i = slots.index(s)
-                    ax2.annotate(f"低{p}%", (i, np.nanmin(mv)),
-                                 fontsize=8, color=_RED, ha="center",
-                                 xytext=(0, -12), textcoords="offset points")
-            ax2.legend(loc="upper left", fontsize=8, facecolor=_PANEL,
-                       edgecolor=_DIM, labelcolor=_FG)
-            step = max(1, len(slots) // 8)
-            ax2.set_xticks(list(range(0, len(slots), step)))
-            ax2.set_xticklabels([slots[i] for i in range(0, len(slots), step)],
-                                rotation=30, color=_DIM, fontsize=8)
-            ax2.set_ylabel("涨跌%", color=_DIM, fontsize=8)
+        # 与「指数日走势形态统计 → 🐟 个股涨跌」Tab 完全同一套画法
+        try:
+            try:
+                from ui.tab_stock_analog import draw_analog_ax
+            except Exception:
+                from src.ui.tab_stock_analog import draw_analog_ax
+            draw_analog_ax(ax2, analog, dark=True, fs=8)
+        except Exception as e:  # noqa: BLE001
+            print(f"[今日计划] ② 分时类比绘制失败: {e}", flush=True)
+            ax2.text(0.5, 0.5, "分时类比绘制失败", transform=ax2.transAxes,
+                     ha="center", va="center", color=_DIM, fontsize=10)
     else:
         ax2.text(0.5, 0.5, "分时类比不可用（非交易时段或数据受限）",
                  transform=ax2.transAxes, ha="center", va="center",
@@ -1693,7 +2018,13 @@ def _draw_charts(fig, canvas, sent, pool, sig, sectors, analog, tom,
                  ha="center", va="center", color=_DIM, fontsize=10)
 
     # ④ 奇迹日 / 超跌日
-    _ax_style(ax4, "④ 奇迹日(★) / 超跌冰点(●) 信号 · 上证收盘 + MA5")
+    _sig_date = str(sig["df"]["date"].iloc[-1])[:10] if sig.get("ok") else "--"
+    _hm = datetime.now().hour * 100 + datetime.now().minute
+    _partial = ("（盘中·未收盘）"
+                if sig.get("ok") and _sig_date == datetime.now().date().isoformat()
+                and _hm < 1500 else "")
+    _ax_style(ax4, f"④ 奇迹日(★) / 超跌冰点(●) 信号 · 上证收盘 + MA5"
+                  f"　数据日 {_sig_date}{_partial}")
     if sig.get("ok"):
         df = sig["df"].tail(120).reset_index(drop=True)
         x = np.arange(len(df))

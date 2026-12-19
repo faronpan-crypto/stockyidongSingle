@@ -9,6 +9,7 @@
 """
 from __future__ import annotations
 
+import re
 import threading
 import tkinter as tk
 from tkinter import ttk
@@ -55,6 +56,8 @@ class SectorKLine:
         self.name = name
         self.focus_sym = focus
         self.pre_members = members
+        self._board = None          # 当前选中的同花顺行业板块（含评分）；None=外部新浪行业
+        self._board_labels = {}
         self.win = tk.Toplevel(master)
         self.win.title(f"{name} · 板块K线（左边选股，右边联动）")
         self.win.geometry("1240x780+60+40")
@@ -73,6 +76,9 @@ class SectorKLine:
         self.lb_info = tk.Label(head, text="统计窗口快速浏览：单击看单股，双击开独立K线",
                                 bg="#0D47A1", fg="#BBDEFB", font=("", 9))
         self.lb_info.pack(side="right", padx=10)
+        tk.Button(head, text="📊 板块指数", command=self._back_to_board_index,
+                  relief="flat", bg="#1565C0", fg="white",
+                  font=("", 9, "bold")).pack(side="right", padx=(0, 8))
 
         body = tk.Frame(self.win, bg=BG)
         body.pack(fill="both", expand=True)
@@ -112,7 +118,8 @@ class SectorKLine:
         self.tv.bind("<Double-1>", self._on_double)
 
         # ②-⑤ 持股 / 大基金 / 妖股 / 主线（每个 Tab 都是个股列表，点击联动右侧）
-        self.tv_hold = self._make_stock_tab("💼 持股", self._load_hold_pool)
+        self.tv_hold = self._make_stock_tab("💼 持股", self._load_hold_pool,
+                                            editable=True)
         self.tv_big = self._make_stock_tab("🏛 大基金", self._load_bigfund_pool)
         self.tv_yg = self._make_stock_tab("🐉 妖股", lambda: self._load_archive_pool("妖股"))
         self.tv_ml = self._make_stock_tab("🧭 主线", lambda: self._load_archive_pool("主线"))
@@ -140,9 +147,11 @@ class SectorKLine:
         self.status.pack(fill="x", side="bottom")
 
     # ---------- 左侧其它 Tab：持股 / 大基金 / 妖股 / 主线 ----------
-    def _make_stock_tab(self, title, loader):
+    def _make_stock_tab(self, title, loader, editable=False):
         fr = tk.Frame(self.nb_left, bg=CARD)
         self.nb_left.add(fr, text=title)
+        bar = tk.Frame(fr, bg=CARD)
+        bar.pack(fill="x", padx=4, pady=(4, 0))
         tv = ttk.Treeview(fr, columns=("n", "c"), show="headings", height=30)
         tv.heading("n", text="名称")
         tv.heading("c", text="代码")
@@ -153,23 +162,170 @@ class SectorKLine:
         tv.pack(side="left", fill="both", expand=True, padx=(4, 0), pady=4)
         sb.pack(side="right", fill="y", pady=4)
         tv.bind("<<TreeviewSelect>>", lambda _e, t=tv: self._on_pool_pick(t))
+        tv.bind("<Double-1>", lambda _e, t=tv: self._on_pool_double(t))
 
         def _fill():
             try:
                 picks = loader() or []
-            except Exception:
+            except Exception as e:  # noqa: BLE001
+                print(f"[板块窗口] {title} 名单加载失败: {e}", flush=True)
                 picks = []
             tv.delete(*tv.get_children())
             if not picks:
+                tip = "点 ➕ 添加" if editable else "点 🔄 重载名单"
                 tv.insert("", "end", iid=f"{title}:empty",
-                          values=(f"{title[2:]} 暂无名单", "-"))
+                          values=(f"{title[2:]} 暂无名单", tip))
                 return
             for code, name in picks:
                 c = str(code).zfill(6)
                 tv.insert("", "end", iid=f"{title}:{c}", values=(name or c, c))
 
+        if editable:
+            self._hold_toolbar(bar, tv, _fill)
+        else:
+            tk.Button(bar, text="🔄 重载名单", command=_fill, relief="flat",
+                      bg="#ECEFF1", fg="#37474F",
+                      font=("", 9)).pack(side="left")
         self.win.after(400, _fill)
         return tv
+
+    # ---------- 💼 持股：增 / 删 / 改（写回主程序 holding_stocks） ----------
+    def _hold_toolbar(self, bar, tv, refresh):
+        """持股 Tab 工具条：➕添加 ✏修改 🗑删除 🔄重载（保存到配置文件）"""
+        for txt, bg, cmd in (("➕ 添加", "#2E7D32", lambda: self._hold_edit(None, refresh)),
+                             ("✏ 修改", "#1565C0", lambda: self._hold_edit(tv, refresh)),
+                             ("🗑 删除", "#C62828", lambda: self._hold_delete(tv, refresh)),
+                             ("🔄 重载", "#ECEFF1", refresh)):
+            tk.Button(bar, text=txt, command=cmd, relief="flat", bg=bg,
+                      fg="white" if bg != "#ECEFF1" else "#37474F",
+                      font=("", 9, "bold"), padx=6).pack(side="left", padx=(0, 4))
+
+    def _hold_list(self):
+        lst = getattr(self.app, "holding_stocks", None) if self.app else None
+        if lst is None and self.app is not None:
+            lst = [None] * 80
+            try:
+                self.app.holding_stocks = lst
+            except Exception:
+                return None
+        return lst
+
+    @staticmethod
+    def _parse_hold(text):
+        """'拓普集团,601689' / '601689 拓普集团' → (code, name)"""
+        parts = [p for p in re.split(r"[,，、\s]+", (text or "").strip()) if p]
+        if not parts:
+            return None
+        code = ""
+        names = []
+        for p in parts:
+            q = p.zfill(6)
+            if len(q) == 6 and q.isdigit() and not code:
+                code = q
+            else:
+                names.append(p)
+        if not code:
+            return None
+        return code, (names[0] if names else code)
+
+    def _hold_resolve_name(self, code, name):
+        """没填名称时，尝试用本地股票名缓存补全；失败就用代码"""
+        if name and name != code:
+            return name
+        try:
+            try:
+                from logic.stock_names import get_stock_name_by_code as _gname
+            except ImportError:
+                from src.logic.stock_names import get_stock_name_by_code as _gname
+            nm = _gname(code)
+            return nm or code
+        except Exception:
+            return code
+
+    def _hold_edit(self, tv, refresh):
+        from tkinter import simpledialog
+        lst = self._hold_list()
+        if lst is None:
+            return
+        idx, init = None, ""
+        if tv is not None:
+            sel = tv.selection()
+            if not sel:
+                return
+            code = str(sel[0]).split(":")[-1]
+            if len(code) != 6:
+                return
+            for i, h in enumerate(lst):
+                if h and str(h[1]).zfill(6) == code:
+                    idx, init = i, f"{h[0]},{h[1]}"
+                    break
+        text = simpledialog.askstring(
+            "持仓股", "输入「名称,代码」（如 拓普集团,601689）：",
+            initialvalue=init, parent=self.win)
+        if not text:
+            return
+        parsed = self._parse_hold(text)
+        if not parsed:
+            from tkinter import messagebox
+            messagebox.showwarning("持仓股", "请填写 6 位股票代码", parent=self.win)
+            return
+        code, name = parsed
+        name = self._hold_resolve_name(code, name)
+        if idx is None:
+            slot = next((i for i, h in enumerate(lst) if not h), None)
+            if slot is None:
+                lst.append((name, code))
+            else:
+                lst[slot] = (name, code)
+        else:
+            lst[idx] = (name, code)
+        self._save_holdings()
+        refresh()
+
+    def _hold_delete(self, tv, refresh):
+        from tkinter import messagebox
+        lst = self._hold_list()
+        if lst is None:
+            return
+        sel = tv.selection()
+        if not sel:
+            return
+        code = str(sel[0]).split(":")[-1]
+        if len(code) != 6:
+            return
+        for i, h in enumerate(lst):
+            if h and str(h[1]).zfill(6) == code:
+                if not messagebox.askyesno("删除持仓股", f"删除 {h[0]}({code})？",
+                                           parent=self.win):
+                    return
+                lst[i] = None
+                break
+        self._save_holdings()
+        refresh()
+
+    def _save_holdings(self):
+        """写回 ai_config_manager 的 holding_stocks 并落盘（与仓位 Tab 一致）"""
+        lst = self._hold_list() or []
+        data = []
+        for i, h in enumerate(lst):
+            if not h:
+                continue
+            try:
+                nm, cd = str(h[0] or ""), str(h[1] or "").zfill(6)
+            except Exception:
+                continue
+            if nm or cd:
+                data.append({"index": i, "stock_name": nm, "stock_code": cd})
+        mgr = getattr(self.app, "ai_config_manager", None)
+        if mgr is None:
+            print("[持仓] 未找到 ai_config_manager，仅在内存生效", flush=True)
+            return
+        try:
+            mgr.config["holding_stocks"] = data
+            mgr.save_config()
+            print(f"[持仓] 已保存 {len(data)} 只", flush=True)
+        except Exception as e:  # noqa: BLE001
+            print(f"[持仓] 保存失败: {e}", flush=True)
 
     def _load_hold_pool(self):
         try:
@@ -205,14 +361,22 @@ class SectorKLine:
             except ImportError:
                 from src.ui.hf_participation import _load_archive
             items = _load_archive(key) or []
-        except Exception:
+        except Exception as e:  # noqa: BLE001
+            print(f"[板块窗口] {key} 库存读取失败: {e}", flush=True)
             return []
         out, seen = [], set()
         for it in items:
-            c = str(it.get("code") or "").zfill(6)
+            # _load_archive 返回 (code, name) 元组；这里兼容 dict 写法
+            if isinstance(it, dict):
+                code, name = it.get("code"), it.get("name")
+            elif isinstance(it, (tuple, list)) and len(it) >= 2:
+                code, name = it[0], it[1]
+            else:
+                continue
+            c = str(code or "").zfill(6)
             if len(c) == 6 and c.isdigit() and c not in seen:
                 seen.add(c)
-                out.append((c, str(it.get("name") or c)))
+                out.append((c, str(name or c)))
         return out
 
     def _on_pool_pick(self, tv):
@@ -224,6 +388,18 @@ class SectorKLine:
         if len(code) != 6:
             return
         self.show_symbol(("sh" if code[0] in "65012" else "sz") + code, name)
+
+    def _on_pool_double(self, tv):
+        """持股/大基金/妖股/主线：双击 → 独立K线窗口（与成分股 Tab 一致）"""
+        sel = tv.selection()
+        if not sel:
+            return
+        code = str(sel[0]).split(":")[-1]
+        if len(code) != 6:
+            return
+        name = str(tv.item(sel[0], "values")[0])
+        sym = ("sh" if code[0] in "65012" else "sz") + code
+        show_stock_kline(self.win, sym, name, app=self.app)
 
     def show_symbol(self, sym, name=""):
         """显示任意个股（不在成分股表里时直接取数画图）"""
@@ -242,53 +418,125 @@ class SectorKLine:
 
         threading.Thread(target=_job, daemon=True).start()
 
-    # ---------- 板块选择 ----------
+    # ---------- 板块选择（同花顺行业，含半导体；按近 2 年综合评分降序） ----------
+    def _rank_mod(self):
+        try:
+            import quant.board_rank as br
+        except ImportError:
+            import src.quant.board_rank as br
+        return br
+
     def _load_sector_options(self):
+        self.status.configure(text="正在加载板块目录（同花顺行业 90 个，含半导体）…")
+
         def _job():
+            boards, ranked = [], False
+            br = None
             try:
+                br = self._rank_mod()
+                quick = br.ths_boards() or []
+            except Exception as e:  # noqa: BLE001
+                print(f"[板块窗口] 板块目录读取失败: {e}", flush=True)
+                quick = []
+            if quick:
                 try:
-                    from ui.tab_flow_race import fetch_sina_industries
-                except ImportError:
-                    from src.ui.tab_flow_race import fetch_sina_industries
-                inds = fetch_sina_industries() or []
-            except Exception:
-                inds = []
-
-            def _apply():
-                mp = {}
-                for x in inds:
-                    if x.get("name") and x.get("code"):
-                        mp[str(x["name"])] = str(x["code"])
-                self._sectors = mp
-                names = list(mp.keys())
-                if names:
-                    self.cb_sector.configure(values=names)
-                    if self.name not in mp:
-                        self.sv_sector.set(self.name)
-
+                    self.win.after(0, lambda: self._apply_boards(quick, False))
+                except Exception:  # noqa: BLE001
+                    pass
             try:
-                self.win.after(0, _apply)
-            except Exception:
-                pass
+                boards = (br.board_list() if br else []) or []
+            except Exception as e:  # noqa: BLE001
+                print(f"[板块窗口] 综合评分读取失败: {e}", flush=True)
+                boards = []
+            if not boards and not quick:
+                self._fallback_sina_options()
+                return
+            if boards:
+                try:
+                    self.win.after(0, lambda: self._apply_boards(boards, True))
+                except Exception:  # noqa: BLE001
+                    pass
 
         threading.Thread(target=_job, daemon=True).start()
 
-    def _on_sector_change(self, _e=None):
-        nm = self.sv_sector.get()
-        code = (getattr(self, "_sectors", {}) or {}).get(nm)
-        if not code:
+    def _apply_boards(self, boards, ranked):
+        """填充下拉：ranked=True 时按综合评分排序并显示分数"""
+        cur_name, cur_code = self.name, self.code
+        labels, mp = [], {}
+        # 当前板块若不在榜内（例如从板块轮动双击新浪行业打开），置顶保留
+        if not any(b.get("name") == cur_name for b in boards):
+            ext = {"name": cur_name, "code": cur_code, "source": "sina", "score": None}
+            boards = [ext] + list(boards)
+        for b in boards:
+            score = b.get("score")
+            lb = f'{b["name"]} · {score:.0f}分' if (ranked and score is not None) else b["name"]
+            labels.append(lb)
+            mp[lb] = b
+        self._board_labels = mp
+        self._sectors = {b["name"]: b.get("code") for b in boards}
+        try:
+            self.cb_sector.configure(values=labels)
+        except Exception:  # noqa: BLE001
             return
-        self.code, self.name = code, nm
+        hit = next((lb for b, lb in zip(boards, labels) if b.get("name") == cur_name), None)
+        if hit:
+            self.sv_sector.set(hit)
+            self._board = mp.get(hit) if mp.get(hit, {}).get("source") == "ths" else None
+        elif ranked and labels:
+            self.sv_sector.set(labels[0])
+        if ranked:
+            self.status.configure(
+                text=f"✅ {len(boards)} 个板块已按近 2 年综合评分降序（动量30% 资金20% 基金15% "
+                     f"热钱20% 热点15%）｜切换板块即看该板块指数与成分股")
+            self.lb_info.configure(text="板块下拉＝近2年综合评分排名（含半导体等新行业）")
+
+    def _fallback_sina_options(self):
+        """兜底：同花顺不可用时退回新浪行业（老分类）"""
+        try:
+            try:
+                from ui.tab_flow_race import fetch_sina_industries
+            except ImportError:
+                from src.ui.tab_flow_race import fetch_sina_industries
+            inds = fetch_sina_industries() or []
+        except Exception:  # noqa: BLE001
+            inds = []
+
+        def _apply():
+            boards = [{"name": str(x["name"]), "code": str(x["code"]), "source": "sina"}
+                      for x in inds if x.get("name") and x.get("code")]
+            if boards:
+                self._apply_boards(boards, False)
+                self.status.configure(text="⚠ 同花顺板块不可用，已退回新浪行业（老分类，无半导体）")
+
+        try:
+            self.win.after(0, _apply)
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _on_sector_change(self, _e=None):
+        label = self.sv_sector.get()
+        b = (getattr(self, "_board_labels", {}) or {}).get(label)
+        if not b:
+            return
+        self._board = b if b.get("source") == "ths" else None
+        self.name = b.get("name") or ""
+        self.code = b.get("code") or ""
         self.pre_members = None
         self.focus_sym = None
         try:
-            self.lb_head.configure(text=f"🏭 {nm}")
-            self.win.title(f"{nm} · 板块K线（左边选股，右边联动）")
-        except Exception:
+            self.lb_head.configure(text=f'🏭 {self.name}')
+            self.win.title(f"{self.name} · 板块K线（左边选股，右边联动）")
+        except Exception:  # noqa: BLE001
             pass
         self.members = []
         self.tv.delete(*self.tv.get_children())
-        self.status.configure(text=f"正在加载 {nm} 成分股…")
+        if self._board:
+            if b.get("score") is not None:
+                try:
+                    self.status.configure(text=self._rank_mod().score_text(b))
+                except Exception:  # noqa: BLE001
+                    pass
+            self._draw_board_index_async()
         self._load_constituents()
 
     # ---------- 数据 ----------
@@ -298,6 +546,19 @@ class SectorKLine:
             self._render_constituents(list(self.pre_members))
             return
 
+        if getattr(self, "_board", None):
+            self.status.configure(text=f"正在加载 {self.name} 成分股…")
+
+            def _job():
+                rows, note = [], ""
+                try:
+                    rows, note = self._rank_mod().board_members(self._board)
+                except Exception as e:  # noqa: BLE001
+                    note = f"成分股取数失败: {e}"
+                self.win.after(0, lambda: self._render_constituents(rows, note))
+            threading.Thread(target=_job, daemon=True).start()
+            return
+
         def _job():
             try:
                 try:
@@ -305,12 +566,12 @@ class SectorKLine:
                 except ImportError:
                     from src.ui.tab_flow_race import fetch_industry_constituents
                 rows = fetch_industry_constituents(self.code, num=200)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 rows = []
             self.win.after(0, lambda: self._render_constituents(rows))
         threading.Thread(target=_job, daemon=True).start()
 
-    def _render_constituents(self, rows):
+    def _render_constituents(self, rows, note=""):
         self.members = rows
         self.tv.delete(*self.tv.get_children())
         for r in rows:
@@ -319,19 +580,28 @@ class SectorKLine:
                 f"{r['name']} {r['code']}", f"{r['pct']:+.2f}",
                 f"{amt:.1f}"),
                 tags=("up" if r["pct"] >= 0 else "dn",))
-        self.status.configure(text=f"✅ {self.name}：{len(rows)} 只成分股（真实行情）")
-        if self.focus_sym:
-            # 带焦点打开时直接显示该股 K 线，不再覆盖为板块等权指数
-            self.status.configure(text=f"✅ {self.name}：{len(rows)} 只成分股｜正在加载所选个股 K 线…")
+        src = f"｜{note}" if note else ""
+        score_txt = ""
+        b = getattr(self, "_board", None)
+        if b and b.get("score") is not None:
+            p = b.get("parts") or {}
+            score_txt = (f"｜近2年综合评分 {b['score']:.0f}（动量{p.get('动量', 0):.0f} "
+                         f"资金{p.get('资金', 0):.0f} 基金{p.get('基金', 0):.0f} "
+                         f"热钱{p.get('热钱', 0):.0f} 热点{p.get('热点', 0):.0f}）")
+        if rows:
+            self.status.configure(text=f"✅ {self.name}：{len(rows)} 只成分股{src}{score_txt}")
         else:
-            self._draw_sector_index()
+            self.status.configure(text=f"⚠ {self.name}：{note or '成分股暂无数据'}{score_txt}")
         if self.focus_sym:
+            # 带焦点打开时直接显示该股 K 线，不再覆盖为板块指数
             try:
                 if self.tv.exists(self.focus_sym):
                     self.tv.selection_set(self.focus_sym)
                     self.tv.see(self.focus_sym)
-            except Exception:
+            except Exception:  # noqa: BLE001
                 pass
+        elif rows and not getattr(self, "_board", None):
+            self._draw_sector_index()
 
     def focus(self, symbol, name=""):
         """外部联动：选中并显示某只成分股"""
@@ -344,6 +614,79 @@ class SectorKLine:
         except Exception:
             pass
         self._on_pick()
+
+    # ---------- 板块指数（同花顺真实板块指数日线） ----------
+    def _draw_board_index_async(self):
+        b = getattr(self, "_board", None)
+        if not b:
+            return
+        nm = b.get("name") or self.name
+        self.status.configure(text=f"正在加载 {nm} 板块指数（同花顺真实日线）…")
+
+        def _job():
+            rows = []
+            try:
+                rows = self._rank_mod().board_kline(nm, 200) or []
+            except Exception as e:  # noqa: BLE001
+                print(f"[板块窗口] {nm} 板块指数取数失败: {e}", flush=True)
+            self.win.after(0, lambda: self._paint_board(b, rows))
+
+        threading.Thread(target=_job, daemon=True).start()
+
+    def _paint_board(self, b, rows):
+        nm = b.get("name") or self.name
+        if not rows or len(rows) < 20:
+            # 板块指数拿不到时退回「成分股等权合成」
+            if self.members:
+                self._draw_sector_index()
+            else:
+                self.status.configure(text=f"❌ {nm} 板块指数取数失败")
+            return
+        rows = rows[-160:]
+        cl = [float(r["close"]) for r in rows]
+        dates = [str(r["day"])[:10] for r in rows]
+        fig, ax1, ax2 = self._new_fig()
+        import matplotlib
+        for i, r in enumerate(rows):
+            o, c = float(r["open"]), float(r["close"])
+            h, l = float(r["high"]), float(r["low"])
+            col = RED if c >= o else GREEN
+            ax1.plot([i, i], [l, h], color=col, lw=0.7)
+            ax1.add_patch(matplotlib.patches.Rectangle(
+                (i - 0.32, min(o, c)), 0.64, max(abs(c - o), 1e-6 * c),
+                color=col, lw=0))
+        for n, col in ((5, "#616161"), (10, "#1565C0"), (20, "#EF6C00"), (60, "#6A1B9A")):
+            ma = _ma(cl, n)
+            ax1.plot(range(len(ma)), [v if v else float("nan") for v in ma],
+                     lw=1.0, color=col, label=f"MA{n}")
+        score = b.get("score")
+        title = f"{nm} 板块指数 · 近2年综合评分 {score:.0f}（第{b.get('rank', '-')}名）" \
+            if score is not None else f"{nm} 板块指数"
+        ax1.set_title(title, fontsize=11, loc="left")
+        ax1.legend(loc="lower left", fontsize=8, frameon=False, ncol=4)
+        ax1.grid(alpha=0.25, linestyle=":")
+        amts = [float(r.get("amount") or 0) / 1e8 for r in rows]
+        cols = [RED if float(r["close"]) >= float(r["open"]) else GREEN for r in rows]
+        ax2.bar(range(len(amts)), amts, color=cols, width=0.7)
+        ax2.set_ylabel("成交额(亿)", fontsize=8)
+        self._set_xticks(ax2, dates)
+        self.canvas.draw_idle()
+        last, prev = cl[-1], cl[-2]
+        chg = (last / prev - 1) * 100 if prev else 0
+        try:
+            sub = self._rank_mod().score_text(b)
+        except Exception:  # noqa: BLE001
+            sub = ""
+        self.status.configure(text=f"✅ {nm} 板块指数 {last:.2f}（{chg:+.2f}%）｜{sub}")
+
+    def _back_to_board_index(self):
+        """顶部「📊 板块指数」按钮：从个股 K 线切回板块指数"""
+        if getattr(self, "_board", None):
+            self._draw_board_index_async()
+        elif self.members:
+            self._draw_sector_index()
+        else:
+            self.status.configure(text="当前板块无指数数据")
 
     # ---------- 板块等权合成指数 ----------
     def _draw_sector_index(self):

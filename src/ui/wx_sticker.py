@@ -85,6 +85,52 @@ def _to_mp4(mp4: str, out: str, size: str, square: bool) -> None:
                    stderr=subprocess.DEVNULL, timeout=180)
 
 
+def _trim_dark_border(path, thr=14, keep=2):
+    """裁掉四周接近纯黑的边（录屏偏移 / 窗口黑边），GIF 逐帧同步裁切。
+
+    只按「全帧并集」算一次包围盒，保证动图各帧不抖动；
+    内容本身是深蓝底色（#0b1220，max 通道 32）不会被误裁。
+    """
+    try:
+        from PIL import Image, ImageSequence
+        im = Image.open(path)
+        frames = [f.convert("RGB") for f in ImageSequence.Iterator(im)]
+        if not frames:
+            return False
+        dur = im.info.get("duration", 80)
+        w, h = frames[0].size
+        step = max(1, len(frames) // 8)
+        mask = None
+        import numpy as np
+        for f in frames[::step]:
+            m = np.asarray(f).max(axis=2) > thr
+            mask = m if mask is None else (mask | m)
+        ys, xs = np.where(mask)
+        if len(xs) == 0:
+            return False
+        x0, x1 = int(xs.min()), int(xs.max())
+        y0, y1 = int(ys.min()), int(ys.max())
+        if x0 <= keep and y0 <= keep and x1 >= w - 1 - keep \
+                and y1 >= h - 1 - keep:
+            return False                       # 没有黑边
+        box = (max(0, x0 - keep), max(0, y0 - keep),
+               min(w, x1 + keep + 1), min(h, y1 + keep + 1))
+        if box[2] - box[0] < 32 or box[3] - box[1] < 32:
+            return False
+        cropped = [f.crop(box) for f in frames]
+        if path.lower().endswith(".gif"):
+            cropped[0].save(path, save_all=True, append_images=cropped[1:],
+                            duration=dur, loop=0, disposal=2, optimize=True)
+        else:
+            cropped[0].save(path, optimize=True)
+        print(f"[表情] 已裁掉黑边 {w}x{h} → "
+              f"{cropped[0].size[0]}x{cropped[0].size[1]}", flush=True)
+        return True
+    except Exception as e:  # noqa: BLE001
+        print(f"[表情] 裁黑边失败（保留原图）: {e}", flush=True)
+        return False
+
+
 def _open_folder(path: str) -> None:
     try:
         subprocess.Popen(["open", "-R", path])
@@ -368,6 +414,8 @@ def open_sticker_dialog(parent, geo, prefix="气候表情", pos_fn=None):
                 _to_png(raw, out, size, sq)
             else:
                 _to_mp4(raw, out, size, sq)
+            if fmt != "MP4（短视频）":
+                _trim_dark_border(out)     # 去掉四周黑边（录屏偏移/窗口黑边）
             q.put(("done", (True, out, "")))
         except Exception as e:
             q.put(("done", (False, "", str(e))))

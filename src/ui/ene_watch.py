@@ -227,6 +227,21 @@ def lookup_code(name: str) -> str:
 # ═══════════════════════════════════════════════════════════════
 # ENE 计算
 # ═══════════════════════════════════════════════════════════════
+def _dir_text(trend):
+    """MA25 近 10 日斜率（%）→ 轨道方向：向上 / 向下 / 震荡。"""
+    try:
+        v = float(trend)
+    except Exception:
+        return "—"
+    if v != v:
+        return "—"
+    if v >= 0.25:
+        return "↗ 向上"
+    if v <= -0.25:
+        return "↘ 向下"
+    return "→ 震荡"
+
+
 def calc_ene(df, n=_ENE_N, m1=_ENE_M1, m2=_ENE_M2):
     """返回 (mid, upper, lower)。ENE = MA(close,n)，上下轨 = 中轨 ±m%。"""
     ma = df["close"].rolling(n, min_periods=n).mean()
@@ -722,22 +737,33 @@ def draw_ene_chart(fig, df, indicator="KDJ", title="", pool_data=None,
 # ═══════════════════════════════════════════════════════════════
 # 主窗口
 # ═══════════════════════════════════════════════════════════════
-def show_ene_dialog(root, app=None, default_code=None, default_name=None):
+def show_ene_dialog(root, app=None, default_code=None, default_name=None,
+                    parent_frame=None):
+    """ENE 轨道交易工作台
+
+    parent_frame 不为空时，直接嵌入该 Frame（作为「操盘计划」的一个 Tab），
+    不再新建独立弹窗。
+    """
     import pandas as pd  # noqa: F401  (确保依赖已加载)
 
-    dlg = tk.Toplevel(root)
-    dlg.title("📐 ENE 轨道交易工作台 — 观察池 + K线")
-    dlg.geometry("1500x920")
-    dlg.configure(bg=_BG)
-    try:
-        dlg.attributes("-topmost", True)
-    except Exception:
-        pass
-    try:
-        from ui.emotion_climate import attach_dialog
-        attach_dialog(dlg, "ENE")
-    except Exception:
-        pass
+    embedded = parent_frame is not None
+    if embedded:
+        dlg = parent_frame
+        dlg.configure(bg=_BG)
+    else:
+        dlg = tk.Toplevel(root)
+        dlg.title("📐 ENE 轨道交易工作台 — 观察池 + K线")
+        dlg.geometry("1500x920")
+        dlg.configure(bg=_BG)
+        try:
+            dlg.attributes("-topmost", True)
+        except Exception:
+            pass
+        try:
+            from ui.emotion_climate import attach_dialog
+            attach_dialog(dlg, "ENE")
+        except Exception:
+            pass
 
     q: queue.Queue = queue.Queue()
     post = q.put
@@ -809,12 +835,47 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             from src.ui.hf_participation import show_hf_participation
         show_hf_participation(dlg, [], mode="ene", focus=code, name=name or "")
 
+    def _open_ene_wheel():
+        """🎡 ENE 方向盘：观察池 → 低位车流 + ENE 低位股票（弹窗）"""
+        pct_map = {}
+        try:                          # 观察池表格里的涨跌幅（用于车上颜色/车速）
+            for iid in tree.get_children():
+                v = tree.item(iid, "values")
+                if v and len(v) >= 4:
+                    pct_map[str(v[0])] = float(str(v[3]).strip("%+"))
+        except Exception:
+            pct_map = {}
+        try:
+            items = [{"code": it["code"], "name": it["name"],
+                      "pct": pct_map.get(it["code"], 0.0)}
+                     for it in (state.get("items") or [])]
+        except Exception:
+            items = []
+        try:
+            cache = dict(state.get("cache") or {})
+        except Exception:
+            cache = {}
+        try:
+            try:
+                from ui.steering_cockpit import open_ene_wheel as _oew
+            except ImportError:
+                from src.ui.steering_cockpit import open_ene_wheel as _oew
+            _oew(dlg, items=items, cache=cache)
+        except Exception as e:                        # noqa: BLE001
+            traceback.print_exc()
+            print(f"[ENE] 🎡 方向盘打开失败: {e}", flush=True)
+            messagebox.showerror("ENE 方向盘", f"打开失败：{e}", parent=dlg)
+
     status_var = tk.StringVar(value="就绪")
     _btn(head, "⚡ 高频参与度", "#00897B", _open_hf_ene, padx=8).pack(
         side=tk.RIGHT, padx=6, pady=7)
+    _btn(head, "🎡 方向盘", "#6A1B9A", _open_ene_wheel, padx=10).pack(
+        side=tk.RIGHT, padx=6, pady=7)
     tk.Label(head, textvariable=status_var, font=("", 9),
              bg="#0f1620", fg=_DIM).pack(side=tk.RIGHT, padx=8)
-    _btn(head, "关闭", "#455A64", dlg.destroy).pack(side=tk.RIGHT, padx=8, pady=7)
+    if not embedded:                      # 嵌入 Tab 时不给「关闭」（会拆掉整个 Tab）
+        _btn(head, "关闭", "#455A64", dlg.destroy).pack(side=tk.RIGHT,
+                                                         padx=8, pady=7)
 
     # ── 主体 ──
     body = ttk.PanedWindow(dlg, orient=tk.HORIZONTAL)
@@ -870,10 +931,11 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     nb.add(tab_watch, text="📋 观察池")
 
     cols = [("code", "代码"), ("name", "名称"), ("price", "现价"),
-            ("pct", "涨跌幅"), ("signal", "ENE信号"), ("score", "评分")]
+            ("pct", "涨跌幅"), ("signal", "ENE信号"),
+            ("dir", "轨道方向"), ("score", "评分")]
     tree = ttk.Treeview(tab_watch, columns=[c for c, _ in cols], show="headings",
                         style="ENE.Treeview", height=22)
-    for (c, t), w in zip(cols, [66, 110, 70, 74, 104, 56]):
+    for (c, t), w in zip(cols, [62, 102, 66, 72, 96, 76, 52]):
         tree.heading(c, text=t)
         tree.column(c, width=w, anchor="center")
     tree.column("name", anchor="w")
@@ -933,6 +995,132 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
     _make_src_tab("👤 持仓自选", "持仓自选")
     _make_src_tab("🔥 涨停热门", "涨停热门")
     _make_src_tab("⭐ 经典票", "经典票")
+
+    # ── 📉 ENE 低位页：观察池全部股票 → 贴近/跌破 lower 且三线向上的 ──
+    tab_low = tk.Frame(nb, bg=_PANEL)
+    nb.add(tab_low, text="📉 ENE 低位")
+    low_bar = tk.Frame(tab_low, bg=_PANEL)
+    low_bar.pack(fill=tk.X, padx=6, pady=(6, 2))
+    low_var = tk.StringVar(
+        value="扫描观察池全部股票 → 贴近/跌破 lower 且三线向上")
+    tk.Label(low_bar, textvariable=low_var, bg=_PANEL, fg=_GOLD,
+             font=("", 9, "bold")).pack(side=tk.LEFT)
+    low_cols = [("code", "代码"), ("name", "名称"), ("price", "现价"),
+                ("pct", "涨跌幅"), ("pos", "轨道位置"), ("dir", "轨道方向"),
+                ("succ", "成功率"), ("score", "评分")]
+    low_tree = ttk.Treeview(tab_low, columns=[c for c, _ in low_cols],
+                            show="headings", style="ENE.Treeview", height=20)
+    for (c, t), w in zip(low_cols, [62, 100, 66, 72, 78, 76, 60, 52]):
+        low_tree.heading(c, text=t)
+        low_tree.column(c, width=w, anchor="center")
+    low_tree.column("name", anchor="w")
+    low_tree.tag_configure("deep", foreground=_GOLD)
+    low_tree.tag_configure("low", foreground="#9be7a1")
+    vsb_low = ttk.Scrollbar(tab_low, orient="vertical", command=low_tree.yview)
+    low_tree.configure(yscrollcommand=vsb_low.set)
+    low_tree.pack(side=tk.LEFT, fill=tk.BOTH, expand=True,
+                  padx=(8, 0), pady=(2, 8))
+    vsb_low.pack(side=tk.RIGHT, fill=tk.Y, padx=(0, 8), pady=(2, 8))
+
+    low_state = {"busy": False}
+    low_q = queue.Queue()          # 后台线程 → 主线程（Tk 不支持子线程 after）
+
+    def _lnum(v, d=0.0):
+        try:
+            f = float(v)
+            return d if f != f else f
+        except Exception:
+            return d
+
+    def _low_fill(rows):
+        low_tree.delete(*low_tree.get_children())
+        for r in rows:
+            pos = _lnum(r.get("pos"))
+            low_tree.insert("", "end", iid=str(r["code"]),
+                            tags=("deep" if pos <= 8 else "low",),
+                            values=(r["code"], r["name"],
+                                    f"{_lnum(r.get('price')):.2f}",
+                                    f"{_lnum(r.get('pct')):+.2f}%",
+                                    f"{pos:.0f}%",
+                                    _dir_text(r.get("trend")),
+                                    f"{_lnum(r.get('success')):.0f}%",
+                                    f"{_lnum(r.get('score')):.0f}"))
+        low_var.set(f"✅ 低位 {len(rows)} 只（≤22% 且三线向上）· 双击看 K 线")
+
+    def _scan_low():
+        if low_state["busy"]:
+            return
+        items = [{"code": it.get("code"), "name": it.get("name")}
+                 for it in (state.get("items") or []) if it.get("code")]
+        if not items:
+            low_var.set("观察池是空的，先添加股票再扫描")
+            return
+        low_state["busy"] = True
+        low_var.set(f"⏳ 正在计算 {len(items)} 只股票的 ENE…")
+        cache = dict(state.get("cache") or {})
+
+        def _w():
+            rows, low = [], []
+            try:
+                try:
+                    from ui.steering_cockpit import ene_scan, ene_low_rows
+                except ImportError:
+                    from src.ui.steering_cockpit import ene_scan, ene_low_rows
+                rows = ene_scan(items, cache)
+                low = ene_low_rows(rows)
+            except Exception as e:                    # noqa: BLE001
+                traceback.print_exc()
+                print(f"[ENE] 低位扫描失败: {e}", flush=True)
+            low_q.put((rows, low))
+
+        threading.Thread(target=_w, daemon=True).start()
+
+    def _low_poll():
+        try:
+            while True:
+                rows, low = low_q.get_nowait()
+                low_state["busy"] = False
+                if not rows:
+                    low_var.set("❌ 没取到日线（检查网络 / 代码）")
+                else:
+                    _low_fill(low)
+                    if not low:
+                        low_var.set(f"共算 {len(rows)} 只，暂无「低位且三线向上」")
+        except queue.Empty:
+            pass
+        except Exception:                             # noqa: BLE001
+            traceback.print_exc()
+        try:
+            if dlg.winfo_exists():
+                dlg.after(400, _low_poll)
+        except Exception:
+            pass
+
+    dlg.after(400, _low_poll)
+
+    def _low_pick(_e=None):
+        sel = low_tree.selection()
+        if not sel:
+            return
+        vals = low_tree.item(sel[0], "values")
+        if len(vals) >= 2:
+            _show_chart(str(vals[0]), str(vals[1]), "stock")
+
+    low_tree.bind("<<TreeviewSelect>>", _low_pick)
+    low_tree.bind("<Double-1>", _low_pick)
+    _btn(low_bar, "🔄 扫描低位", "#00695C", _scan_low, padx=8).pack(
+        side=tk.RIGHT, padx=2)
+
+    def _on_low_tab(_e=None):
+        try:
+            if (nb.select() == str(tab_low)
+                    and not low_tree.get_children()
+                    and not low_state["busy"]):
+                _scan_low()                    # 第一次切到该页自动扫一次
+        except Exception:
+            pass
+
+    nb.bind("<<NotebookTabChanged>>", _on_low_tab)
 
     # ═══ 右侧：K线 ═══
     right = tk.Frame(body, bg=_BG)
@@ -1523,7 +1711,8 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         tree.delete(*tree.get_children())
         for it in state["items"]:
             tree.insert("", "end", iid=it["code"],
-                        values=(it["code"], it["name"], "—", "—", "—", "—"))
+                        values=(it["code"], it["name"], "—", "—", "—", "—",
+                                "—"))
 
     def _find_item(code):
         for it in state["items"]:
@@ -1545,7 +1734,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         w.title("添加 ENE 观察股" if cur is None else "编辑 ENE 观察股")
         w.geometry("420x220")
         w.configure(bg=_PANEL)
-        w.transient(dlg)
+        w.transient(dlg.winfo_toplevel())
         tk.Label(w, text="股票代码（6位；只填名称也能自动查）", bg=_PANEL,
                  fg=_FG, font=("", 11)).pack(anchor="w", padx=16, pady=(16, 2))
         code_var = tk.StringVar(value=cur["code"] if cur else "")
@@ -1620,11 +1809,12 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
             if not s:
                 continue
             pct = s.get("pct") or 0.0
+            old = (tree.item(it["code"], "values")
+                   if tree.exists(it["code"]) else [])
+            old = list(old) + ["—"] * (7 - len(old))
             tree.item(it["code"], values=(
                 it["code"], it["name"], f"{s.get('price', 0):.2f}",
-                f"{pct:+.2f}%",
-                tree.item(it["code"], "values")[4] if tree.exists(it["code"]) else "—",
-                tree.item(it["code"], "values")[5] if tree.exists(it["code"]) else "—",
+                f"{pct:+.2f}%", old[4], old[5], old[6],
             ), tags=("up",) if pct > 0 else (("dn",) if pct < 0 else ()))
         status_var.set("✅ 行情已更新")
 
@@ -1632,10 +1822,12 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         if not tree.exists(code):
             return
         vals = list(tree.item(code, "values"))
-        if len(vals) != 6:
-            return
-        vals[4] = snap.get("signal", "—") if snap.get("ok") else "—"
-        vals[5] = f"{snap.get('score', 0):.0f}" if snap.get("ok") else "—"
+        if len(vals) < 7:
+            vals += ["—"] * (7 - len(vals))
+        ok = snap.get("ok")
+        vals[4] = snap.get("signal", "—") if ok else "—"
+        vals[5] = _dir_text(snap.get("trend")) if ok else "—"
+        vals[6] = f"{snap.get('score', 0):.0f}" if ok else "—"
         tags = tree.item(code, "tags")
         tree.item(code, values=vals, tags=tags)
 
@@ -2035,7 +2227,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         w.title("❓ ENE 观察与买卖点说明")
         w.geometry("1280x780")
         w.configure(bg="#1e1e2e")
-        w.transient(dlg)
+        w.transient(dlg.winfo_toplevel())
 
         hd = tk.Frame(w, bg="#1e1e2e")
         hd.pack(fill=tk.X, padx=10, pady=8)
@@ -2164,7 +2356,7 @@ def show_ene_dialog(root, app=None, default_code=None, default_name=None):
         w.title("🔍 优质 ENE 标的推荐 — 全市场量化扫描")
         w.geometry("1080x720")
         w.configure(bg=_BG)
-        w.transient(dlg)
+        w.transient(dlg.winfo_toplevel())
         rq: queue.Queue = queue.Queue()
         rpost = rq.put
 

@@ -3901,6 +3901,23 @@ class BuildersMixin:
             from tkinter import messagebox
             messagebox.showerror("烟花撒网", f"打开失败：{e}")
 
+    def open_wheel_hub(self):
+        """🎛 方向盘总控台：仓位 / 指数 / 国家队 三个方向盘 Tab + 分析解释。"""
+        try:
+            from ui.wheel_hub import open_wheel_hub as _owh
+        except ImportError:
+            from src.ui.wheel_hub import open_wheel_hub as _owh
+        try:
+            _owh(self.root)
+        except Exception as e:  # noqa: BLE001
+            import traceback
+            traceback.print_exc()
+            try:
+                from tkinter import messagebox
+                messagebox.showerror("方向盘总控台", f"打开失败：{e}")
+            except Exception:
+                pass
+
     def _open_climate(self):
         """🌦 气候系统：四季 / 风雨雷电雪雾 设置与模拟。"""
         try:

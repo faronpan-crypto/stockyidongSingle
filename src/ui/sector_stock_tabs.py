@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import re
 import threading
+import time
 import tkinter as tk
 import webbrowser
 from tkinter import ttk
@@ -170,6 +171,65 @@ def _margin_series(symbol, dates, maxn=18):
     return sorted(out, key=lambda x: x["date"])
 
 
+def _cost_line(rows, n=60):
+    """主力成本线（成本均线）：近 n 日「典型价 × 成交量」加权的累计均价"""
+    tps = [(float(r["high"]) + float(r["low"]) + float(r["close"])) / 3
+           for r in rows]
+    vols = [float(r.get("volume") or 0) for r in rows]
+    out, num, den = [], 0.0, 0.0
+    for i, (tp, v) in enumerate(zip(tps, vols)):
+        num += tp * v
+        den += v
+        if i >= n:
+            num -= tps[i - n] * vols[i - n]
+            den -= vols[i - n]
+        out.append(num / den if den > 0 else None)
+    return out
+
+
+# ── 生态位附图：大盘上下文（上证 6060 乖离 / 行业宽广度，30 分钟缓存）──
+_MKT = {"ts": 0.0, "bias": {}, "breadth": {}, "loading": False}
+_MKT_TTL = 1800
+_MKT_LOCK = threading.Lock()
+
+
+def _mkt_context():
+    """上证 6060 乖离度日序列 + 行业宽广度日序列（真实数据，后台线程调用）"""
+    with _MKT_LOCK:
+        if _MKT["bias"] and time.time() - _MKT["ts"] < _MKT_TTL:
+            return _MKT
+        if _MKT["loading"]:
+            return _MKT
+        _MKT["loading"] = True
+    bias, breadth = {}, {}
+    try:
+        from quant.live_sources import _ma as _lsma, fetch_kline, sector_breadth
+    except ImportError:
+        from src.quant.live_sources import _ma as _lsma, fetch_kline, sector_breadth
+    # ① 上证 6060 乖离度：60 分钟收盘 vs 60 根 MA，每日取最后一根
+    try:
+        rows = fetch_kline("sh000001", 60, 800)
+        closes = [r["close"] for r in rows]
+        ma = _lsma(closes, 60)
+        for i, r in enumerate(rows):
+            if ma[i]:
+                bias[str(r["day"])[:10]] = (closes[i] / ma[i] - 1) * 100
+    except Exception as e:  # noqa: BLE001
+        print(f"[生态位] 上证6060乖离加载失败: {e}", flush=True)
+    # ② 宽广度：行业 + 宽基指数站上 MA20 的占比（日序列）
+    try:
+        bd = sector_breadth(datalen=300)
+        for r in (bd or {}).get("rows", []):
+            breadth[str(r.get("date", ""))[:10]] = float(r.get("above20_pct") or 0)
+    except Exception as e:  # noqa: BLE001
+        print(f"[生态位] 宽广度加载失败: {e}", flush=True)
+    with _MKT_LOCK:
+        if bias or breadth:
+            _MKT.update({"ts": time.time(), "bias": bias, "breadth": breadth})
+        _MKT["loading"] = False
+    return _MKT
+
+
 class ExtraTabs:
     """右侧 4 个 Tab：融资 / 一目均衡 / 生态位 / 资讯"""
 
@@ -213,10 +273,28 @@ class ExtraTabs:
             self.f_ichi = self.h_ichi = None
             self.lb_ichi = None
 
-        self.f_eco, self.h_eco = self._tab("🧬 生态位")
+        # 生态位：主图 + 4 个附图（融资 / 上证6060乖离 / 宽广度 / 主力成本），
+        # 图较高，外层包一层可滚动容器
+        self.f_eco = tk.Frame(self.nb, bg=BG)
+        self.nb.add(self.f_eco, text="🧬 生态位")
         self.lb_eco = tk.Label(self.f_eco, text="", bg=BG, fg="#37474F",
                                font=("", 10), anchor="w", justify="left")
         self.lb_eco.pack(fill="x", side="bottom")
+        self.eco_scroll = tk.Canvas(self.f_eco, bg=BG, highlightthickness=0)
+        _eco_sb = ttk.Scrollbar(self.f_eco, orient="vertical",
+                                command=self.eco_scroll.yview)
+        self.eco_scroll.configure(yscrollcommand=_eco_sb.set)
+        _eco_sb.pack(side="right", fill="y")
+        self.eco_scroll.pack(side="left", fill="both", expand=True)
+        self.h_eco = tk.Frame(self.eco_scroll, bg=BG)
+        self._eco_win = self.eco_scroll.create_window((0, 0), window=self.h_eco,
+                                                      anchor="nw")
+        self.h_eco.bind("<Configure>",
+                        lambda e: self.eco_scroll.configure(
+                            scrollregion=self.eco_scroll.bbox("all")))
+        self.eco_scroll.bind("<Configure>",
+                             lambda e: self.eco_scroll.itemconfigure(
+                                 self._eco_win, width=e.width))
 
         self.f_hf, self.h_hf = self._tab("⚡ 高频参与度")
         self.lb_hf = tk.Label(self.f_hf, text="选择个股后加载高频参与度",
@@ -310,7 +388,7 @@ class ExtraTabs:
         dates = [str(r["day"])[:10] for r in self.rows] or []
         data = _margin_series(self.symbol, dates) if dates else []
         self._margin_cache[self.symbol] = data
-        self._ui(lambda: self._draw_margin(data))
+        self._ui(lambda: (self._draw_margin(data), self._draw_eco()))
 
     def _job_news(self):
         try:
@@ -612,20 +690,28 @@ class ExtraTabs:
     # ---------- 🧬 生态位 ----------
     def _draw_eco(self):
         rows = self.rows
-        fig, canvas = self._new_fig(self.h_eco, height=5.8)
+        fig, canvas = self._new_fig(self.h_eco, height=10.6)
         if len(rows) < 30:
             ax = fig.add_subplot(111)
             ax.text(0.5, 0.5, "日线数据不足", ha="center", fontsize=12)
             ax.axis("off")
             canvas.draw_idle()
             return
-        ax = fig.add_subplot(111)
+        gs = fig.add_gridspec(5, 1, height_ratios=[3.0, 1.0, 1.0, 1.0, 1.0],
+                              hspace=0.18, left=0.08, right=0.97,
+                              top=0.955, bottom=0.055)
+        ax = fig.add_subplot(gs[0])          # 主图：生态位 K 线
+        axm = fig.add_subplot(gs[1], sharex=ax)   # 附图①：融资
+        axb = fig.add_subplot(gs[2], sharex=ax)   # 附图②：上证 6060 乖离度
+        axw = fig.add_subplot(gs[3], sharex=ax)   # 附图③：宽广度
+        axc = fig.add_subplot(gs[4], sharex=ax)   # 附图④：主力成本线
+        nan = float("nan")
         closes = [float(r["close"]) for r in rows]
         dates = [str(r["day"])[:10] for r in rows]
         xs = list(range(len(rows)))
         self._candles(ax, rows)
         ma20 = _ma(closes, 20)
-        ax.plot(xs, [v if v else float("nan") for v in ma20], color="#EF6C00",
+        ax.plot(xs, [v if v else nan for v in ma20], color="#EF6C00",
                 lw=1.4, label="MA20")
         n = min(60, len(closes))
         win = closes[-n:]
@@ -647,11 +733,117 @@ class ExtraTabs:
         ax.legend(fontsize=8, frameon=False, ncol=3, loc="upper left")
         ax.grid(alpha=0.25, linestyle=":")
         ax.tick_params(labelsize=9)
-        self._xticks(ax, dates)
-        self.lb_eco.configure(
-            text=f"🧬 生态位：现价 {cur:.2f}，{n}日分位 {pos:.0f}%（{zone}）；"
-                 f"{'仍在 MA20 上方，生态位未逆转' if above else '已跌破 MA20，生态位逆转'}；"
-                 f"舒适区 {q20:.2f}~{q80:.2f}（回落至下沿可视作低吸区，上沿视作减仓区）")
+        ax.tick_params(labelbottom=False)
+
+        # ── 附图① 融资：余额(线) + 融资买入额(柱，右轴) ──
+        mdata = self._margin_cache.get(self.symbol) or []
+        md = {str(x["date"])[:10]: x for x in mdata}
+        if md:
+            bal = [md[d]["bal"] if d in md else nan for d in dates]
+            buy = [md[d]["buy"] if d in md else nan for d in dates]
+            axm.plot(xs, bal, color="#1565C0", lw=1.4, label="融资余额(亿)")
+            axm.set_ylabel("融资余额(亿)", fontsize=7, color="#1565C0")
+            ax_b = axm.twinx()
+            ax_b.bar(xs, [v if v == v else 0 for v in buy], width=0.7,
+                     color="#90CAF9", alpha=0.8, label="融资买入额(亿)")
+            ax_b.set_ylabel("买入(亿)", fontsize=7, color="#42A5F5")
+            ax_b.tick_params(labelsize=7, colors="#64B5F6")
+            axm.legend(fontsize=7, frameon=False, loc="upper left", ncol=2)
+        else:
+            axm.text(0.5, 0.5, "融资明细加载中…（交易所每日明细）",
+                     transform=axm.transAxes, ha="center", va="center",
+                     fontsize=8, color="#90A4AE")
+            axm.set_ylabel("融资", fontsize=7)
+
+        # ── 附图② 上证 6060 乖离度（60分钟收盘 vs 60根MA，取每日最后一根）──
+        ctx = _MKT
+        if not ctx["bias"] and not ctx["loading"]:
+            threading.Thread(
+                target=lambda: (_mkt_context(), self._ui(self._draw_eco)),
+                daemon=True).start()
+        bias = ctx["bias"]
+        bs = [bias.get(d, nan) for d in dates]
+        axb.axhline(0, color="#90A4AE", lw=0.7)
+        for _y, _c in ((3, "#C62828"), (-3, "#2E7D32")):
+            axb.axhline(_y, color=_c, ls=":", lw=0.7, alpha=0.7)
+        if any(v == v for v in bs):
+            _lastb = next((v for v in reversed(bs) if v == v), nan)
+            axb.plot(xs, bs, color="#6A1B9A", lw=1.3,
+                     label=f"上证6060乖离 {_lastb:+.2f}%")
+            axb.fill_between(xs, 0, [v if v == v else 0 for v in bs],
+                             color="#CE93D8", alpha=0.25)
+            axb.legend(fontsize=7, frameon=False, loc="upper left")
+        else:
+            axb.text(0.5, 0.5, "上证6060乖离加载中…",
+                     transform=axb.transAxes, ha="center", va="center",
+                     fontsize=8, color="#90A4AE")
+        axb.set_ylabel("6060乖离%", fontsize=7)
+
+        # ── 附图③ 宽广度：行业+宽基指数站上 MA20 占比 ──
+        bw = [ctx["breadth"].get(d, nan) for d in dates]
+        axw.axhline(50, color="#90A4AE", ls="--", lw=0.8)
+        if any(v == v for v in bw):
+            _lastw = next((v for v in reversed(bw) if v == v), nan)
+            axw.plot(xs, bw, color="#00897B", lw=1.4,
+                     label=f"宽广度 {_lastw:.0f}%（50% 为多空分界）")
+            axw.fill_between(xs, 50, [v if v == v else 50 for v in bw],
+                             color="#80CBC4", alpha=0.35)
+            axw.legend(fontsize=7, frameon=False, loc="upper left")
+        else:
+            axw.text(0.5, 0.5, "宽广度加载中…（行业+宽基指数）",
+                     transform=axw.transAxes, ha="center", va="center",
+                     fontsize=8, color="#90A4AE")
+        axw.set_ylim(0, 100)
+        axw.set_ylabel("宽广度%", fontsize=7)
+
+        # ── 附图④ 主力成本线（近 60 日成交量加权均价）──
+        cost = _cost_line(rows)
+        axc.plot(xs, closes, color="#B0BEC5", lw=0.9, label="收盘")
+        axc.plot(xs, [v if v else nan for v in cost], color="#EF6C00",
+                 lw=1.5, label="主力成本(60日)")
+        c_last = cost[-1] if cost else None
+        if c_last:
+            dev = (cur / c_last - 1) * 100
+            axc.set_title(f"主力成本线：现价 {cur:.2f} / 成本 {c_last:.2f}"
+                          f"（乖离 {dev:+.2f}%）",
+                          fontsize=9, loc="left", color="#37474F")
+        axc.legend(fontsize=7, frameon=False, loc="upper left", ncol=2)
+        axc.set_ylabel("价格", fontsize=7)
+
+        for _a in (axm, axb, axw):
+            _a.tick_params(labelsize=8)
+            _a.tick_params(labelbottom=False)
+            _a.grid(alpha=0.2, linestyle=":")
+        axc.tick_params(labelsize=8)
+        axc.grid(alpha=0.2, linestyle=":")
+        try:
+            canvas.get_tk_widget().bind(
+                "<MouseWheel>",
+                lambda e: self.eco_scroll.yview_scroll(
+                    -1 if e.delta > 0 else 1, "units"))
+        except Exception:
+            pass
+        self._xticks(axc, dates)
+
+        _m_bal = md.get(dates[-1], {}).get("bal") if md else None
+        _b_last = next((v for v in reversed(bs) if v == v), None)
+        _w_last = next((v for v in reversed(bw) if v == v), None)
+        _dev = (cur / c_last - 1) * 100 if c_last else None
+        _parts = [f"🧬 生态位：现价 {cur:.2f}，{n}日分位 {pos:.0f}%（{zone}）；"
+                  f"{'仍在 MA20 上方，生态位未逆转' if above else '已跌破 MA20，生态位逆转'}；"
+                  f"舒适区 {q20:.2f}~{q80:.2f}（回落至下沿可视作低吸区，上沿视作减仓区）"]
+        _sub = []
+        if _m_bal is not None:
+            _sub.append(f"融资余额 {_m_bal:.2f} 亿")
+        if _b_last is not None:
+            _sub.append(f"上证6060乖离 {_b_last:+.2f}%")
+        if _w_last is not None:
+            _sub.append(f"宽广度 {_w_last:.0f}%")
+        if _dev is not None:
+            _sub.append(f"主力成本乖离 {_dev:+.2f}%")
+        if _sub:
+            _parts.append("附图：" + "｜".join(_sub))
+        self.lb_eco.configure(text="\n".join(_parts))
         canvas.draw_idle()
 
     # ---------- 📰 资讯 ----------

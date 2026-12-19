@@ -23,6 +23,32 @@ _CN_MARKETDATA_FAIL = False  # 🆕 标记东方财富 index_zh_a_hist 是否已
 _MIN_CACHE = {}            # (sina_symbol, scale) → (df, timestamp)
 _MIN_CACHE_TTL = 120       # 2 分钟过期 (盘中会变)
 
+# ── ⏰ 3 分钟自动刷新公共周期（外围大涨/外围大跌/个股涨跌共用） ──
+AUTO_REFRESH_MS = 180000
+
+# ── 🎯「今日计划」联动刷新 ──
+# 指数形态窗口每 3 分钟自动刷新时，一并刷新已打开的「今日计划」各数据。
+# 回调约定：返回 True 表示窗口仍存活继续保留；返回 False 自动注销。
+_TODAY_PLAN_HOOKS = []
+
+
+def register_today_plan_refresh(fn):
+    """注册「今日计划」刷新回调（由 tab_caopan 的操盘计划窗口调用）"""
+    if fn not in _TODAY_PLAN_HOOKS:
+        _TODAY_PLAN_HOOKS.append(fn)
+
+
+def fire_today_plan_refresh():
+    """触发所有已注册的「今日计划」刷新，自动清理已关闭窗口的回调"""
+    alive = []
+    for fn in list(_TODAY_PLAN_HOOKS):
+        try:
+            if fn():
+                alive.append(fn)
+        except Exception:  # noqa: BLE001
+            continue
+    _TODAY_PLAN_HOOKS[:] = alive
+
 
 # ═══════════════════════════════════════════════════════════════
 # 🆕 盘中分钟级数据获取 (新浪直连 API, 东方财富分钟接口已挂)
@@ -1167,6 +1193,57 @@ def fetch_kline(code, kind="index", days=180):
     """K线拉取统一入口：串行执行，避免多线程并发初始化 V8 导致进程崩溃。"""
     with _KLINE_CALL_LOCK:
         return _fetch_kline_unlocked(code, kind=kind, days=days)
+
+
+def patch_today_daily(df, symbol="sh000001"):
+    """盘中日线接口通常不含当日 → 用新浪实时行情补一根「今日」bar
+
+    仅交易日 09:25~16:05 生效；收盘后（数据源已更新）自动不再补。
+    返回新 DataFrame（不修改原对象），并附带 df.attrs['today_patched']。
+    """
+    if df is None or not len(df):
+        return df
+    try:
+        import datetime as _dt
+
+        import pandas as pd
+        import requests
+        now = _dt.datetime.now()
+        today = now.strftime("%Y-%m-%d")
+        last = str(df["date"].iloc[-1])[:10]
+        if last >= today or now.weekday() >= 5:
+            return df
+        hm = now.hour * 100 + now.minute
+        if hm < 925 or hm > 1605:
+            return df
+        txt = requests.get(
+            "https://hq.sinajs.cn/list=" + symbol,
+            headers={"Referer": "https://finance.sina.com.cn",
+                     "User-Agent": "Mozilla/5.0"}, timeout=6).text
+        body = txt.split('"')[1] if '"' in txt else ""
+        p = body.split(",")
+        if len(p) < 10:
+            return df
+        cur = float(p[3] or 0)
+        if cur <= 0:
+            return df
+        row = df.iloc[-1].copy()
+        row["date"] = today
+        row["open"] = float(p[1] or cur)
+        row["high"] = float(p[4] or cur)
+        row["low"] = float(p[5] or cur)
+        row["close"] = cur
+        row["volume"] = float(p[8] or 0)
+        out = pd.concat([df, pd.DataFrame([row])], ignore_index=True)
+        out.attrs = dict(getattr(df, "attrs", {}))
+        out.attrs["today_patched"] = today
+        out.attrs["today_partial"] = hm < 1500
+        print(f"[日线] 已补今日实时 bar {today} close={cur:.2f}"
+              f"（{'盘中' if hm < 1500 else '已收盘'}）", flush=True)
+        return out
+    except Exception as e:  # noqa: BLE001
+        print(f"[日线] 补今日 bar 失败: {e}", flush=True)
+        return df
 
 
 def analyze_pattern_stats(df, windows=[5, 10, 20, 30, 60], gap_threshold=0.3):
@@ -3493,6 +3570,9 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
         canvas.yview_moveto(0)
 
     def _run():
+        # 已在统计中则直接跳过，避免 Tab 反复点击时重复拉取
+        if str(osr_btn.cget("state")) == "disabled":
+            return
         osr_btn.config(state=tk.DISABLED)
         osr_status.set("⏳ 拉取美股/日经/A股数据中...")
         a_name = osr_tgt.get()
@@ -3559,7 +3639,7 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
             pass
         try:
             if win.winfo_exists():
-                _ov_auto[0] = win.after(180000, _ov_auto_tick)
+                _ov_auto[0] = win.after(AUTO_REFRESH_MS, _ov_auto_tick)
         except Exception:
             pass
 
@@ -3597,6 +3677,9 @@ def _build_overseas_tab(tab, win, mode="up", get_target=None):
     tk.Label(body, text=f"点击右上角「🔄 开始统计」，统计历史上外围{WORD}后 A股当日走势、"
                         f"盘中最高点/最低点及各自出现的时间点。",
              bg=BG_BODY, fg="#6D4C41", font=("", 10)).pack(pady=40)
+
+    # 供外部（Tab 切换）触发立即统计
+    return _run
 
 
 def _build_overseas_rally_tab(tab, win):
@@ -3779,6 +3862,13 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
                            font=("", 10, "bold"), cursor="hand2")
     review_btn.pack(side=tk.RIGHT, padx=4)
 
+    # 🎡 指数走势方向盘（参照仓位方向盘：驾驶舱 + 类比日分时图 + 历史回溯）
+    wheel_btn = tk.Button(row2, text="🎡 指数走势方向盘", width=16,
+                          bg="#FFFFFF", fg="#0D47A1", activebackground="#E3F2FD",
+                          highlightbackground="#1E88E5", highlightthickness=2,
+                          font=("", 10, "bold"), cursor="hand2")
+    wheel_btn.pack(side=tk.RIGHT, padx=4)
+
     # ── Notebook: 统计图 + 建议 + 每日明细 ──
     nb = ttk.Notebook(win)
     nb.pack(fill=tk.BOTH, expand=True, padx=6, pady=(0, 6))
@@ -3851,8 +3941,9 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     # 🆕 Tab 7: 🌍 外围大涨 (置顶第 1 个)
     tab7 = tk.Frame(nb, bg="#F1F8E9")
     nb.insert(0, tab7, text="🌍 外围大涨")
+    _ov_run_up = None
     try:
-        _build_overseas_tab(tab7, win, mode="up",
+        _ov_run_up = _build_overseas_tab(tab7, win, mode="up",
                         get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osr:
         print(f"[📊index_pattern] ❌ Tab7 外围大涨构建失败: {_e_osr}", flush=True)
@@ -3865,8 +3956,9 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
     # 🆕 Tab 8: 🌍 外围大跌 (置顶第 2 个)
     tab8 = tk.Frame(nb, bg="#FFF3E0")
     nb.insert(1, tab8, text="🌍 外围大跌")
+    _ov_run_down = None
     try:
-        _build_overseas_tab(tab8, win, mode="down",
+        _ov_run_down = _build_overseas_tab(tab8, win, mode="down",
                         get_target=lambda: _parse_selection(combo_var.get()))
     except Exception as _e_osd:
         print(f"[📊index_pattern] ❌ Tab8 外围大跌构建失败: {_e_osd}", flush=True)
@@ -3881,6 +3973,32 @@ def show_index_pattern_analyzer(parent, app=None, parent_frame=None,
             lambda: _parse_selection(combo_var.get()))
     except Exception as _e_sa:
         print(f"[📊index_pattern] ❌ Tab 个股涨跌构建失败: {_e_sa}", flush=True)
+
+    # ⏰ 每 3 分钟：本窗口存活时，连带刷新「今日计划」各数据（情绪/广度/类比/卡片/图）
+    _plan_tick_id = [None]
+
+    def _schedule_plan_tick():
+        try:
+            if _plan_tick_id[0]:
+                win.after_cancel(_plan_tick_id[0])
+        except Exception:
+            pass
+        try:
+            if win.winfo_exists():
+                _plan_tick_id[0] = win.after(AUTO_REFRESH_MS, _plan_tick)
+        except Exception:
+            pass
+
+    def _plan_tick():
+        _plan_tick_id[0] = None
+        try:
+            if win.winfo_exists() and win.winfo_ismapped():
+                fire_today_plan_refresh()
+        except Exception:
+            pass
+        _schedule_plan_tick()
+
+    _schedule_plan_tick()
 
     # ── Tab5 配置控件 ──
     t5_ctrl = tk.Frame(tab5, bg="#E0F2F1")
@@ -5879,6 +5997,36 @@ MA 列表 (6 条):
 
     kline_tab.refresh_cb = lambda: _refresh_kline(force=True)
 
+    # 🎡 指数走势方向盘：驾驶舱 + 类比日分时图 + 历史回溯
+    def _open_wheel_ui():
+        try:
+            name_, code_, kind_, _need = _parse_selection(combo_var.get())
+        except Exception as _e:
+            status_var.set(f"⚠ 标的解析失败：{_e}")
+            return
+        if not code_:
+            status_var.set("⚠ 请先在标的框选择/输入有 6 位代码的标的")
+            return
+        if kind_ not in ("index", "etf", "stock"):
+            try:
+                kind_ = _auto_detect_kind(code_)
+            except Exception:
+                kind_ = "stock"
+        try:
+            from ui.index_wheel import open_index_wheel
+        except Exception:
+            from src.ui.index_wheel import open_index_wheel
+        try:
+            open_index_wheel(win, code=code_, name=name_ or code_,
+                             kind=kind_)
+            status_var.set(f"🎡 已打开走势方向盘：{name_ or code_} ({code_})")
+        except Exception as _e:
+            import traceback as _tb
+            _tb.print_exc()
+            status_var.set(f"⚠ 打开走势方向盘失败：{_e}")
+
+    wheel_btn.config(command=_open_wheel_ui)
+
     def _refresh_intra(force=False):
         try:
             name, code, kind, _need = _parse_selection(combo_var.get())
@@ -5923,19 +6071,47 @@ MA 列表 (6 条):
 
     carousel_tab.refresh_cb = lambda: _refresh_carousel(force=True)
 
-    def _on_view_tab(_e=None):
+    # ── 🖱 子 Tab 点击 → 立即更新该 Tab 数据 ──
+    _tab_refresh = {}          # str(tab_frame) → (刷新函数, 最小间隔秒)
+    _tab_last = {}
+
+    def _register_refresh(tab_frame, fn, min_interval=20.0):
         try:
-            idx = nb.index(nb.select())
-            if idx == nb.index(str(tab_kline)):
-                _refresh_kline(force=False)
-            elif idx == nb.index(str(tab_intra)):
-                _refresh_intra(force=False)
-            elif idx == nb.index(str(tab_quant)):
-                _refresh_quant(force=False)
-            elif idx == nb.index(str(tab_car)):
-                _refresh_carousel(force=False)
+            _tab_refresh[str(tab_frame)] = (fn, float(min_interval))
         except Exception:
             pass
+
+    def _refresh_tab(tab_frame, force=False):
+        item = _tab_refresh.get(str(tab_frame))
+        if not item:
+            return
+        fn, need_gap = item
+        now = _time.time()
+        prev = _tab_last.get(str(tab_frame), 0.0)
+        if now - prev < 0.35:      # 0.35s 内重复触发直接忽略（TabChanged + 点击双触发）
+            return
+        if not force and need_gap > 0 and now - prev < need_gap:
+            return
+        _tab_last[str(tab_frame)] = now
+        try:
+            fn()
+        except Exception:
+            import traceback as _tb
+            _tb.print_exc()
+
+    def _on_view_tab(_e=None):
+        try:
+            cur = nb.select()
+            if cur:
+                _refresh_tab(cur)
+        except Exception:
+            pass
+
+    # 4 个详情页 Tab: 切换即刷新 (数据层自带缓存)
+    _register_refresh(tab_kline, lambda: _refresh_kline(force=False), 0)
+    _register_refresh(tab_intra, lambda: _refresh_intra(force=False), 0)
+    _register_refresh(tab_quant, lambda: _refresh_quant(force=False), 0)
+    _register_refresh(tab_car, lambda: _refresh_carousel(force=False), 0)
 
     def _on_combo_change(_e=None):
         try:
@@ -5951,11 +6127,32 @@ MA 列表 (6 条):
             pass
 
     nb.bind("<<NotebookTabChanged>>", _on_view_tab)
+
+    def _on_nb_click(_e=None):
+        """点击「已选中」的子 Tab 时 ttk 不触发 TabChanged，这里补一次刷新"""
+        try:
+            cur_sel = nb.select()
+
+            def _later():
+                try:
+                    if nb.select() == cur_sel:
+                        _refresh_tab(cur_sel, force=True)
+                except Exception:
+                    pass
+            win.after(220, _later)
+        except Exception:
+            pass
+
+    nb.bind("<Button-1>", _on_nb_click, add="+")
     cb.bind("<<ComboboxSelected>>", _on_combo_change)
     cb.bind("<Return>", _on_combo_change)
 
+    # 主统计（统计与建议/每日明细/多维可视化/明日走势/奇迹日预警）上次完成时间
+    _stats_ref = {"ts": 0.0}
+
     def _on_analyze():
         print(f"[📊index_pattern] 🖱️ _on_analyze 被触发! analyze_btn state={analyze_btn.cget('state')}", flush=True)
+        _stats_ref["ts"] = _time.time()
         # 若当前停留在走马灯，先确保它跟手输入的标的一致（手输后直接点开始分析时不会触发下拉事件）
         try:
             if nb.index(nb.select()) == nb.index(str(tab_car)):
@@ -7515,5 +7712,43 @@ D5 全天涨幅   15%   ≥ 2.0%                        有赚钱效应才能吸
         _schedule_auto()
 
     _schedule_auto()
+
+    # ═══════════════════════════════════════════════════════════════
+    # 🖱 各子 Tab 点击 → 立即重新统计并刷新显示
+    # ═══════════════════════════════════════════════════════════════
+    def _refresh_stats():
+        """统计与建议 / 每日明细 / 多维可视化 / 明日走势 / 奇迹日预警"""
+        if str(analyze_btn.cget("state")) == "disabled":
+            return
+        if _time.time() - _stats_ref.get("ts", 0.0) < 45:
+            return
+        print("[📊index_pattern] 🖱 子Tab切换 → 重新统计主数据", flush=True)
+        _on_analyze()
+
+    def _refresh_stock_analog():
+        fn = getattr(tab_stock, "_sa_refresh", None)
+        if callable(fn):
+            fn()
+
+    for _tf in (tab1, tab2, tab3, tab4, tab6):
+        _register_refresh(_tf, _refresh_stats, 0)
+    _register_refresh(tab5, _on_tab5_click, 20)
+    if callable(_ov_run_up):
+        _register_refresh(tab7, _ov_run_up, 20)
+    if callable(_ov_run_down):
+        _register_refresh(tab8, _ov_run_down, 20)
+    _register_refresh(tab_stock, _refresh_stock_analog, 20)
+
+    # 打开后自动跑一次当前可见子 Tab（默认「🌍 外围大涨」）
+    try:
+        win.after(2000, lambda: _refresh_tab(nb.select(), force=True))
+    except Exception:
+        pass
+
+    # 供外部（操盘计划「📈 指数形态」Tab 再次点击）触发刷新
+    try:
+        win._ip_refresh = lambda: _refresh_tab(nb.select(), force=True)
+    except Exception:
+        pass
 
     return win

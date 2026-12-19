@@ -764,7 +764,15 @@ def show_comprehensive(parent, rows, mode="yaogu", items=None,
             w, h = cvs.winfo_width(), cvs.winfo_height()
             img = ImageGrab.grab(bbox=(x, y, x + w, y + h))
             img.save(p)
-            st.set(f"已导出图片：{p}")
+            try:                       # 归档到「历史数据」，可在历史弹窗里回看
+                from ui.yaogu_history import attach_copy
+            except ImportError:
+                from src.ui.yaogu_history import attach_copy
+            try:
+                attach_copy(p, mode=mode, app_note="综合判断图片")
+            except Exception:          # noqa: BLE001
+                pass
+            st.set(f"已导出图片：{p}（已归档到历史数据）")
         except Exception as e:
             messagebox.showerror("导出失败",
                                  f"{e}\n（macOS 需在系统设置中允许屏幕录制）",
@@ -785,7 +793,15 @@ def show_comprehensive(parent, rows, mode="yaogu", items=None,
             with open(p, "w", encoding="utf-8") as f:
                 f.write(body_txt + "\n\n---\n\n## 导图结构\n\n"
                         + outline + "\n")
-            st.set(f"已保存文本：{p}")
+            try:                       # 归档到「历史数据」
+                try:
+                    from ui.yaogu_history import attach_copy
+                except ImportError:
+                    from src.ui.yaogu_history import attach_copy
+                attach_copy(p, mode=mode, app_note="综合判断文本")
+            except Exception:          # noqa: BLE001
+                pass
+            st.set(f"已保存文本：{p}（已归档到历史数据）")
         except Exception as e:
             messagebox.showerror("保存失败", str(e), parent=win)
 

@@ -18,6 +18,7 @@ from tkinter import ttk
 
 _SLOTS = ["10:00", "10:30", "11:00", "11:30",
           "13:30", "14:00", "14:30", "15:00"]
+_AUTO_REFRESH_MS = 180000   # ⏰ 3 分钟自动刷新（与外围大涨/大跌 Tab 同周期）
 _BG = "#F8FAFC"
 _CARD = "#FFFFFF"
 _TITLE = "#0D47A1"
@@ -114,6 +115,66 @@ def index_analog_index(code, top_k=10):
 
 
 # ═════════════════ 功能二：个股自身分时类比 ═════════════════
+_SLOT_WINDOWS = [
+    ("10:00", "09:30"), ("10:30", "10:00"), ("11:00", "10:30"),
+    ("11:30", "11:00"), ("13:30", "13:00"), ("14:00", "13:30"),
+    ("14:30", "14:00"), ("15:00", "14:30"),
+]
+
+
+def _patch_today_5min(code, kind, days, per):
+    """🆕 用 5 分钟线补齐「今日已走完的 30 分钟时段」
+
+    新浪 30 分钟线的当日第一根要 10:00 才生成，09:30-10:00 之间直接取 30 分钟
+    数据会完全没有今天，只能拿上一交易日整天顶替「今日」——这正是「看着像昨天
+    数据」的原因。这里用 5 分钟线把今天已收盘的时段补进来。
+    """
+    from datetime import datetime as _dt
+    from ui.tab_index_pattern import fetch_minute_data_sina
+    now = _dt.now()
+    today = now.strftime("%Y-%m-%d")
+    now_hm = now.strftime("%H:%M")
+    d5 = fetch_minute_data_sina(code, kind=kind, scale=5, datalen=1023)
+    if d5 is None or getattr(d5, "empty", True):
+        return
+    g = d5[d5["date"].astype(str) == today]
+    if g.empty:
+        return
+    filled = {}
+    for slot, start in _SLOT_WINDOWS:
+        if slot > now_hm:          # 该 30 分钟时段还没走完，不补
+            break
+        seg = g[(g["time"].astype(str) > start) & (g["time"].astype(str) <= slot)]
+        if seg.empty:
+            continue
+        filled[slot] = float(seg["close"].iloc[-1])
+    last5 = None
+    try:
+        last5 = (str(g["time"].astype(str).iloc[-1])[:5],
+                 float(g["close"].astype(float).iloc[-1]))
+    except Exception:  # noqa: BLE001
+        pass
+    if not filled and last5 is None:
+        return
+    if today not in days:
+        if not filled:
+            return                 # 今日还没有任何完整 30 分钟段，不强行加入
+        days.append(today)
+        days.sort()
+    cur = per.setdefault(today, {"close": {}, "hi": None, "lo": None})
+    cur.setdefault("close", {}).update(filled)
+    if last5:
+        cur["last5"] = last5
+    try:
+        cur["hi"] = str(g.loc[g["high"].astype(float).idxmax(), "time"])[:5]
+        cur["lo"] = str(g.loc[g["low"].astype(float).idxmin(), "time"])[:5]
+    except Exception:  # noqa: BLE001
+        pass
+    if filled:
+        print(f"[个股涨跌] 🆕 {today} 用 5 分钟线补齐今日 {len(filled)} 个时段",
+              flush=True)
+
+
 def _load_paths(code, scale=30, kind="stock"):
     from ui.tab_index_pattern import fetch_minute_data_sina
     df = fetch_minute_data_sina(code, kind=kind, scale=scale,
@@ -133,6 +194,11 @@ def _load_paths(code, scale=30, kind="stock"):
         except Exception:
             hi_t = lo_t = None
         per[d] = {"close": close, "hi": hi_t, "lo": lo_t}
+    # 🆕 今日补齐（30 分钟线当日首根要 10:00 才有）
+    try:
+        _patch_today_5min(code, kind, days, per)
+    except Exception as _e:  # noqa: BLE001
+        print(f"[个股涨跌] 今日 5 分钟补齐失败: {_e}", flush=True)
     # 前收：用上一交易日 15:00 收盘
     prev = {}
     last = None
@@ -147,7 +213,19 @@ def _load_paths(code, scale=30, kind="stock"):
             continue
         vals[d] = {s: round((c / pc - 1) * 100, 2)
                    for s, c in per[d]["close"].items() if s in _SLOTS}
-    return days, per, vals
+    # 🆕 今日实时涨跌幅（30 分钟图当日首根 10:00 才出，早盘先用 5 分钟线给实时值）
+    live = None
+    try:
+        from datetime import datetime as _dt
+        _t = _dt.now().strftime("%Y-%m-%d")
+        l5 = per.get(_t, {}).get("last5")
+        _pc = prev.get(_t)
+        if l5 and _pc:
+            live = {"date": _t, "time": l5[0],
+                    "pct": round((l5[1] / _pc - 1) * 100, 2)}
+    except Exception:  # noqa: BLE001
+        live = None
+    return days, per, vals, live
 
 
 def _cross_signals(tvals, mvals):
@@ -169,37 +247,154 @@ def _cross_signals(tvals, mvals):
     return sig
 
 
-def stock_intraday_analog(code, top_k=10, scale=30, kind="stock"):
-    days, per, vals = _load_paths(code, scale, kind)
-    return _analog_from_paths(days, per, vals, top_k)
+def draw_analog_ax(ax, res, title=None, dark=False, fs=9):
+    """把「上证 30 分钟分时类比」画到给定 ax —— 个股涨跌 Tab 与今日计划共用
+
+    灰=历史类比日 / 橙=类比日均线 / 粉=今日实际（非今日会改名）/
+    ▲买 ▼卖 / 绿虚线=预测最高点 / 绿字高、红字低=历史高低温时段占比。
+    """
+    import numpy as np
+    slots = list(_SLOTS)
+    x = list(range(len(slots)))
+    c_gray = "#78909C" if dark else "#B0BEC5"
+    c_today = "#FF4081" if dark else "#D81B60"
+    c_txt = "#E6EDF3" if dark else "#0D47A1"
+    c_grid = "#455A64" if dark else "#90A4AE"
+
+    for a in res.get("analogs") or []:
+        ys = [a.get("vals", {}).get(s) for s in slots]
+        ax.plot(x, [v if v is not None else float("nan") for v in ys],
+                color=c_gray, lw=0.6, alpha=0.45)
+    my = [res.get("mean_path", {}).get(s) for s in slots]
+    ax.plot(x, [v if v is not None else float("nan") for v in my],
+            color="#FB8C00", lw=1.6 if dark else 2.2, label="类比日分时均线")
+    ty = [res.get("tvals", {}).get(s) for s in slots]
+    lbl = ("今日实际" if res.get("is_today", True) else
+           f"{str(res.get('today', ''))[5:]} 实际（非今日）")
+    ax.plot(x, [v if v is not None else float("nan") for v in ty],
+            color=c_today, lw=1.8 if dark else 2.6, marker="o",
+            ms=2.5 if dark else 3, label=lbl)
+
+    # 相对类比均线的买卖点
+    for s, act in (res.get("signals") or []):
+        if s not in slots or s not in (res.get("tvals") or {}):
+            continue
+        i, y = slots.index(s), res["tvals"][s]
+        buy = act == "买"
+        ax.scatter([i], [y], marker="^" if buy else "v",
+                   s=80 if dark else 110,
+                   color="#D32F2F" if buy else "#2E7D32",
+                   edgecolors="white", linewidths=1.0, zorder=6)
+        ax.annotate(act, xy=(i, y), xytext=(5, 8 if buy else -12),
+                    textcoords="offset points", fontsize=fs,
+                    fontweight="bold", zorder=7,
+                    color="#D32F2F" if buy else "#2E7D32")
+    # 推断最高点 / 最低点：虚线 + 贴折线标注（与指数走势图同一套算法）
+    _box_fc = "#0B1220" if dark else "#FFFFFF"
+    for _key, _txt, _col, _dy in (("pred_hi_slot", "猜高", "#43A047", 13),
+                                  ("pred_lo_slot", "猜低", "#1E88E5", -15)):
+        _sl = res.get(_key)
+        if _sl in slots:
+            _i = slots.index(_sl)
+            _y = (res.get("mean_path") or {}).get(_sl)
+            ax.axvline(_i, color=_col, ls="--", lw=1.0, zorder=3)
+            if _y is not None:
+                ax.annotate(f"{_txt} {_sl}", xy=(_i, _y), xytext=(0, _dy),
+                            textcoords="offset points", ha="center",
+                            fontsize=max(6, fs - 1), fontweight="bold",
+                            color=_col, zorder=9,
+                            bbox=dict(boxstyle="round,pad=0.15",
+                                      fc=_box_fc, ec=_col, lw=0.6,
+                                      alpha=0.85))
+    # 历史类比日的高/低温时段占比
+    for s, p in (res.get("hi_top") or [])[:2]:
+        if s in slots:
+            ax.annotate(f"高{p}%", xy=(slots.index(s), 1.0),
+                        xycoords=("data", "axes fraction"), ha="center",
+                        va="bottom", fontsize=max(6, fs - 1),
+                        color="#66BB6A" if dark else "#2E7D32", zorder=8)
+    for s, p in (res.get("lo_top") or [])[:2]:
+        if s in slots:
+            ax.annotate(f"低{p}%", xy=(slots.index(s), 0.0),
+                        xycoords=("data", "axes fraction"), ha="center",
+                        va="top", fontsize=max(6, fs - 1),
+                        color="#EF5350" if dark else "#D32F2F", zorder=8)
+
+    ax.axhline(0, color=c_grid, lw=0.6)
+    ax.grid(alpha=0.22 if dark else 0.25, ls=":")
+    ax.set_xticks(x)
+    ax.set_xticklabels(slots, fontsize=max(6, fs - 1),
+                       rotation=30 if dark else 0)
+    ax.set_ylabel("涨跌幅 %", fontsize=fs - 1, color=c_txt)
+    ax.tick_params(labelsize=max(6, fs - 1))
+    if dark:
+        ax.tick_params(colors=c_txt)
+        for sp in ax.spines.values():
+            sp.set_color("#37474F")
+    if title:
+        ax.set_title(title, fontsize=fs + 1, loc="left", color=c_txt)
+    leg = ax.legend(fontsize=max(6, fs - 1), loc="upper left")
+    if dark:
+        leg.get_frame().set_facecolor("#0B1220")
+        leg.get_frame().set_edgecolor("#37474F")
+        for t in leg.get_texts():
+            t.set_color("#E6EDF3")
 
 
-def _analog_from_paths(days, per, vals, top_k=10):
-    """通用：给定历史分时路径，做类比、均值、高低点与买卖点统计。"""
+def stock_intraday_analog(code, top_k=10, scale=30, kind="stock", date=None):
+    """date: 指定历史日期（YYYY-MM-DD）做回溯，None=今日。"""
+    days, per, vals, live = _load_paths(code, scale, kind)
+    return _analog_from_paths(days, per, vals, top_k, live=live, today=date)
+
+
+def _analog_from_paths(days, per, vals, top_k=10, live=None, today=None):
+    """通用：给定历史分时路径，做类比、均值、高低点与买卖点统计。
+
+    today: 指定某历史日期作为「目标日」做回溯；None=今日（盘中优先真实今日）。
+    """
     days = [d for d in days if d in vals]
     if len(days) < 6:
         raise RuntimeError("历史分时样本不足")
-    # 取最后一个「有时点数据」的交易日作为今日：
+    # 取「今日」：优先真实今日（含 5 分钟线补齐的时段）
     # · 盘中（今天只走到 11:30，共 4 根 30 分钟 bar）也必须用今天，
     #   否则会拿上一交易日的完整数据当"今日"，看起来数据莫名其妙齐了
-    # · 仅当最后一根是残 bar（<2 个时点，如非交易日的脏数据）才回退
-    cand = None
-    for d_ in reversed(days[-3:]):
-        if len(vals[d_]) >= 2:
-            cand = d_
-            break
-    today = cand or days[-1]
+    # · 今日完全没数据（未开盘/非交易日）才回退到最近有数据的交易日
+    from datetime import datetime as _dt
+    real_today = _dt.now().strftime("%Y-%m-%d")
+    if today:
+        td = str(today)
+        if td in vals and vals[td]:
+            today = td
+            is_today = False
+        else:
+            raise RuntimeError(f"{td} 没有分时数据（可能非交易日）")
+    elif real_today in vals and vals[real_today]:
+        today = real_today
+        is_today = True
+    else:
+        cand = None
+        for d_ in reversed(days[-3:]):
+            if len(vals[d_]) >= 2:
+                cand = d_
+                break
+        today = cand or days[-1]
+        is_today = today == real_today
     days = [d for d in days if d <= today]
     tvals = vals[today]
     done = [s for s in _SLOTS if s in tvals]
     if not done:
         raise RuntimeError("今日尚无分时数据")
+    # 30 分钟接口会先返回「正在走」的那根（如 09:50 时已有 10:00 这根），单独标注
+    from datetime import datetime as _dt2
+    _now_hm = _dt2.now().strftime("%H:%M")
+    ongoing = [] if not is_today else [s for s in done if s > _now_hm]
 
     scored = []
+    _need = max(1, min(2, len(done)))     # 早盘只有 1 个时段时也允许类比
     for d in days[:-1]:
         v = vals[d]
         common = [s for s in done if s in v]
-        if len(common) < max(2, len(done) // 2):
+        if len(common) < _need:
             continue
         dist = sum(abs(v[s] - tvals[s]) for s in common) / len(common)
         scored.append((dist, d))
@@ -240,6 +435,7 @@ def _analog_from_paths(days, per, vals, top_k=10):
 
     future = [s for s in _SLOTS if s not in done]
     pred_hi_slot = max(mean_path, key=lambda s: mean_path[s]) if mean_path else None
+    pred_lo_slot = min(mean_path, key=lambda s: mean_path[s]) if mean_path else None
     cur_lo = min((tvals[s], s) for s in done)
     cur_hi = max((tvals[s], s) for s in done)
 
@@ -257,10 +453,13 @@ def _analog_from_paths(days, per, vals, top_k=10):
 
     return {
         "today": today, "tvals": tvals, "done": done,
+        "data_date": today, "is_today": is_today, "real_today": real_today,
+        "live": live, "ongoing": ongoing,
         "analogs": analogs, "mean_path": mean_path,
         "hi_top": _top(hi_cnt), "lo_top": _top(lo_cnt),
         "hi_cnt": hi_cnt, "lo_cnt": lo_cnt, "n": len(analogs),
         "future": future, "pred_hi_slot": pred_hi_slot,
+        "pred_lo_slot": pred_lo_slot,
         "cur_hi": cur_hi, "cur_lo": cur_lo,
         "pred_close": mean_path.get("15:00"),
         "pred_hi": max(mean_path.values()) if mean_path else None,
@@ -355,7 +554,7 @@ def sector_bundle(code, top_k=10, top_n=8):
     loaded = []
     for c, n, _m in members:
         try:
-            days, per, vals = _load_paths(c)
+            days, per, vals, _live = _load_paths(c)
         except Exception:
             continue
         ds = [d for d in days if d in vals]
@@ -930,48 +1129,8 @@ def build_stock_analog_tab(parent, win, get_target):
             fig = Figure(figsize=figsize, dpi=100, facecolor="#FFFFFF")
             ax = fig.add_subplot(111)
             ax.set_facecolor("#FFFFFF")
-            x = list(range(len(_SLOTS)))
-            for a in res["analogs"]:
-                ys = [a["vals"].get(s) for s in _SLOTS]
-                ax.plot(x, [y if y is not None else float("nan") for y in ys],
-                        color="#B0BEC5", lw=0.8, alpha=0.6)
-            my = [res["mean_path"].get(s) for s in _SLOTS]
-            ax.plot(x, [y if y is not None else float("nan") for y in my],
-                    color="#FB8C00", lw=2.2, label="类比日分时均线")
-            ty = [res["tvals"].get(s) for s in _SLOTS]
-            ax.plot(x, [y if y is not None else float("nan") for y in ty],
-                    color="#D81B60", lw=2.6, marker="o", ms=3,
-                    label="今日实际")
-            # 相对类比均线的买卖点
-            for s, act in (res.get("signals") or []):
-                if s not in _SLOTS or s not in res["tvals"]:
-                    continue
-                i = _SLOTS.index(s)
-                y = res["tvals"][s]
-                buy = act == "买"
-                ax.scatter([i], [y], marker="^" if buy else "v", s=110,
-                           color="#D32F2F" if buy else "#2E7D32",
-                           edgecolors="white", linewidths=1.2, zorder=6)
-                ax.annotate(act, xy=(i, y),
-                            xytext=(6, 9 if buy else -14),
-                            textcoords="offset points",
-                            fontsize=10, fontweight="bold",
-                            color="#D32F2F" if buy else "#2E7D32")
-            if res["pred_hi_slot"] in _SLOTS:
-                i = _SLOTS.index(res["pred_hi_slot"])
-                ax.axvline(i, color="#43A047", ls="--", lw=1)
-                ax.annotate(f"预测最高点 {res['pred_hi_slot']}",
-                            xy=(i, res["pred_hi"]),
-                            xytext=(4, 8), textcoords="offset points",
-                            fontsize=9, color="#2E7D32")
-            ax.axhline(0, color="#90A4AE", lw=0.8)
-            ax.set_xticks(x)
-            ax.set_xticklabels(_SLOTS, fontsize=8, rotation=0)
-            ax.set_ylabel("涨跌幅 %", fontsize=9)
-            ax.set_title(title, fontsize=10, loc="left", color="#0D47A1")
-            ax.tick_params(labelsize=8)
-            ax.grid(alpha=0.25, ls=":")
-            ax.legend(fontsize=8, loc="upper left")
+            # 与今日计划 ② 图共用同一套画法（灰类比日/橙均线/粉今日/买卖点/高低温）
+            draw_analog_ax(ax, res, title=title)
             fig.tight_layout(pad=0.5)
             canvas = FigureCanvasTkAgg(fig, master=holder)
             canvas.draw()
@@ -1209,9 +1368,24 @@ def build_stock_analog_tab(parent, win, get_target):
                   f"（最低 {s['min']:+.2f}% / 最高 {s['max']:+.2f}%）"))
 
     def _fill_f2(res):
-        lines = [f"📅 {res['today']} 分时类比（30 分钟，{res['n']} 个历史日，"
-                 f"匹配度 {res['match']}%）",
-                 f"已完成时段：{'、'.join(res['done'])}",
+        is_today = res.get("is_today", True)
+        head = (f"📅 数据日 {res['today']}"
+                + ("（今日）" if is_today else "（非今日 · 上一交易日）")
+                + f" 分时类比（30 分钟，{res['n']} 个历史日，"
+                  f"匹配度 {res['match']}%）")
+        lines = [head]
+        if not is_today:
+            lines.append(f"⚠️ 今日（{res.get('real_today')}）30 分钟数据尚未生成"
+                         f"（当日首根 10:00 才出），红线暂为上一交易日走势")
+        _lv = res.get("live") or {}
+        if _lv.get("pct") is not None:
+            lines.append(f"⚡ 今日实时 {_lv['pct']:+.2f}%（{_lv.get('time', '')} · "
+                         f"5 分钟线口径，10:00 后并入 30 分钟图）")
+        _done_txt = '、'.join(res['done'])
+        if res.get("ongoing"):
+            _done_txt += f"（{'、'.join(res['ongoing'])} 进行中）"
+        lines += [
+                 f"已完成时段：{_done_txt}",
                  f"今日当前：最高 {res['cur_hi'][0]:+.2f}%（{res['cur_hi'][1]}）"
                  f" / 最低 {res['cur_lo'][0]:+.2f}%（{res['cur_lo'][1]}）",
                  ""]
@@ -1361,13 +1535,49 @@ def build_stock_analog_tab(parent, win, get_target):
                                              or out["f4"].get("leader"))))
             _fill_stats(out["f2"] or {}, out["f3"])
             _load_etfs()            # 底部 14 只板块 ETF 当日分时（3 列）
-            lbl_status.config(text="更新完成" + ("（" + "/".join(msg) + "）"
-                                                 if msg else ""))
+            import time as _t
+            _f2 = out["f2"] or {}
+            _date_txt = ""
+            if _f2:
+                _date_txt = (f" · 数据日 {_f2.get('data_date', '')}"
+                             + ("（今日）" if _f2.get("is_today") else "（非今日）"))
+            lbl_status.config(text="更新完成"
+                              + _date_txt
+                              + f" · {_t.strftime('%H:%M:%S')}"
+                              + ("（" + "/".join(msg) + "）" if msg else ""))
 
         import threading
         threading.Thread(target=work, daemon=True).start()
 
     btn.config(command=_run)
+    # ⏰ 每 3 分钟自动刷新（仅本 Tab 可见时；正在计算则跳过）
+    _auto_id = [None]
+
+    def _schedule_auto():
+        try:
+            if _auto_id[0]:
+                win.after_cancel(_auto_id[0])
+        except Exception:
+            pass
+        try:
+            if win.winfo_exists():
+                _auto_id[0] = win.after(_AUTO_REFRESH_MS, _auto_tick)
+        except Exception:
+            pass
+
+    def _auto_tick():
+        _auto_id[0] = None
+        try:
+            if not parent.winfo_exists():
+                return
+            if parent.winfo_ismapped() and not state["busy"]:
+                print("[个股涨跌] ⏰ 3分钟自动刷新…", flush=True)
+                _run()
+        except Exception:
+            pass
+        _schedule_auto()
+
+    _schedule_auto()
     # 切到本 Tab 且标的变更时自动刷新
     try:
         nb = parent.nametowidget(parent.winfo_parent())
@@ -1387,6 +1597,12 @@ def build_stock_analog_tab(parent, win, get_target):
 
     def _initial():
         _run()
+
+    # 供外部（Tab 切换）触发立即刷新
+    try:
+        parent._sa_refresh = _run
+    except Exception:
+        pass
 
     win.after(400, _initial)
     return parent

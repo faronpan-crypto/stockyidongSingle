@@ -211,7 +211,9 @@ _KPI_HELP = {
         "  高潮：只减不加\n"
         "  分歧：低吸不追高\n"
         "  退潮：空仓，等下一个冰点\n\n"
-        "【⚠ 警示】落在“冰点/退潮/亢奋”时标 ⚠。"),
+        "【⚠ 警示】落在“冰点/退潮/亢奋”时标 ⚠。\n\n"
+        "【延伸】点本页右上「📖 情绪周期」，看赚钱效应/亏钱效应循环与\n"
+        "四类情绪指标（涨停家数、连板高度与晋级率、炸板率、昨日涨停股今日表现）。"),
     "main": (
         "主线板块",
         "【是什么】当日涨幅第一的行业板块，副标题给涨幅。\n\n"
@@ -389,8 +391,12 @@ def _show_kpi_help(win, key):
               relief="flat", font=("", 11), padx=18, pady=3).pack(pady=(0, 8))
 
 
-def _show_text_dialog(win, title, body, size="720x560"):
-    """通用「可滚动 / 可选中复制」的说明窗口"""
+def _show_text_dialog(win, title, body, size="720x560",
+                      font_size=11, adjustable=False):
+    """通用「可滚动 / 可选中复制」的说明窗口
+
+    adjustable=True 时底部带 A- / A+ 字号调节（默认字号由 font_size 指定）
+    """
     try:
         d = tk.Toplevel(win)
     except Exception:
@@ -406,8 +412,9 @@ def _show_text_dialog(win, title, body, size="720x560"):
              anchor="w", padx=12, pady=8).pack(fill=tk.X)
     wrap = tk.Frame(d, bg=_BG)
     wrap.pack(fill=tk.BOTH, expand=True, padx=8, pady=(8, 4))
-    txt = tk.Text(wrap, bg=_PANEL, fg=_FG, bd=0, font=("", 11), wrap="word",
-                  padx=12, pady=10, spacing3=2)
+    _fs = {"v": font_size}
+    txt = tk.Text(wrap, bg=_PANEL, fg=_FG, bd=0, font=("", _fs["v"]),
+                  wrap="word", padx=12, pady=10, spacing3=2)
     sb = ttk.Scrollbar(wrap, orient="vertical", command=txt.yview)
     txt.configure(yscrollcommand=sb.set)
     sb.pack(side=tk.RIGHT, fill=tk.Y)
@@ -415,8 +422,27 @@ def _show_text_dialog(win, title, body, size="720x560"):
     txt.insert("end", body)
     txt.insert("end", "\n\n（窗口可拖动/放大；文字可选中复制）\n")
     txt.configure(state="disabled")
-    tk.Button(d, text="关闭", command=d.destroy, bg=_CARD, fg=_FG,
-              relief="flat", font=("", 11), padx=18, pady=3).pack(pady=(0, 8))
+
+    bottom = tk.Frame(d, bg=_BG)
+    bottom.pack(fill=tk.X, pady=(0, 8))
+    if adjustable:
+        fs_lbl = tk.Label(bottom, text=f"字号 {_fs['v']}", bg=_BG, fg=_DIM,
+                          font=("", 11))
+
+        def _zoom(delta):
+            _fs["v"] = max(9, min(34, _fs["v"] + delta))
+            txt.configure(font=("", _fs["v"]))
+            fs_lbl.config(text=f"字号 {_fs['v']}")
+
+        for _t, _d, _cmd in (("A-", -1, lambda: _zoom(-1)),
+                             ("A+", 1, lambda: _zoom(1))):
+            tk.Button(bottom, text=_t, command=_cmd, bg=_CARD, fg=_FG,
+                      relief="flat", font=("", 11, "bold"),
+                      padx=12, pady=2).pack(side=tk.LEFT, padx=(8, 4))
+        fs_lbl.pack(side=tk.LEFT, padx=4)
+    tk.Button(bottom, text="关闭", command=d.destroy, bg=_CARD, fg=_FG,
+              relief="flat", font=("", 11), padx=18,
+              pady=3).pack(side=tk.RIGHT, padx=10)
     return d
 
 
@@ -518,6 +544,327 @@ _CLIMATE_HELP = """【情绪气候分怎么算】
 在图上选择任意交易日，可直接看到：当日温度/阶段/建议仓位，以及
 若当时按规则加减仓，后面 1/3/5 日的实际涨跌（少亏或多赚多少）。
 """
+
+
+_CLIMATE_PROXY_HELP = """【什么是「代理温度」】
+
+一、为什么叫「代理」
+① 那栏的「真实情绪分」需要当日全市场涨跌家数、涨停数、成交额等实时数据，
+这些数据没有历史接口，回溯不了。所以 ② 图用一套能逐日复算的公式去「代理」
+它，阈值与真实分一致，用来验证「冰点加仓 / 过热减仓」在历史上到底有没有效。
+
+二、代理温度怎么算（0~100）
+代理温度 = 0.55 × 6060广度%
+         + 0.25 × (50 + 乖离 z × 18)
+         + 0.20 × (50 + 上证当日涨跌% × 10)
+结果截断到 0~100。三个因子含义：
+
+· 6060广度%（占 55%，主力项）
+  行业 + 宽基指数里「站上 MA20」的占比 —— 有多少板块真的在涨。
+
+· 乖离 z（占 25%）
+  6060 平均乖离相对最近 20 日的 z 值（标准化），
+  衡量「偏离常态多少」：z = +2 表示明显过热，z = -2 表示明显超跌。
+
+· 上证当日涨跌%（占 20%）
+  当日涨跌幅 × 10 再居中到 50 分，代表指数当天的直接温度。
+
+三、图上怎么看
+· 橙色细线 = 代理温度（逐日）
+· 金色实线 = 5 日均温（短期情绪方向）
+· 青色虚线 = 20 日均温（中期基线）
+· ≤28 青色带 = 冰点区   → 试错加仓 10%~20%
+· ≥78 红色带 = 过热区   → 减到 3 成
+· ❄ 冰点  ★ 奇迹日  ▲ 过热  ◇ 缩量回调  ▼ 大亏损日
+顶部统计行的意思：例如「冰点 18 次，次日胜率 63%，均 +0.36%」，
+就是把每个 ❄ 命中日之后 +1/+3/+5 日的表现汇总，用来看规则的历史胜率。
+在图上点选任意一天，会显示当日温度/阶段/建议仓位，以及当时按规则加减仓后
+1/3/5 日的实际涨跌（少亏或多赚多少）。
+
+四、两个注意点
+1) 代理温度 ≠ 今日真实情绪分。
+   同一张图上「今日 60 分」是真实分，「最新 59」是代理分，两者接近但不会完全相等。
+2) 代理分里的 6060 广度、乖离都来自存档的 pool 序列，
+   若某天存档缺失，该因子按 50 中性值代入，那天温度会偏向中性，别单看某一天。
+"""
+
+
+_EMOTION_CYCLE_HELP = """【情绪周期 · 功能说明】
+
+这条内容来自短线交易的「情绪周期」认知框架（游资“涅槃重升”的三个观点），
+核心一句话：退潮期别乱抄底，等待才是最高级的应对。
+
+────────────────────────────────
+一、看清赚钱效应与亏钱效应的循环
+────────────────────────────────
+短线不是预测涨跌，而是紧跟赚钱效应。
+多数人亏得最惨的，往往不是大跌那天，而是——
+赚钱效应已经退去、亏钱效应已经起来，自己却没察觉，还留在里面。
+所以本工具的「情绪温度 / 阶段 / 加减仓建议」，看的正是赚钱效应的强弱，
+而不是指数涨跌。
+
+────────────────────────────────
+二、退潮期逆着情绪做，必遭反噬
+────────────────────────────────
+退潮时越赌「到底了」、越赌马上涨回来，亏得越狠。
+因为退潮期恐惧比乐观跑得快：
+· 你以为的便宜，是别人已经不要的；
+· 你以为的机会，是退潮时露出来的礁石。
+
+────────────────────────────────
+三、等待是最高级的应对
+────────────────────────────────
+多数时间好好活着，等那大约三成的确定性行情。
+难的不是看懂，是看懂之后管不管得住那颗闲不住的心。
+一句话：会冲的是聪明人，会停的才是能活得久的人。
+市场热闹时跟大方向走，冷清时安安静静待着。
+
+────────────────────────────────
+四、判断涨潮 / 退潮：四类情绪指标
+────────────────────────────────
+判断情绪周期，主要看赚钱效应与亏钱效应的强弱变化，
+不看指数涨跌。常用指标分四类：
+
+1) 涨停家数与跌停家数（最直观的温度计）
+   涨停多、跌停少 → 赚钱效应在扩散；
+   跌停增多、涨停减少 → 退潮信号。
+   ⚠ 重点看趋势变化，单日数字意义不大。
+
+2) 连板高度与晋级率
+   市场最高连板几板、次日能否晋级，反映资金敢不敢接力。
+   高度被压缩（如 7 板掉到 3 板）→ 情绪在退；
+   晋级率低 → 接力资金在撤。
+
+3) 炸板率与封板质量
+   涨停被打开比例高 → 抛压大、承接弱。
+   同样数量的涨停，一字板与反复炸板含义完全不同。
+
+4) 昨日涨停股今日表现（最能验证真实赚钱效应）
+   昨天涨停的票今天平均涨幅为正、红盘比例高 → 打板资金还在赚钱；
+   大面积低开走弱 → 赚钱效应已经断了。
+
+辅助参考：两市成交额变化、龙头股走势（龙头先死往往是退潮前兆）、
+板块轮动的持续天数。
+
+关键提醒：这些指标要组合看、看趋势，单看任何一个都容易误判；
+而且它们是滞后的「确认工具」，不是「预测工具」——
+只能帮你确认现在处在哪个阶段，不能告诉你明天会怎样。
+
+────────────────────────────────
+五、前提说明
+────────────────────────────────
+视频开头就强调：25 岁做到过亿是极少数人的结果，跟天赋、时代都分不开，
+不代表谁都能复制。这里讲的是认知框架，不是可复制的收益承诺。
+
+提示：本页图表里的「情绪温度 / 阶段 / 建议仓位」就是把这套框架量化，
+配合 ❄冰点、▲过热、★奇迹日 等标记，用历史数据回看规则是否有效。
+"""
+
+
+# ── 🎛 方向盘总控台：仓位方向盘数据提供者（由 build_position_tab 注册） ──
+_POS_ROWS_PROVIDER = None
+_POS_HIST_PROVIDER = None
+
+
+def register_position_rows_provider(fn):
+    """注册「历史情绪温度 → 仓位方向盘 rows」提供者"""
+    global _POS_ROWS_PROVIDER
+    _POS_ROWS_PROVIDER = fn
+
+
+def register_position_hist_provider(fn):
+    """注册「历史情绪温度原始结构」提供者（底部图直接复用同款画法）"""
+    global _POS_HIST_PROVIDER
+    _POS_HIST_PROVIDER = fn
+
+
+def position_wheel_rows():
+    """方向盘总控台取仓位方向盘数据；未打开过操盘计划时返回 None"""
+    fn = _POS_ROWS_PROVIDER
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception as e:  # noqa: BLE001
+        print(f"[方向盘总控台] 仓位数据失败: {e}", flush=True)
+        return None
+
+
+def position_wheel_hist():
+    """方向盘总控台取「历史情绪温度」原始结构；没有则返回 None"""
+    fn = _POS_HIST_PROVIDER
+    if fn is None:
+        return None
+    try:
+        return fn()
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ── 操盘快照 / 量化指标：供「全市场驾驶舱方向盘」「量化方向盘」取数 ──
+_SNAP_PROVIDER = None
+_QUANT_PROVIDER = None
+
+
+def register_snap_provider(fn):
+    global _SNAP_PROVIDER
+    _SNAP_PROVIDER = fn
+
+
+def register_quant_metrics_provider(fn):
+    global _QUANT_PROVIDER
+    _QUANT_PROVIDER = fn
+
+
+def latest_caopan_snap():
+    """最近一份操盘快照：优先当日 provider，其次最近存档"""
+    fn = _SNAP_PROVIDER
+    if fn is not None:
+        try:
+            s = fn()
+            if s:
+                return s
+        except Exception:
+            pass
+    try:
+        try:
+            from ui import tab_caopan as _tcp
+        except ImportError:
+            from src.ui import tab_caopan as _tcp
+        ds = _tcp.list_archives()
+        if ds:
+            return _tcp.load_archive(ds[-1])
+    except Exception:
+        pass
+    return None
+
+
+def quant_metrics():
+    """量化方向盘指标包（宽基 20/60 日、广度、量能、波动、风格、集中度）"""
+    fn = _QUANT_PROVIDER
+    if fn is None:
+        return {}
+    try:
+        return fn() or {}
+    except Exception as e:  # noqa: BLE001
+        print(f"[方向盘总控台] 量化指标失败: {e}", flush=True)
+        return {}
+
+
+def draw_climate_hist(ax, hist, dark=True, fs=9, sel_i=None):
+    """「② 历史情绪温度（代理分）」同款画法 —— 仓位方向盘直接复用，更清晰
+
+    hist = _climate_history(snap) 的返回结构；sel_i = 选中日序号（竖线联动）
+    """
+    import numpy as _np
+    if not hist or not hist.get("dates"):
+        return False
+    bg = "#0b1220" if dark else "#F5FAFF"
+    fg = "#e6edf3" if dark else "#102030"
+    card = "#16233a" if dark else "#D6E9FA"
+    panel = "#111a2b" if dark else "#FFFFFF"
+    dim = "#8b949e" if dark else "#54687C"
+    gold = _GOLD if dark else "#A8620A"
+    cy = _CYAN if dark else "#1E88E5"
+    rd = _RED if dark else "#D32F2F"
+    dates = [str(d)[:10] for d in hist["dates"]]
+    sc = [float(v) for v in hist["score"]]
+    n = len(sc)
+    x = _np.arange(n)
+    fs = max(7, int(fs))
+    ax.set_facecolor(panel)
+    for sp in ax.spines.values():
+        sp.set_color("#30363d" if dark else "#C7DCEF")
+    ax.tick_params(colors=dim, labelsize=max(7, fs - 2))
+    ax.grid(True, alpha=0.10, color=dim, lw=0.5)
+
+    ax.axhspan(0, 28, color=cy, alpha=0.10, zorder=0)
+    ax.axhspan(78, 100, color=rd, alpha=0.10, zorder=0)
+    ax.axhline(28, color=cy, lw=1.0, ls="--", alpha=0.85, zorder=1)
+    ax.axhline(78, color=rd, lw=1.0, ls="--", alpha=0.85, zorder=1)
+    ax.axhline(50, color=dim, lw=0.6, ls=":", alpha=0.5, zorder=1)
+
+    ma5 = [float(_np.mean(sc[max(0, i - 4):i + 1])) for i in range(n)]
+    ma20 = [float(_np.mean(sc[max(0, i - 19):i + 1])) for i in range(n)]
+    ax.plot(x, sc, color="#FF8A65" if dark else "#EF6C00", lw=1.2,
+            alpha=0.95, zorder=3, label="代理温度")
+    ax.plot(x, ma5, color=gold, lw=1.7, zorder=4, label="5 日均温")
+    ax.plot(x, ma20, color=cy, lw=1.2, alpha=0.6, ls="--", zorder=2,
+            label="20 日均温")
+    ax.set_ylim(-16, 126)
+    ax.set_xlim(-1.5, n + 4)
+
+    def _mk(i, color, mk, ms, lbl, up=True, dys=22):
+        ax.axvline(i, color=color, lw=0.7, alpha=0.28, ls=":", zorder=1)
+        ax.plot(i, sc[i], mk, ms=ms, color=color, zorder=7, mec=bg, mew=0.8)
+        if lbl:
+            off = dys if up else -dys
+            ax.annotate(lbl, (i, sc[i]), textcoords="offset points",
+                        xytext=(0, off), ha="center",
+                        va="bottom" if up else "top",
+                        fontsize=max(7, fs - 1), color=color,
+                        fontweight="bold", zorder=8,
+                        bbox=dict(boxstyle="round,pad=0.18", fc=card,
+                                  ec=color, alpha=0.92, lw=0.6))
+
+    for j, i in enumerate((hist.get("ice") or [])[-6:]):
+        _mk(i, cy, "v", 10, f"❄{dates[i][5:]}", up=False,
+            dys=20 + (j % 2) * 22)
+    for j, i in enumerate((hist.get("heat") or [])[-4:]):
+        _mk(i, rd, "^", 11, f"▲{dates[i][5:]}", up=True,
+            dys=20 + (j % 2) * 22)
+    for i in (hist.get("miracle") or []):
+        _mk(i, gold, "*", 18, f"★{dates[i][5:]}", up=True, dys=34)
+    for i in (hist.get("cold") or []):
+        ax.plot(i, sc[i], "D", ms=5.5, mfc="none",
+                mec="#90A4AE" if dark else "#607D8B", mew=1.1, zorder=5)
+    for i in (hist.get("crash") or []):
+        ax.plot(i, max(3, sc[i] - 7), "v", ms=6, color="#78909C", zorder=5)
+
+    ax.text(0.985, 0.97, f"最新 {sc[-1]:.0f}", transform=ax.transAxes,
+            ha="right", va="top", fontsize=max(8, fs), color=gold,
+            fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.2", fc=card, ec=gold, alpha=0.9))
+    if sel_i is not None and 0 <= int(sel_i) < n:
+        j = int(sel_i)
+        ax.axvspan(j - 0.5, j + 0.5, color=gold, alpha=0.14, zorder=1)
+        ax.axvline(j, color=gold, lw=1.4, alpha=0.9, zorder=6)
+        near_r = j > n - 6          # 靠右端时标签往左上放，避免压住右下角文字
+        ax.annotate(f"{dates[j]}  {sc[j]:.0f} 分", (j, sc[j]),
+                    textcoords="offset points",
+                    xytext=(-14, 26) if near_r else (0, -36),
+                    ha="right" if near_r else "center",
+                    fontsize=max(7, fs - 1), color=bg, fontweight="bold",
+                    bbox=dict(boxstyle="round,pad=0.2", fc=gold, ec=gold,
+                              alpha=0.95),
+                    arrowprops=dict(arrowstyle="-", color=gold, lw=0.8))
+
+    step = max(1, n // 12)
+    ax.set_xticks(list(range(0, n, step)))
+    ax.set_xticklabels([dates[k][5:] for k in range(0, n, step)],
+                       rotation=0, fontsize=max(7, fs - 2))
+    ax.legend(loc="lower left", fontsize=max(7, fs - 2), ncol=3,
+              framealpha=0.35, labelcolor=fg, facecolor=panel,
+              edgecolor="#30363d" if dark else "#C7DCEF")
+    i_s = hist.get("ice_stats") or {}
+    h_s = hist.get("heat_stats") or {}
+    m_s = hist.get("miracle_stats") or {}
+    if i_s and h_s and m_s:
+        ax.text(0.985, 0.02,
+                f"冰点 {i_s.get('n', 0)} 次：次日胜率 {i_s.get('win1', 0):.0f}%，"
+                f"均 {i_s.get('avg1', 0):+.2f}%   ｜   过热 {h_s.get('n', 0)} 次："
+                f"次日胜率 {h_s.get('win1', 0):.0f}%，均 {h_s.get('avg1', 0):+.2f}%",
+                transform=ax.transAxes, fontsize=max(6, fs - 2), ha="right",
+                va="bottom", color=fg, fontweight="bold",
+                bbox=dict(boxstyle="round,pad=0.22", fc=card, ec=gold,
+                          alpha=0.9))
+    ax.text(0.985, 0.72, "过热区 ≥78 → 减仓", transform=ax.transAxes,
+            ha="right", fontsize=max(6, fs - 2), color=rd, fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.16", fc=card, ec=rd, alpha=0.75))
+    ax.text(0.985, 0.30, "冰点区 ≤28 → 试错加仓", transform=ax.transAxes,
+            ha="right", fontsize=max(6, fs - 2), color=cy, fontweight="bold",
+            bbox=dict(boxstyle="round,pad=0.16", fc=card, ec=cy, alpha=0.75))
+    return True
 
 
 def _climate_history(snap):
@@ -642,6 +989,713 @@ def _stage_of(score):
     return "⑥ 过热", "减到三成，防退潮（次日易冲高回落）", "#EF5350"
 
 
+_POSITION_HELP = """【仓位管理 · 交易体系说明】
+
+内容来自对游资“校长”交易体系的解析：以仓位风控守住本金，靠时间实现复利。
+
+────────────────────────────────
+一、仓位决定长期胜负（00:00）
+────────────────────────────────
+身边常有人某一年赚得极多，但几年下来却被稳健交易者反超。
+问题不在前期赚得少，而在守不住利润。
+顶尖游资在下跌通道里同样频繁操作、也有单笔亏损，但资金曲线能持续走高，
+关键就是仓位控制：
+· 仓位轻时，亏损只是小伤，市场一反弹就迅速回本；
+· 遇到大波段，反而能从容吃满。
+
+────────────────────────────────
+二、控制回撤才能复利（00:25）
+────────────────────────────────
+要长期复利，首要前提是避免市值大幅回落，而唯一途径就是控制仓位。
+高手与普通人的差距不在单笔赚多少，而在单笔亏多少、亏不亏得起。
+普通交易者赢在爆发力，职业高手赢在不回吐：
+爆发力决定赚钱速度，不回吐决定在市场上存活的时间。
+
+────────────────────────────────
+三、职业高手怎么守住利润（01:17）
+────────────────────────────────
+顶尖交易者风控极严，回撤很少超过 3%。
+· 回撤平滑：浮亏控制在极小范围内，账户曲线平稳，偶有小坑也能迅速填平。
+· 避免大幅回吐：普通投资者赚三个月，常在一周内回吐一半，
+  根源就是缺乏严格的仓位纪律。
+
+────────────────────────────────
+四、仓位失控的代价（01:57）
+────────────────────────────────
+股票市场犯错尚有纠错机会，带杠杆的品种一次致命错误就可能全盘归零。
+很多人积累利润后盲目放大仓位，行情一反转便前功尽弃。
+对高杠杆保持敬畏：宁愿低回撤慢慢滚雪球，也不把命运压在单次对赌上。
+
+────────────────────────────────
+五、四步构建交易体系（02:37）
+────────────────────────────────
+账户市值增长与短期行情无关，与时间强相关，时间越长复利越明显：
+1) 定方向：以龙头标的确立整体风向。
+2) 选战场：依托主线题材筛选核心机会。
+3) 管进退：根据市场情绪周期决定买卖节点。
+4) 保仓位：严格控仓守住本金，靠时间沉淀复利。
+
+────────────────────────────────
+六、防守仓位决定走多远（03:12）
+────────────────────────────────
+买是进攻，卖是防守，仓位是生命线：
+进攻决定能冲多高，防守与保命决定能走多远。
+大多数人一生都在研究「买什么」，却极少研究如何防守与守住利润。
+方向错误时，频繁操作只会加速亏损——
+在纠结买什么之前，先确保仓位处于可控范围。
+
+────────────────────────────────
+七、守住本金，等待复利（03:37）
+────────────────────────────────
+控制住仓位，才能真正控制住风险。守住本金才有以后，活下来才有复利。
+短线交易的终极智慧不是单次暴利，而是在不确定性中做好风控，
+让账户活得足够久，最终由时间兑现长期价值。
+
+────────────────────────────────
+八、本页仓位是怎么算出来的（引用「气候情绪 → 历史回望」这张图）
+────────────────────────────────
+1) 取情绪温度
+   优先用①「当日情绪气候（真实情绪分）」；没有当日数据时用②「历史情绪温度」
+   里最后一根代理温度。两套分同阈值（0~100）。
+2) 温度 → 13 档表（③ 那张表）→ 基础仓位
+   0-8 空仓 / 9-16 空仓 / 17-24 试错≤10% / 25-32 轻仓20% / 33-40 三成
+   41-48 四成 / 49-56 五成 / 57-64 六成 / 65-72 七成 / 73-80 七成(不追高)
+   81-88 降至五成 / 89-95 三成 / 96-100 两成
+3) 当日事件修正（用②图上的标记，命中最新一根才算）
+   ❄ 冰点      → +10%（试错加仓）
+   ★ 奇迹日    → +10%（放量反包，资金回流）
+   ▲ 过热      → −20%（≥78 分或乖离 z≥2）
+   ◇ 缩量回调  → −10%
+   ▼ 大亏损日  → −10%（当日 ≤−2%）
+4) 截断到 0~90%，再由单笔风险约束细分
+   单笔 ≤ 总仓位 1/3；单笔亏损 ≤ 账户 2%；回撤 3% 仓位减半。
+5) 页面同时给出「代理温度对应的档位」作对照，两者差太多说明
+   真实分与代理分口径不一致（例如广度缺数据），此时以真实分为主。
+
+────────────────────────────────
+九、本页怎么用
+────────────────────────────────
+· 上方大数字 = 由上面这张图（情绪温度 13 档 + 当日事件）推断的建议总仓位；
+· 刻度条 = 仓位档位（空仓试错 / 轻仓 / 中性 / 进攻 / 重仓）；
+· 计算器 = 账户 × 单笔风险% ÷ 止损距离%，算出单笔该下多少；
+· 右侧 = 回撤纪律与「今天该出手还是等」的清单。
+记住：指标是滞后确认工具，仓位纪律才是你能提前控制的唯一变量。
+"""
+
+
+def build_position_tab(parent, get_analysis, get_snap, win=None):
+    """💰 仓位 Tab：建议总仓位 + 档位刻度 + 单笔仓位计算器 + 回撤纪律 + 体系说明"""
+    fr = tk.Frame(parent, bg=_BG)
+    head = tk.Frame(fr, bg=_BG)
+    head.pack(fill=tk.X, padx=10, pady=(10, 2))
+
+    lb_big = tk.Label(head, text="💰 建议总仓位：--", bg=_BG, fg=_GOLD,
+                      font=("", 22, "bold"))
+    lb_big.pack(side=tk.LEFT)
+    lb_tag = tk.Label(head, text="", bg=_BG, fg=_DIM, font=("", 13, "bold"))
+    lb_tag.pack(side=tk.LEFT, padx=12)
+
+    def _open_help():
+        _show_text_dialog(win or fr.winfo_toplevel(),
+                          "📖 仓位管理 · 交易体系说明",
+                          _POSITION_HELP, size="820x660",
+                          font_size=15, adjustable=True)
+
+    def _build_wheel_rows():
+        """历史情绪温度 → 仓位方向盘 rows（本页按钮 + 方向盘总控台共用）"""
+        snap = get_snap()
+        try:
+            hist = _climate_history(snap) or {}
+        except Exception as e:  # noqa: BLE001
+            print(f"[仓位方向盘] 历史情绪温度失败: {e}", flush=True)
+            hist = {}
+        sc = hist.get("score")
+        if sc is None or len(sc) < 2:
+            return None
+        dates = [str(d)[:10] for d in (hist.get("dates") or [])]
+        ab = hist.get("ab")
+        closes = hist.get("close")
+        ev = {}
+        for _key, _lbl in (("ice", "❄冰点"), ("miracle", "★奇迹日"),
+                           ("heat", "▲过热"), ("cold", "◇缩量"),
+                           ("crash", "▼大亏")):
+            try:
+                for _i in hist.get(_key) or []:
+                    ev.setdefault(int(_i), []).append(_lbl)
+            except Exception:  # noqa: BLE001
+                pass
+        rows = []
+        for i in range(len(sc)):
+            a = None
+            try:
+                if ab is not None and i < len(ab) and ab[i] == ab[i]:
+                    a = float(ab[i])
+            except Exception:  # noqa: BLE001
+                a = None
+            c = None
+            try:
+                if closes is not None and i < len(closes):
+                    c = float(closes[i])
+            except Exception:  # noqa: BLE001
+                c = None
+            rows.append({
+                "date": dates[i] if i < len(dates) else f"第{i + 1}天",
+                "temp": float(sc[i]),
+                "ab": a,
+                "close": c,
+                "pct": _hist_pct(hist, i),
+                "events": ev.get(i, []),
+            })
+        return rows
+
+    def _open_wheel():
+        """🎡 仓位方向盘：驾驶舱（山路 + 方向盘 + 筹码/现金）+ 情绪温度图（点日期联动）"""
+        root = win or fr.winfo_toplevel()
+        rows = _build_wheel_rows()
+        if not rows:
+            _show_text_dialog(root, "🎡 仓位方向盘",
+                              "暂无历史情绪温度数据（需指数日线 ≥30 根 + 6060 池序列）。\n"
+                              "请先在操盘计划里点「重算」拉取当日数据后重试。",
+                              size="640x320", font_size=13, adjustable=True)
+            return
+        try:
+            from ui.position_wheel import open_position_wheel
+        except ImportError:
+            from src.ui.position_wheel import open_position_wheel
+        hist = None
+        try:
+            hist = _climate_history(get_snap() or {})
+        except Exception:  # noqa: BLE001
+            hist = None
+        open_position_wheel(root, rows, hist=hist)
+
+    _HIST_PROVIDERS = []
+
+    def _build_wheel_hist():
+        """方向盘总控台用：操盘计划的历史情绪温度原始结构（底部图同款画法）"""
+        try:
+            return _climate_history(get_snap() or {})
+        except Exception:  # noqa: BLE001
+            return None
+
+    register_position_rows_provider(_build_wheel_rows)
+    register_position_hist_provider(_build_wheel_hist)
+    register_snap_provider(get_snap)
+
+    tk.Button(head, text="📖 交易体系说明", bg=_CARD, fg=_CYAN, relief="flat",
+              font=("", 11, "bold"), padx=12,
+              command=_open_help).pack(side=tk.RIGHT, padx=(0, 10))
+    tk.Button(head, text="🎡 仓位方向盘", bg="#1b3a5c", fg=_CYAN, relief="flat",
+              font=("", 11, "bold"), padx=12,
+              command=_open_wheel).pack(side=tk.RIGHT, padx=(0, 10))
+
+    bar = tk.Canvas(fr, height=58, bg=_BG, highlightthickness=0)
+    bar.pack(fill=tk.X, padx=10, pady=(4, 6))
+
+    # ── 🌦 气候情绪（代理温度）→ 仓位：图上标关键日期的应持仓位 ──
+    from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
+    from matplotlib.figure import Figure
+
+    mood_fr = tk.Frame(fr, bg=_PANEL, height=334)
+    mood_fr.pack(fill=tk.X, padx=10)
+    mood_fr.pack_propagate(False)
+    fig_m = Figure(figsize=(13.2, 3.3), dpi=100, facecolor=_BG)
+    mood_cv = FigureCanvasTkAgg(fig_m, master=mood_fr)
+    mood_cv.get_tk_widget().pack(fill=tk.BOTH, expand=True)
+    ax_m = fig_m.add_subplot(111)
+    fig_m.subplots_adjust(left=0.048, right=0.992, top=0.89, bottom=0.135)
+
+    lb_mood = tk.Label(fr, text="⏳ 情绪温度 → 建议仓位：等待数据…",
+                       bg=_BG, fg=_DIM, font=("", 15, "bold"),
+                       anchor="w", justify="left")
+    lb_mood.pack(fill=tk.X, padx=12, pady=(3, 3))
+
+    info = tk.Label(fr, text="⏳ 等待数据（先点「重算」拉取当日数据）…",
+                    bg=_PANEL, fg=_FG, justify="left", anchor="w",
+                    font=("", 12), padx=12, pady=8)
+    info.pack(fill=tk.X, padx=10)
+
+    mid = tk.Frame(fr, bg=_BG)
+    mid.pack(fill=tk.BOTH, expand=True, padx=10, pady=8)
+    mid.columnconfigure(0, weight=1, uniform="m")
+    mid.columnconfigure(1, weight=1, uniform="m")
+    mid.rowconfigure(0, weight=1)
+
+    _state_pct = {"v": 60}
+
+    # ── 左：单笔仓位计算器 ──
+    lf = tk.LabelFrame(mid, text="🧮 单笔仓位计算器", bg=_PANEL, fg=_BLUE,
+                       font=("", 12, "bold"), bd=1, relief="solid")
+    lf.grid(row=0, column=0, sticky="nsew", padx=(0, 6))
+    frm = tk.Frame(lf, bg=_PANEL)
+    frm.pack(fill=tk.X, padx=10, pady=8)
+    vars_ = {}
+    for i, (k, lbl, dv) in enumerate((
+            ("acct", "账户总资金（万元）", "100"),
+            ("risk", "单笔可亏（%账户）", "2"),
+            ("sl", "止损距离（%）", "8"),
+            ("px", "股价（元）", "10"))):
+        tk.Label(frm, text=lbl, bg=_PANEL, fg=_FG,
+                 font=("", 12)).grid(row=i, column=0, sticky="w", pady=3)
+        v = tk.StringVar(value=dv)
+        tk.Entry(frm, textvariable=v, width=10, font=("", 12), bg="#0d1117",
+                 fg=_FG, insertbackground=_FG, relief="solid",
+                 bd=1).grid(row=i, column=1, sticky="w", padx=10)
+        vars_[k] = v
+    out = tk.Label(lf, text="", bg=_PANEL, fg=_FG, justify="left", anchor="w",
+                   font=("", 12), padx=10, pady=8)
+    out.pack(fill="x")
+
+    def _calc(*_a):
+        try:
+            acct = float(vars_["acct"].get()) * 1e4      # 元
+            risk = float(vars_["risk"].get()) / 100
+            sl = max(0.1, float(vars_["sl"].get()) / 100)
+            px = max(0.01, float(vars_["px"].get()))
+        except Exception:
+            out.config(text="⚠️ 请输入数字", fg=_ORANGE)
+            return
+        amt = acct * risk / sl                      # 风险预算 ÷ 止损距离
+        ratio = amt / acct * 100
+        cap = _state_pct["v"] / 3.0                 # 单笔 ≤ 总仓位 1/3
+        capped = False
+        if ratio > cap:
+            ratio = cap
+            amt = acct * cap / 100
+            capped = True
+        shares = int(amt / px / 100) * 100
+        out.config(
+            fg=_FG,
+            text=(f"风险预算：{acct * risk / 1e4:.2f} 万（账户 {risk * 100:.1f}%）\n"
+                  f"单笔金额：{amt / 1e4:.2f} 万 → 占比 {ratio:.1f}%"
+                  + ("（已按「总仓位1/3」封顶）" if capped else "") + "\n"
+                  f"可买：{shares} 股（{shares // 100} 手）· 止损亏损约 "
+                  f"{shares * px * sl / 1e4:.2f} 万\n"
+                  f"公式：仓位 = 账户 × 单笔风险% ÷ 止损距离%"))
+
+    for _v in vars_.values():
+        _v.trace_add("write", lambda *_a: _calc())
+    tk.Button(lf, text="重新计算", command=_calc, bg=_CARD, fg=_FG,
+              relief="flat", font=("", 11, "bold"), padx=14,
+              pady=2).pack(anchor="w", padx=10, pady=(0, 10))
+
+    # ── 右：回撤纪律 / 等待清单 ──
+    rf = tk.LabelFrame(mid, text="🛡 回撤纪律 / 今天该不该出手", bg=_PANEL,
+                       fg=_ORANGE, font=("", 12, "bold"), bd=1, relief="solid")
+    rf.grid(row=0, column=1, sticky="nsew", padx=(6, 0))
+    rule = tk.Text(rf, bg=_PANEL, fg=_FG, bd=0, wrap="word", font=("", 12),
+                   padx=10, pady=8, height=14, insertwidth=0, cursor="arrow")
+    rule.pack(fill=tk.BOTH, expand=True)
+    rule.tag_configure("h", font=("", 13, "bold"), foreground=_GOLD)
+    rule.tag_configure("warn", font=("", 12, "bold"), foreground=_RED)
+    rule.tag_configure("ok", font=("", 12, "bold"), foreground=_GREEN)
+    rule.tag_configure("dim", font=("", 11), foreground=_DIM)
+
+    def _draw_bar(pct):
+        bar.delete("all")
+        w = max(bar.winfo_width(), 640)
+        x0, x1 = 18, w - 18
+        segs = ((0, 20, "#455A64", "空仓/试错 0-20%"),
+                (20, 40, "#1E88A8", "轻仓 20-40%"),
+                (40, 60, "#8D6E00", "中性 40-60%"),
+                (60, 80, "#B26500", "进攻 60-80%"),
+                (80, 100, "#8E2F2F", "重仓 80-100%"))
+        for a, b, c, t in segs:
+            xa = x0 + (x1 - x0) * a / 100.0
+            xb = x0 + (x1 - x0) * b / 100.0
+            bar.create_rectangle(xa, 12, xb, 32, fill=c, outline=_BG)
+            bar.create_text((xa + xb) / 2, 44, text=t, fill=_DIM,
+                            font=("", 9))
+        p = max(0, min(100, float(pct or 0)))
+        xp = x0 + (x1 - x0) * p / 100.0
+        bar.create_polygon(xp, 8, xp - 8, 0, xp + 8, 0, fill=_RED,
+                           outline=_FG)
+
+    bar.bind("<Configure>", lambda _e: _draw_bar(_state_pct["v"]))
+
+    def _advice(pct):
+        if pct >= 80:
+            return ("warn", "80% 以上属重仓，只在主升确认时使用，次日冲高要减")
+        if pct >= 60:
+            return ("ok", "可进攻：分 2~3 笔建仓，首笔不超过建议仓位的 1/3")
+        if pct >= 40:
+            return ("ok", "中性参与：首笔 1/3，只做当日最强主线")
+        if pct >= 20:
+            return ("warn", "轻仓试错：单笔 ≤10%，跌破止损立即离场")
+        return ("warn", "空仓等待：退潮期不抄底，等放量修复/涨停家数回升再试")
+
+    # 13 档「情绪温度 → 建议仓位」基准值（与历史回望③ 表一致）
+    _POS_BY_STRENGTH = {1: 0, 2: 0, 3: 10, 4: 20, 5: 30, 6: 40, 7: 50,
+                        8: 60, 9: 70, 10: 70, 11: 50, 12: 30, 13: 20}
+
+    def _climate_pos(snap):
+        """按「气候情绪 → 历史回望」这张图的情绪温度算仓位
+
+        逻辑：情绪温度(0~100) → ③ 13 档表 → 基础仓位
+              → 当日事件（❄冰点/★奇迹日/▲过热/◇缩量回调/▼大亏损）±
+              → 截断 0~90%
+        """
+        snap = snap or {}
+        sent = snap.get("sent") or {}
+        try:
+            hist = _climate_history(snap) or {}
+        except Exception:  # noqa: BLE001
+            hist = {}
+        real = None
+        try:
+            if sent.get("score") is not None:
+                real = float(sent["score"])
+        except Exception:  # noqa: BLE001
+            real = None
+        proxy = None
+        try:
+            sc = hist.get("score")
+            if sc is not None and len(sc):
+                proxy = float(sc[-1])
+        except Exception:  # noqa: BLE001
+            proxy = None
+        temp = real if real is not None else proxy
+        if temp is None:
+            return None
+        temp = max(0.0, min(100.0, temp))
+        row = _CLIMATE_ROWS[0]
+        for r in _CLIMATE_ROWS:
+            if r[0] <= temp <= r[1]:
+                row = r
+                break
+        base = _POS_BY_STRENGTH.get(row[4], 40)
+        n = 0
+        if hist:
+            try:
+                _sc = hist.get("score")
+                n = len(_sc) if _sc is not None else 0
+            except Exception:  # noqa: BLE001
+                n = 0
+        evt, adj = [], 0
+        if n:
+            for key, dv, txt in (
+                    ("ice", 10, "❄ 今日冰点 → 试错加仓 +10"),
+                    ("miracle", 10, "★ 今日奇迹日（放量反包）→ 加仓 +10"),
+                    ("heat", -20, "▲ 今日过热 → 减仓 −20"),
+                    ("cold", -10, "◇ 今日缩量回调 → 减仓 −10"),
+                    ("crash", -10, "▼ 今日大亏损日（≤−2%）→ 减仓 −10")):
+                try:
+                    if hist.get(key) and hist[key][-1] == n - 1:
+                        adj += dv
+                        evt.append(txt)
+                except Exception:  # noqa: BLE001
+                    pass
+        pct = max(0, min(90, base + adj))
+        return {"temp": round(temp, 1), "real": real, "proxy": proxy,
+                "row": row, "base": base, "adj": adj, "pct": pct,
+                "events": evt,
+                "src": ("今日真实情绪分" if real is not None
+                        else "代理温度（最新可得）"),
+                "hist": hist}
+
+    def _hist_pct(h, i):
+        """历史第 i 天按「13 档 + 当日事件」应持有的仓位（%）"""
+        try:
+            sc_i = float(h["score"][i])
+        except Exception:  # noqa: BLE001
+            return 0
+        row = _CLIMATE_ROWS[0]
+        for r in _CLIMATE_ROWS:
+            if r[0] <= sc_i <= r[1]:
+                row = r
+                break
+        adj = 0
+        for key, dv in (("ice", 10), ("miracle", 10), ("heat", -20),
+                        ("cold", -10), ("crash", -10)):
+            try:
+                if i in (h.get(key) or []):
+                    adj += dv
+            except Exception:  # noqa: BLE001
+                pass
+        return int(max(0, min(90, _POS_BY_STRENGTH.get(row[4], 40) + adj)))
+
+    def _pct_color(p):
+        """重仓红 / 小仓绿 / 中间橙"""
+        return _RED if p >= 60 else _GREEN if p <= 30 else _ORANGE
+
+    def _draw_mood(clim):
+        """「气候情绪 → 历史回望 ②」原图 + 关键日期（冰点/过热/奇迹日）应持仓位
+
+        底部一栏 15 号数字 = 该日按 13 档表 + 当日事件算出的仓位，
+        红色=重仓（≥六成）/ 绿色=小仓（≤三成）/ 橙色=中间。
+        """
+        h = (clim or {}).get("hist") or {}
+        sc = h.get("score")
+        ax_m.clear()
+        ax_m.set_facecolor(_PANEL)
+        for s in ax_m.spines.values():
+            s.set_color("#30363d")
+        ax_m.tick_params(colors=_DIM, labelsize=8)
+        ax_m.grid(True, alpha=0.12, color=_DIM, lw=0.5)
+        if sc is None or len(sc) < 2:
+            ax_m.set_xticks([])
+            ax_m.set_yticks([])
+            ax_m.text(0.5, 0.55, "暂无历史情绪温度（需指数日线 ≥30 根 + 6060 池序列）",
+                      transform=ax_m.transAxes, ha="center", va="center",
+                      color=_DIM, fontsize=10)
+            lb_mood.config(text="⏳ 情绪温度 → 建议仓位：等待数据（先点「重算」）…",
+                           fg=_DIM)
+            mood_cv.draw_idle()
+            return
+
+        n = len(sc)
+        x = np.arange(n)
+        scf = [float(v) for v in sc]
+        ax_m.set_title("② 历史情绪温度（代理分）· ❄冰点  ★奇迹日  ▲过热  "
+                       "◇缩量回调  ▼大亏损日 ｜ 下方数字 = 该日应持仓位"
+                       "（红=重仓 / 绿=小仓）",
+                       color=_FG, fontsize=10, pad=5, loc="left")
+
+        # ① 分档背景 + 阈值线
+        ax_m.axhspan(0, 28, color=_CYAN, alpha=0.10, zorder=0)
+        ax_m.axhspan(78, 100, color=_RED, alpha=0.10, zorder=0)
+        ax_m.axhline(28, color=_CYAN, lw=1.1, ls="--", alpha=0.85, zorder=1)
+        ax_m.axhline(78, color=_RED, lw=1.1, ls="--", alpha=0.85, zorder=1)
+        ax_m.axhline(50, color=_DIM, lw=0.7, ls=":", alpha=0.55, zorder=1)
+        # 底部仓位标注栏底色
+        ax_m.axhspan(-40, 0.6, color="#0d1117", alpha=0.55, zorder=0.5)
+
+        # ② 曲线：代理温度 + 5 日 / 20 日均温 + 6060 广度
+        ma5 = [float(np.mean(scf[max(0, i - 4):i + 1])) for i in x]
+        ma20 = [float(np.mean(scf[max(0, i - 19):i + 1])) for i in x]
+        ax_m.plot(x, scf, color="#FFAB91", lw=1.3, alpha=0.9, zorder=3,
+                  label="代理温度")
+        ax_m.plot(x, ma5, color=_GOLD, lw=1.6, zorder=4, label="5 日均温")
+        ax_m.plot(x, ma20, color=_CYAN, lw=1.1, alpha=0.55, ls="--",
+                  zorder=2, label="20 日均温")
+        ab = h.get("ab")
+        try:
+            abv = [float(v) if v == v else np.nan for v in ab]
+            ax_m.plot(x, abv, color=_BLUE, lw=1.0, alpha=0.55, zorder=2.5,
+                      label="6060广度%")
+        except Exception:  # noqa: BLE001
+            abv = None
+        ax_m.set_ylim(-40, 128)
+        ax_m.set_xlim(-1.5, n + 11)
+        ax_m.set_ylabel("代理温度（0~100）", fontsize=8, color=_DIM)
+        ax_m.text(n * 0.52, 92, "过热区 ≥78 → 减仓", ha="center", va="center",
+                  fontsize=9, color=_RED, fontweight="bold",
+                  bbox=dict(boxstyle="round,pad=0.25", fc=_CARD, ec=_RED,
+                            alpha=0.85))
+        ax_m.text(n * 0.30, 12, "冰点区 ≤28 → 试错加仓", ha="center", va="center",
+                  fontsize=9, color=_CYAN, fontweight="bold",
+                  bbox=dict(boxstyle="round,pad=0.25", fc=_CARD, ec=_CYAN,
+                            alpha=0.85))
+
+        def _mark(i, color, mk, ms, lbl, up=True, fs=8.5, dy=None):
+            ax_m.axvline(i, color=color, lw=0.8, alpha=0.30, ls=":", zorder=2)
+            ax_m.plot(i, scf[i], mk, ms=ms, color=color, zorder=7,
+                      mec=_BG, mew=0.8)
+            if lbl:
+                off = dy if dy is not None else (22 if up else -24)
+                ax_m.annotate(
+                    lbl, (i, scf[i]), textcoords="offset points",
+                    xytext=(0, off), ha="center",
+                    va="bottom" if up else "top", fontsize=fs, color=color,
+                    fontweight="bold", zorder=8,
+                    bbox=dict(boxstyle="round,pad=0.22", fc=_CARD, ec=color,
+                              alpha=0.92, lw=0.8),
+                    arrowprops=dict(arrowstyle="-", color=color, lw=0.7,
+                                    alpha=0.6))
+
+        # ③ 事件标记：冰点 / 过热交错两层，奇迹日全标
+        for j, i in enumerate(h["ice"][-6:]):
+            _mark(i, _CYAN, "v", 11, f"❄{h['dates'][i][5:]}",
+                  up=False, dy=-24 - (j % 2) * 26)
+        for j, i in enumerate(h["heat"][-4:]):
+            _mark(i, _RED, "^", 12, f"▲{h['dates'][i][5:]}",
+                  up=True, dy=22 + (j % 2) * 26)
+        for i in h["miracle"]:
+            _mark(i, _GOLD, "*", 20, f"★{h['dates'][i][5:]}",
+                  up=True, fs=9, dy=30)
+        for i in h["cold"]:
+            ax_m.plot(i, scf[i], "D", ms=6.0, mfc="none", mec="#90A4AE",
+                      mew=1.2, zorder=5)
+        for i in h["crash"]:
+            ax_m.plot(i, max(3, scf[i] - 7), "v", ms=7, color="#78909C",
+                      zorder=5)
+
+        # ④ 关键日期的「应持仓位」：15 号，红=重仓 / 绿=小仓
+        #    同一行放不下时自动换行，并向右错位（拉细引线指回当日），避免叠字
+        _key_days = sorted(set(list(h["ice"][-6:]) + list(h["heat"][-4:])
+                               + list(h["miracle"])))
+        _rows = (-9, -26)
+        _row_end = {}
+        _gap = max(9.0, n * 0.048)
+        for i in _key_days:
+            p = _hist_pct(h, i)
+            _cand = []
+            for r in range(len(_rows)):
+                _xp = max(i, _row_end.get(r, -1e9) + _gap)
+                _cand.append((_xp, r))
+            _xp, r = min(_cand)
+            _row_end[r] = _xp
+            _y = _rows[r]
+            if _xp - i > 0.4:
+                ax_m.plot([i, _xp], [-2.5, _y + 4.5], color=_DIM, lw=0.6,
+                          alpha=0.5, zorder=8)
+            ax_m.text(_xp, _y, f"{p}%", ha="center", va="center",
+                      fontsize=15, color=_pct_color(p), fontweight="bold",
+                      zorder=9,
+                      bbox=dict(boxstyle="round,pad=0.10", fc=_BG, ec="none",
+                                alpha=0.75))
+
+        # ⑤ 最新值 + 图例
+        ax_m.annotate(f"最新 {scf[-1]:.0f}", (n - 1, scf[-1]),
+                      textcoords="offset points", xytext=(10, 3),
+                      ha="left", va="center", fontsize=9.5, color=_GOLD,
+                      fontweight="bold",
+                      bbox=dict(boxstyle="round,pad=0.22", fc=_CARD, ec=_GOLD,
+                                alpha=0.9))
+        step = max(1, n // 12)
+        ax_m.set_xticks(list(range(0, n, step)))
+        ax_m.set_xticklabels([str(h["dates"][k])[5:] for k in
+                              range(0, n, step)], rotation=30, fontsize=8,
+                             color=_DIM)
+        ax_m.legend(loc="lower right", bbox_to_anchor=(1.0, 1.002),
+                    fontsize=8, ncol=4, frameon=False, labelcolor=_FG,
+                    handlelength=1.6, columnspacing=1.2, borderpad=0.2)
+
+        # ⑥ 回测结论（与小图一致，缩小避免压住曲线）
+        i_s, h_s, m_s = (h["ice_stats"], h["heat_stats"], h["miracle_stats"])
+        ax_m.text(0.012, 0.985,
+                  f"冰点 {i_s['n']} 次：次日胜率 {i_s['win1']:.0f}%，均 "
+                  f"{i_s['avg1']:+.2f}%   ｜   过热 {h_s['n']} 次：次日胜率 "
+                  f"{h_s['win1']:.0f}%，均 {h_s['avg1']:+.2f}%   ｜   奇迹日 "
+                  f"{m_s['n']} 次：次日 {m_s['avg1']:+.2f}% / 3日 "
+                  f"{m_s['avg3']:+.2f}% / 5日 {m_s['avg5']:+.2f}%",
+                  transform=ax_m.transAxes, fontsize=8, va="top", color=_FG,
+                  fontweight="bold",
+                  bbox=dict(boxstyle="round,pad=0.3", fc=_CARD, ec=_GOLD,
+                            alpha=0.92))
+        mood_cv.draw_idle()
+
+        # ⑦ 15 号仓位结论：重仓红 / 小仓绿 / 中性橙
+        pct = int(clim["pct"])
+        row = clim["row"]
+        proxy = clim.get("proxy")
+        temp = float(clim["temp"])
+        tv = proxy if proxy is not None else temp
+        cur_ab = None
+        if abv:
+            last = [v for v in abv if v == v]
+            cur_ab = last[-1] if last else None
+        if pct >= 60:
+            fg, tag = _RED, "🔥 重仓"
+        elif pct <= 30:
+            fg, tag = _GREEN, "🌱 小仓"
+        else:
+            fg, tag = _ORANGE, "⚖ 中性"
+        lb_mood.config(
+            fg=fg,
+            text=(f"{tag}｜代理温度 {tv:.1f} → 建议仓位 {pct}%"
+                  f"（第 {row[4]} 档 · {row[2]} · {row[3]}）"
+                  f"｜6060广度 "
+                  + (f"{cur_ab:.0f}%" if cur_ab is not None else "—")))
+
+    def _draw(snap=None):
+        an = get_analysis() or {}
+        pos = an.get("pos") or {}
+        tom = an.get("tom") or {}
+        clim = None
+        try:
+            clim = _climate_pos(snap if snap is not None else get_snap())
+        except Exception as e:  # noqa: BLE001
+            print(f"[仓位] 情绪温度算仓位失败: {e}", flush=True)
+        if clim is not None:
+            pct = int(clim["pct"])
+            row = clim["row"]
+        else:
+            try:
+                pct = int(pos.get("pct"))
+            except Exception:
+                lb_big.config(text="💰 建议总仓位：--")
+                lb_tag.config(text="")
+                info.config(text="⏳ 等待数据（先点「重算」拉取当日数据）…")
+                _state_pct["v"] = 60
+                _draw_bar(0)
+                _draw_mood(None)
+                _calc()
+                return
+        _state_pct["v"] = pct
+        lb_big.config(text=f"💰 建议总仓位：{pct}%",
+                      fg=(_RED if pct >= 80 else _ORANGE if pct >= 60
+                          else _GREEN if pct >= 20 else _DIM))
+        if clim is not None:
+            lb_tag.config(text=f"【{row[2]} · {row[3]}（第 {row[4]} 档）】")
+        else:
+            lb_tag.config(text=f"【{pos.get('tag', '')}】")
+        _draw_bar(pct)
+        _draw_mood(clim)
+
+        if clim is not None:
+            lines = [
+                f"· 情绪温度 {clim['temp']}（{clim['src']}）→ 第 {row[4]} 档"
+                f"「{row[2]} · {row[3]}」（{row[0]}~{row[1]} 分）",
+                f"· 13 档基准仓位：{clim['base']}% → 表内建议「{row[5]}」",
+                ("· 事件修正：" + "；".join(clim["events"])
+                 + f"（合计 {clim['adj']:+d}%）") if clim["events"]
+                else "· 事件修正：今日未触发 ❄冰点 / ★奇迹日 / ▲过热 / "
+                     "◇缩量回调 / ▼大亏损",
+                f"· 建议总仓位：{pct}%（区间 {max(0, pct - 5)}%~{min(90, pct + 5)}%）",
+            ]
+            if clim["real"] is not None and clim["proxy"] is not None:
+                lines.append(f"· 对照：代理温度 {clim['proxy']:.1f}"
+                             f"（真实分与代理分口径不同，差 "
+                             f"{clim['real'] - clim['proxy']:+.1f}）")
+            if clim["proxy"] is not None:
+                lines.append(f"· 代理温度 {clim['proxy']:.1f}；"
+                             f"若只看代理分应取第 "
+                             f"{next((r[4] for r in _CLIMATE_ROWS if r[0] <= clim['proxy'] <= r[1]), row[4])}"
+                             f" 档")
+        else:
+            lines = [f"· {w}" for w in (pos.get("why") or [])[:6]]
+        if tom:
+            lines.append(f"\n明日倾向：{tom.get('bias', '—')}"
+                         f"（{float(tom.get('score') or 0):+.1f}）")
+            if tom.get("why"):
+                lines.append("  " + " / ".join(tom["why"][:4]))
+        if pos.get("action"):
+            lines.append(f"\n执行纪律：{pos['action']}")
+        info.config(text="\n".join(lines) or "（暂无依据）")
+
+        acct_txt = vars_["acct"].get()
+        try:
+            _w = float(acct_txt) * (float(vars_["risk"].get()) / 100)
+        except Exception:
+            _w = 0.0
+        rule.configure(state="normal")
+        rule.delete("1.0", "end")
+        rule.insert("end", "🛡 回撤纪律（硬规则）\n", "h")
+        rule.insert("end", f"· 单笔亏损上限 2% 账户 → 约 {_w:.2f} 万\n")
+        rule.insert("end", "· 账户回撤触及 3% → 仓位减半，停止开新仓\n")
+        rule.insert("end", "· 连续 3 笔止损 → 降一档，次日只做观察\n")
+        rule.insert("end", f"· 单笔 ≤ 当前总仓位的 1/3（≈{pct / 3:.0f}%）\n")
+        rule.insert("end", "· 不用杠杆、不摊平亏损单、不追高补仓\n\n")
+        rule.insert("end", "⏳ 今天该出手还是等\n", "h")
+        _tg, _tx = _advice(pct)
+        rule.insert("end", f"· {_tx}\n", _tg)
+        if pct < 40:
+            rule.insert("end", "\n等待清单（满足 2 项再出手）：\n", "dim")
+            for t in ("涨停家数回升且跌停减少", "连板高度不再被压缩",
+                      "昨日涨停股今日红盘比例 > 50%", "两市成交额放大"):
+                rule.insert("end", f"  □ {t}\n", "dim")
+        else:
+            rule.insert("end", "\n当前属于可交易环境，但记住：\n"
+                               "买是进攻，卖是防守，仓位是生命线。\n"
+                               "守住本金才有以后，活下来才有复利。", "dim")
+        rule.configure(state="disabled")
+        _calc()
+
+    _draw()
+    return fr, _draw
+
+
 def build_climate_tab(parent, get_snap, make_canvas):
     """气候情绪图（静态 + 历史回溯：冰点/过热/奇迹日标注与加减仓说明）"""
     from matplotlib.figure import Figure
@@ -739,6 +1793,26 @@ def build_climate_tab(parent, get_snap, make_canvas):
     tk.Button(ctl, text="🧮 计算逻辑", bg=_CARD, fg=_GOLD, relief="flat",
               font=("", 10, "bold"), padx=10,
               command=_open_help).pack(side=tk.RIGHT, padx=6, pady=4)
+
+    def _open_proxy_help():
+        _show_text_dialog(fr.winfo_toplevel(),
+                          "❓ 什么是「代理温度」",
+                          _CLIMATE_PROXY_HELP, size="780x640",
+                          font_size=15, adjustable=True)
+
+    tk.Button(ctl, text="❓ 代理温度", bg=_CARD, fg=_CYAN, relief="flat",
+              font=("", 10, "bold"), padx=10,
+              command=_open_proxy_help).pack(side=tk.RIGHT, padx=6, pady=4)
+
+    def _open_cycle_help():
+        _show_text_dialog(fr.winfo_toplevel(),
+                          "📖 情绪周期 · 赚钱效应与亏钱效应",
+                          _EMOTION_CYCLE_HELP, size="800x660",
+                          font_size=15, adjustable=True)
+
+    tk.Button(ctl, text="📖 情绪周期", bg=_CARD, fg=_GREEN, relief="flat",
+              font=("", 10, "bold"), padx=10,
+              command=_open_cycle_help).pack(side=tk.RIGHT, padx=6, pady=4)
 
     fig = Figure(figsize=(12.6, 9.4), dpi=96, facecolor=_BG)
     canvas = make_canvas(fig, fr)
@@ -2041,6 +3115,96 @@ def _bench_align(d, codes):
     return dates, {c: [m[c][x] for x in dates] for c in m}
 
 
+# ── 方向盘总控台：不依赖「量化参考」页，直接算量化指标包 ──
+_QUANT_AUTO = {"ts": 0.0, "m": {}}
+
+
+def auto_quant_metrics():
+    """量化指标包（自取数版）：优先已注册的量化参考页口径，缺数据就自己拉指数日线算"""
+    import time as _t
+    now = _t.time()
+    m0 = quant_metrics()
+    if m0 and (m0.get("ret20") or m0.get("ret60")):
+        return m0
+    if _QUANT_AUTO["m"] and now - _QUANT_AUTO["ts"] < 300:
+        return dict(_QUANT_AUTO["m"])
+    name_of = {c: n for c, n in _QREF_BENCH}
+    codes = [c for c, _n in _QREF_BENCH]
+    d = _bench_fetch(days=200)
+    dates, series = _bench_align(d, codes)
+
+    def _ret(code, n):
+        s = series.get(code) or []
+        if len(s) <= n:
+            return None
+        try:
+            return float((s[-1] / s[-1 - n] - 1) * 100)
+        except Exception:
+            return None
+
+    r20, r60 = {}, {}
+    for c in codes:
+        a, b = _ret(c, 20), _ret(c, 60)
+        if a is not None:
+            r20[name_of[c]] = a
+        if b is not None:
+            r60[name_of[c]] = b
+    base20, base60 = r20.get("沪深300"), r60.get("沪深300")
+    ex20 = {k: v - (base20 or 0.0) for k, v in r20.items()}
+    ex60 = {k: v - (base60 or 0.0) for k, v in r60.items()}
+
+    sh = _bench_series(d, "000001")
+    ss = [sh[k] for k in sorted(sh)]
+    vr, vol, sh_chg, sh_close = 1.0, 0.0, 0.0, 0.0
+    if len(ss) >= 2:
+        sh_close = float(ss[-1])
+        sh_chg = float((ss[-1] / ss[-2] - 1) * 100)
+        if len(ss) >= 21:
+            import numpy as _np
+            arr = _np.array(ss[-21:], dtype=float)
+            ret = _np.diff(arr) / arr[:-1]
+            vol = float(ret.std() * _np.sqrt(252))        # 小数口径（0.18 = 18%）
+    # 量能倍数：用上证日线成交量
+    try:
+        try:
+            from ui.tab_index_pattern import fetch_kline as _fk
+        except ImportError:
+            from src.ui.tab_index_pattern import fetch_kline as _fk
+        kdf = _fk("000001", kind="index", days=120)
+        v = kdf["volume"].astype(float)
+        if len(v) >= 21:
+            m20 = v.rolling(20).mean().iloc[-1]
+            if m20:
+                vr = float(v.iloc[-1] / m20)
+    except Exception:
+        pass
+
+    # 广度代理：上证相对 20 日均线的位置（无 6060 池时的降级口径）
+    br_pct, peak, drop = 50.0, 50.0, 0.0
+    if len(ss) >= 20:
+        vals = []
+        for i in range(len(ss) - 20, len(ss)):
+            seg = ss[max(0, i - 19):i + 1]
+            ma = sum(seg) / len(seg)
+            vals.append(50 + (ss[i] / ma - 1) * 1200 if ma else 50)
+        br_pct = max(5.0, min(95.0, float(vals[-1])))
+        peak = max(5.0, min(95.0, float(max(vals))))
+        drop = max(0.0, peak - br_pct)
+
+    out = {
+        "ts": (dates[-1] if dates else "—"),
+        "breadth_pct": br_pct, "breadth_peak": peak, "breadth_drop": drop,
+        "vr": vr, "vol20": vol, "sh_close": sh_close, "sh_chg": sh_chg,
+        "ret20": r20, "ret60": r60, "ex20": ex20, "ex60": ex60,
+        "small_big60": _num(ex60.get("中证1000")) - _num(ex60.get("沪深300")),
+        "small_big20": _num(ex20.get("中证1000")) - _num(ex20.get("沪深300")),
+        "top10": [[n, v] for n, v in _QREF_TOP10],
+        "auto": True,
+    }
+    _QUANT_AUTO.update({"ts": now, "m": out})
+    return dict(out)
+
+
 def _maxdd(v):
     peak, dd = -1e9, 0.0
     for x in v:
@@ -2083,6 +3247,84 @@ def build_quant_ref_tab(parent, get_snap=None, make_canvas=None, win=None):
     bench = {"d": {}, "loading": False}
     q = queue.Queue()
 
+    def _quant_metrics():
+        """把本页 6 张图的口径 → 量化方向盘指标包"""
+        d = bench.get("d") or {}
+        dates, series = _bench_align(d, [c for c, _n in _QREF_BENCH])
+
+        def _ret(code, n):
+            s = series.get(code) or []
+            if len(s) <= n:
+                return None
+            try:
+                return float((s[-1] / s[-1 - n] - 1) * 100)
+            except Exception:
+                return None
+
+        r20, r60 = {}, {}
+        for code, nm in _QREF_BENCH:
+            a, b = _ret(code, 20), _ret(code, 60)
+            if a is not None:
+                r20[nm] = a
+            if b is not None:
+                r60[nm] = b
+        base20, base60 = r20.get("沪深300"), r60.get("沪深300")
+        ex20 = {k: v - (base20 or 0.0) for k, v in r20.items()}
+        ex60 = {k: v - (base60 or 0.0) for k, v in r60.items()}
+
+        snap = (get_snap() if callable(get_snap) else None) or {}
+        kdf = _kline_df(snap)
+        br_pct, peak, drop = 50.0, 50.0, 0.0
+        pool = snap.get("pool") or []
+        if kdf is not None and len(kdf) >= 20 and pool:
+            pm = {str(p.get("date"))[:10]: _num(p.get("above_pct"))
+                  for p in pool}
+            kk = kdf.tail(20)
+            yb = [pm.get(x) for x in kk["date"].astype(str)]
+            yb = [v for v in yb if v is not None]
+            if yb:
+                br_pct, peak = float(yb[-1]), float(max(yb))
+                drop = max(0.0, peak - br_pct)
+
+        vr, vol, sh_chg, sh_close = 1.0, 0.0, 0.0, 0.0
+        if kdf is not None and len(kdf) >= 2:
+            c = kdf["close"].astype(float)
+            sh_close = float(c.iloc[-1])
+            sh_chg = float((c.iloc[-1] / c.iloc[-2] - 1) * 100)
+            if len(kdf) >= 21:
+                v = kdf["volume"].astype(float)
+                m20 = v.rolling(20).mean().iloc[-1]
+                if m20:
+                    vr = float(v.iloc[-1] / m20)
+                ret = c.pct_change().tail(20)
+                vol = float(ret.std() * np.sqrt(252))
+        return {
+            "ts": str(snap.get("trade_date") or "—"),
+            "breadth_pct": br_pct, "breadth_peak": peak,
+            "breadth_drop": drop, "vr": vr, "vol20": vol,
+            "sh_close": sh_close, "sh_chg": sh_chg,
+            "ret20": r20, "ret60": r60, "ex20": ex20, "ex60": ex60,
+            "small_big60": _num(ex60.get("中证1000"))
+            - _num(ex60.get("沪深300")),
+            "small_big20": _num(ex20.get("中证1000"))
+            - _num(ex20.get("沪深300")),
+            "top10": [[n, v] for n, v in _QREF_TOP10],
+        }
+
+    def _open_quant_wheel():
+        try:
+            try:
+                from ui.steering_cockpit import open_quant_wheel as _oqw
+            except ImportError:
+                from src.ui.steering_cockpit import open_quant_wheel as _oqw
+            _oqw(fr, _quant_metrics())
+        except Exception as e:                      # noqa: BLE001
+            import traceback as _tb
+            _tb.print_exc()
+            print(f"[量化参考] 🎡 量化方向盘打开失败: {e}", flush=True)
+
+    register_quant_metrics_provider(_quant_metrics)
+
     bar = tk.Frame(fr, bg=_PANEL)
     bar.pack(fill=tk.X, padx=6, pady=(4, 0))
     tk.Label(bar, text="📚 量化参考 · 指数基准口径 + 当日大盘体检 + 资源链接",
@@ -2091,6 +3333,10 @@ def build_quant_ref_tab(parent, get_snap=None, make_canvas=None, win=None):
     ts_lbl = tk.Label(bar, text="基准数据未加载", bg=_PANEL, fg=_DIM,
                       font=("", 9))
     ts_lbl.pack(side=tk.LEFT, padx=8)
+    btn_q = tk.Button(bar, text="🎡 量化方向盘", bg="#4A148C", fg="white",
+                      relief="flat", font=("", 10, "bold"), padx=10,
+                      command=_open_quant_wheel)
+    btn_q.pack(side=tk.RIGHT, padx=6, pady=4)
     tk.Button(bar, text="🔄 拉取基准数据", bg=_CARD, fg=_FG, relief="flat",
               font=("", 10), padx=8,
               command=lambda: _ensure(True)).pack(side=tk.RIGHT, padx=6, pady=4)
@@ -2611,6 +3857,20 @@ def build_cockpit_tab(parent, get_snap, make_canvas, on_refresh,
     from matplotlib.figure import Figure
 
     fr = tk.Frame(parent, bg=_BG)
+
+    def _open_wheel():
+        """🎡 方向盘：在本 Tab 内叠加图形驾驶舱（方向盘 + 油门刹车 + 前方路况）"""
+        try:
+            try:
+                from ui.steering_cockpit import open_steering
+            except ImportError:
+                from src.ui.steering_cockpit import open_steering
+            open_steering(fr, get_snap, get_full)
+        except Exception as e:                      # noqa: BLE001
+            import traceback as _tb
+            _tb.print_exc()
+            print(f"[操盘计划] 🎡 方向盘打开失败: {e}", flush=True)
+
     bar = tk.Frame(fr, bg=_PANEL)
     bar.pack(fill=tk.X, padx=6, pady=(4, 0))
     tk.Label(bar, text="🛰 全市场驾驶舱 · 库存秒开", bg=_PANEL,
@@ -2621,6 +3881,9 @@ def build_cockpit_tab(parent, get_snap, make_canvas, on_refresh,
     state.pack(side=tk.RIGHT, padx=8)
     tk.Button(bar, text="🔄 全量扫描并入库", command=on_refresh, bg=_CARD,
               fg=_GOLD, relief="flat", font=("", 11), padx=10).pack(
+        side=tk.RIGHT, padx=6, pady=4)
+    tk.Button(bar, text="🎡 方向盘", command=_open_wheel, bg="#1b3a5c",
+              fg=_CYAN, relief="flat", font=("", 11, "bold"), padx=12).pack(
         side=tk.RIGHT, padx=6, pady=4)
 
     # ── KPI 5×2 ──

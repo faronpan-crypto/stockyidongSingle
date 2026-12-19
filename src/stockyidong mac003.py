@@ -581,6 +581,15 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
 
     def __init__(self, root):
         self.root = root
+        # 🎡 方向盘：注册 app（右下角「持仓股」Tab 要读 Main 页持仓）
+        try:
+            try:
+                from ui import steering_cockpit as _sc
+            except ImportError:
+                from src.ui import steering_cockpit as _sc
+            _sc.set_app(self)
+        except Exception:
+            pass
         # 🕵️ DEBUG: 拦截所有 Toplevel 创建和 geometry 设置, 找出那个神秘的鼠标浮窗
         import traceback as _tb_dbg
         _orig_toplevel_init = tk.Toplevel.__init__
@@ -5044,6 +5053,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ("📖见文", 8, self._show_market_read),
             ("🎯布鲁斯", 9, self._show_quant_forecast_dialog),
             ("🧠一键咨询", 9, self.show_one_click_thinking),
+            ("🎛方向盘", 8, self.open_wheel_hub),
         ]
         for _idx, (txt, w, cmd) in enumerate(_ROW1):
             _pad = {"side": tk.LEFT, "padx": (0 if _idx == 0 else tp, 0)}
@@ -5271,7 +5281,15 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
             ttk.Label(fund_frame, text=f"❌ 基金持仓加载失败: {_fe}").pack(pady=20)
         # 工具页按钮：所有按钮放进同一张 4 列等宽网格，
         # 与主界面工具区一致（列宽统一、左右对齐、行距一致）。
+        def _open_washout():
+            try:
+                from ui.washout_analysis import show_washout_dialog
+            except ImportError:
+                from src.ui.washout_analysis import show_washout_dialog
+            show_washout_dialog(self.root)
+
         _tools_items = [
+            ("🫧 洗盘", _open_washout),
             ("🏛️ 机构公私募", self._show_institution_dialog),
             ("📊 机构重仓追踪", self._show_institution_holdings),
             ("🎯 量化因子体系", self._show_factor_catalog_dialog),
@@ -5323,7 +5341,7 @@ class StockKeywordAnalyzerGUI(AKShareMixin, AiMixin, AnalysisMixin, BreadcrumbMi
                  "🌡 情绪气候", "🌍 全球资产"]),
             (8, ["🌪️ 金融危机", "🤖 AI设置", "📡 RSS",
                  "🏛️ 国家队追踪", "🕷️ 爬取", "📊 Tushare",
-                 "📊 回测"]),
+                 "📊 回测", "🫧 洗盘"]),
             (8, ["🗄️ 数据库", "⭐ 五星跟随", "🌐 多站设置",
                  "📰 新闻数据", "🔧 基础信息", "🧾 税法"]),
         ]

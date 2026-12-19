@@ -10,16 +10,40 @@
 """
 from __future__ import annotations
 
+import glob
 import math
+import os
 import random
 
-SCENES = [
-    "高山云海", "草原牧歌", "大漠孤烟", "林海雪原", "瀑布飞流",
+_FUN_FONT = None
+
+
+def _fun_font():
+    """挑一个活泼的中文字体（娃娃体 / 手写体），没有就用系统默认。"""
+    global _FUN_FONT
+    if _FUN_FONT is None:
+        try:
+            import tkinter.font as tkf
+            fams = set(tkf.families())
+        except Exception:
+            fams = set()
+        _FUN_FONT = next((f for f in ("Wawati SC", "Hannotate SC", "Yuppy SC",
+                                      "Weibei SC", "STKaiti") if f in fams), "")
+    return _FUN_FONT
+
+
+SCENES = ["高山云海", "草原牧歌", "大漠孤烟", "林海雪原", "瀑布飞流",
     "大江东去", "湖光山色", "海底世界", "城市夜景", "古镇水乡",
     "江南烟雨", "雪乡炊烟", "漫天星空", "极光之夜", "月球荒原",
     "太空漫游", "火山熔岩", "樱花小径", "金色稻田", "茶山晨雾",
     "帆船出海", "篝火露营", "云海日出", "黄昏公路", "雨巷伞影",
     "窗边书房", "咖啡馆雨窗", "荷塘月色", "冰川蓝湖", "沙漠星河",
+    # 生活类（餐饮 / 娱乐 / 宠物 / 旅游地 / 休息站）
+    "餐饮小馆", "娱乐电玩", "萌宠乐园", "热带海岛", "公路服务区",
+    # 烟花 / 运动 / 城市（白天）/ 宠物（猫咖）
+    "烟花大会", "运动赛场", "城市天际线", "猫咖时光",
+    # 实景组图（本地图片轮播）
+    "淀山湖老街",
 ]
 
 # 场景 → (环境音类型, 变体)：复用气候系统已合成的音色
@@ -39,6 +63,12 @@ SCENE_AUDIO = {
     "雨巷伞影": ("rain", "小雨"), "窗边书房": ("rain", "小雨"),
     "咖啡馆雨窗": ("rain", "小雨"), "荷塘月色": ("beach", "海岛日落"),
     "冰川蓝湖": ("wind", "清风"), "沙漠星河": ("wind", "微风"),
+    "餐饮小馆": ("rain", "小雨"), "娱乐电玩": ("wind", "微风"),
+    "萌宠乐园": ("wind", "微风"), "热带海岛": ("beach", "热带海滩"),
+    "公路服务区": ("beach", "椰风海韵"),
+    "烟花大会": ("wind", "微风"), "运动赛场": ("wind", "大风"),
+    "城市天际线": ("wind", "微风"), "猫咖时光": ("rain", "小雨"),
+    "淀山湖老街": ("rain", "小雨"),
 }
 
 # 场景 → 配乐（复用已有旋律）
@@ -53,6 +83,11 @@ SCENE_MUSIC = {
     "篝火露营": "nocturne", "云海日出": "spring", "黄昏公路": "moscow",
     "雨巷伞影": "clair", "窗边书房": "clair", "咖啡馆雨窗": "clair",
     "荷塘月色": "nocturne", "冰川蓝湖": "lullaby", "沙漠星河": "nocturne",
+    "餐饮小馆": "nocturne", "娱乐电玩": "storm", "萌宠乐园": "spring",
+    "热带海岛": "spring", "公路服务区": "nocturne",
+    "烟花大会": "nocturne", "运动赛场": "storm",
+    "城市天际线": "spring", "猫咖时光": "clair",
+    "淀山湖老街": "nocturne",
 }
 
 
@@ -886,6 +921,570 @@ def _scene_沙漠星河(c, w, h, lv, t, st):
                   outline="", stipple="gray12", tags="climate")
 
 
+# ── 生活类场景（餐饮 / 娱乐 / 宠物 / 旅游地 / 休息站）──
+def _scene_餐饮小馆(c, w, h, lv, t, st):
+    _grad(c, w, h, "#1b110c", "#43291a")
+    # 雨棚条纹
+    for i in range(14):
+        x0 = w * i / 14.0
+        c.create_polygon(x0, 0, x0 + w / 14.0, 0, x0 + w / 14.0 - 10,
+                         h * 0.10, x0 + 10, h * 0.10,
+                         fill=("#b71c1c" if i % 2 else "#efebe9"), outline="")
+    # 灯串
+    for i in range(13):
+        x = w * (i + 0.5) / 13.0
+        y = h * 0.17 + 10 * math.sin(i * 0.9)
+        c.create_line(x - 16, y - 8, x + 16, y - 8, fill="#3a2a1c")
+        c.create_oval(x - 4, y - 3, x + 4, y + 5, fill="#ffca28", outline="")
+    # 店内暖光
+    c.create_rectangle(w * 0.06, h * 0.22, w * 0.94, h * 0.62, fill="#3b2417",
+                       outline="#5d4037")
+    c.create_text(w * 0.10, h * 0.30, anchor="w", text="🍜 小馆 · 热汤面",
+                  fill="#ffe0b2", font=("", 12, "bold"))
+    # 桌面
+    ty = h * 0.64
+    c.create_rectangle(0, ty, w, h, fill="#2b1a10", outline="")
+    c.create_rectangle(w * 0.14, ty - 6, w * 0.52, ty + 8, fill="#795548",
+                       outline="#4e342e")
+    # 面碗
+    c.create_oval(w * 0.22, ty - 26, w * 0.44, ty - 2, fill="#efebe9",
+                  outline="#bcaaa4")
+    c.create_arc(w * 0.22, ty - 34, w * 0.44, ty - 14, start=0, extent=180,
+                 style="arc", outline="#ffb74d", width=3)
+    for i in range(5):
+        c.create_arc(w * (0.24 + i * 0.04), ty - 30, w * (0.28 + i * 0.04),
+                     ty - 20, start=200, extent=120, style="arc",
+                     outline="#fff59d", width=2)
+    # 热气
+    for i in range(4):
+        yy = ty - 30 - ((t * 26 + i * 12) % 42)
+        c.create_line(w * (0.28 + i * 0.035), yy, w * (0.29 + i * 0.035),
+                      yy - 12, fill="#cfd8dc", width=2, smooth=True,
+                      tags="climate")
+    # 筷子筒 + 茶壶
+    c.create_rectangle(w * 0.48, ty - 22, w * 0.52, ty - 2, fill="#4e342e",
+                       outline="")
+    for i in range(4):
+        c.create_line(w * (0.485 + i * 0.009), ty - 22, w * (0.50 + i * 0.009),
+                      ty - 40, fill="#d7ccc8")
+    c.create_oval(w * 0.78, ty - 24, w * 0.90, ty - 2, fill="#8d6e63",
+                  outline="#5d4037")
+
+
+def _scene_娱乐电玩(c, w, h, lv, t, st):
+    _grad(c, w, h, "#08060f", "#1c1033")
+    # 霓虹灯管
+    for i in range(3):
+        y = h * (0.06 + i * 0.03)
+        col = ("#ff4d8d", "#4dd0e1", "#ffd54f")[i]
+        c.create_line(0, y, w, y + 6, fill=col, width=3)
+    c.create_text(w * 0.06, h * 0.13, anchor="w", text="🎮 电玩城 · ARCADE",
+                  fill="#f8bbd0", font=("", 12, "bold"))
+    # 街机柜
+    for i in range(3):
+        x0 = w * (0.10 + 0.28 * i)
+        x1 = x0 + w * 0.17
+        c.create_rectangle(x0, h * 0.34, x1, h * 0.92, fill="#241a3a",
+                           outline="#6d4aff", width=2)
+        c.create_rectangle(x0 + 8, h * 0.38, x1 - 8, h * 0.56, fill="#0b1f2e",
+                           outline="#4dd0e1")
+        # 屏幕闪烁像素
+        rnd = random.Random(900 + i)
+        for k in range(14):
+            px = x0 + 12 + (k * 13 + int(t * 26 * (1 + i * 0.2))) % max(1, int(x1 - x0 - 24))
+            py = h * 0.40 + rnd.randint(0, int(h * 0.13))
+            c.create_rectangle(px, py, px + 4, py + 4,
+                               fill=("#ff4d8d", "#ffd54f", "#4dd0e1")[k % 3],
+                               outline="", tags="climate")
+        # 摇杆 + 按钮
+        c.create_oval(x0 + (x1 - x0) * 0.35 - 3, h * 0.60,
+                      x0 + (x1 - x0) * 0.35 + 3, h * 0.62, fill="#ff5252",
+                      outline="")
+        for k in range(3):
+            c.create_oval(x0 + (x1 - x0) * (0.55 + k * 0.12) - 4,
+                          h * 0.60 - 3, x0 + (x1 - x0) * (0.55 + k * 0.12) + 4,
+                          h * 0.60 + 4, fill="#4dd0e1", outline="")
+    # 地面反光
+    c.create_rectangle(0, h * 0.92, w, h, fill="#120b1f", outline="")
+
+
+def _scene_萌宠乐园(c, w, h, lv, t, st):
+    _grad(c, w, h, "#132a33", "#25493f")
+    _sun(c, w * 0.82, h * 0.20, 22)
+    _cloud(c, w * 0.2 + _wind_shift(w, t, 6), h * 0.18, 26, "#e3f2fd")
+    _ridge(c, w, h, h * 0.62, h * 0.1, "#1b3d33", 611, t * 0.002)
+    c.create_rectangle(0, h * 0.66, w, h, fill="#1e3a2a", outline="")
+    for i in range(26):
+        x = w * i / 25.0
+        c.create_line(x, h * 0.68, x + 3, h * 0.72, fill="#2f5d43")
+    c.create_text(w * 0.05, h * 0.10, anchor="w", text="🐾 萌宠乐园",
+                  fill="#d7f5e3", font=("", 12, "bold"))
+    # 小狗（棕色，摇尾巴）
+    dx, dy = w * 0.28, h * 0.80
+    c.create_oval(dx - 26, dy - 22, dx + 26, dy + 12, fill="#8d6e63",
+                  outline="")
+    c.create_oval(dx - 46, dy - 46, dx - 8, dy - 8, fill="#a1887f", outline="")
+    c.create_oval(dx - 44, dy - 42, dx - 36, dy - 34, fill="#3e2723", outline="")
+    c.create_oval(dx - 22, dy - 52, dx - 12, dy - 36, fill="#6d4c41", outline="")
+    c.create_oval(dx - 30, dy - 36, dx - 25, dy - 31, fill="#3e2723", outline="")
+    wag = 14 * math.sin(t * 8)
+    c.create_line(dx + 24, dy - 10, dx + 34 + wag * 0.3, dy - 20 - wag * 0.2,
+                  fill="#8d6e63", width=4)
+    # 小猫（灰，摇尾）
+    cx, cy = w * 0.62, h * 0.82
+    c.create_oval(cx - 22, cy - 30, cx + 22, cy + 8, fill="#90a4ae", outline="")
+    c.create_oval(cx - 30, cy - 62, cx + 4, cy - 26, fill="#b0bec5", outline="")
+    c.create_polygon(cx - 28, cy - 58, cx - 24, cy - 74, cx - 16, cy - 60,
+                     fill="#b0bec5", outline="")
+    c.create_polygon(cx - 12, cy - 60, cx - 4, cy - 74, cx, cy - 58,
+                     fill="#b0bec5", outline="")
+    c.create_line(cx + 20, cy - 12, cx + 34 + wag * 0.4, cy - 24,
+                  fill="#90a4ae", width=4)
+    # 球
+    bx = w * 0.46 + 26 * math.sin(t * 1.4)
+    c.create_oval(bx - 9, h * 0.90 - 9, bx + 9, h * 0.90 + 9, fill="#ff7043",
+                  outline="")
+
+
+def _scene_热带海岛(c, w, h, lv, t, st):
+    _grad(c, w, h, "#0a2436", "#1f7f9c")
+    _sun(c, w * 0.78, h * 0.20, 26, "#fff59d", "#ffb74d")
+    _ridge(c, w, h, h * 0.56, h * 0.06, "#14505f", 701, t * 0.001)
+    c.create_text(w * 0.05, h * 0.10, anchor="w", text="🏝 热带海岛 · 度假",
+                  fill="#e0f7fa", font=("", 12, "bold"))
+    _water(c, w, h, h * 0.58, "#0b4a6f", "#12a3b8", t)
+    _boat(c, w * 0.30, h * 0.64, 18)
+    # 沙滩
+    c.create_polygon(0, h, 0, h * 0.82, w * 0.55, h * 0.86, w * 0.72, h,
+                     fill="#e8d3a3", outline="")
+    # 椰树
+    tx = w * 0.16
+    c.create_line(tx, h * 0.84, tx + 10, h * 0.54, fill="#5d4037", width=6)
+    for a in (-140, -110, -70, -40):
+        rad = math.radians(a)
+        c.create_line(tx + 10, h * 0.54,
+                      tx + 10 + 34 * math.cos(rad),
+                      h * 0.54 + 26 * math.sin(rad),
+                      fill="#2e7d32", width=4, smooth=True)
+    c.create_oval(tx + 4, h * 0.56, tx + 16, h * 0.60, fill="#8d6e63",
+                  outline="")
+    # 海鸟
+    for i in range(3):
+        bx = (w * 0.5 + i * 46 + t * 12) % w
+        by = h * (0.18 + 0.05 * i) + 6 * math.sin(t * 2 + i)
+        c.create_line(bx - 6, by, bx, by - 4, bx + 6, by, fill="#eceff1",
+                      smooth=True)
+
+
+def _scene_公路服务区(c, w, h, lv, t, st):
+    """休息站：情绪周期差时的「空仓休息」场景 —— 咖啡、薯片、躺椅。"""
+    _grad(c, w, h, "#0d1822", "#2a4a63")
+    _stars(c, w, h, 40, t * 0.4, 811, "#cfd8dc")
+    _ridge(c, w, h, h * 0.52, h * 0.06, "#16303f", 812)
+    # 便利店
+    c.create_rectangle(w * 0.58, h * 0.22, w * 0.97, h * 0.60,
+                       fill="#22303c", outline="#3c5468", width=2)
+    c.create_rectangle(w * 0.61, h * 0.30, w * 0.94, h * 0.46,
+                       fill="#12324d", outline="#4dd0e1")
+    c.create_text(w * 0.775, h * 0.38, text="☕ 服务区 · 24H",
+                  fill="#8ff0ff", font=("", 11, "bold"))
+    for i in range(4):
+        c.create_rectangle(w * (0.63 + i * 0.08), h * 0.50, w * (0.68 + i * 0.08),
+                           h * 0.56, fill="#2f4a5e", outline="")
+    # 地面与停车线
+    c.create_rectangle(0, h * 0.62, w, h, fill="#20262c", outline="")
+    for i in range(5):
+        x = w * (0.06 + i * 0.13)
+        c.create_line(x, h * 0.68, x - 16, h * 0.92, fill="#e0e0e0", width=3)
+    # 遮阳伞
+    ux, uy = w * 0.22, h * 0.58
+    c.create_line(ux, uy, ux, h * 0.88, fill="#b0bec5", width=4)
+    for i in range(6):
+        a0 = 180 + i * 30
+        c.create_arc(ux - 66, uy - 34, ux + 66, uy + 34, start=a0, extent=30,
+                     fill=("#ef5350" if i % 2 else "#eceff1"), outline="")
+    # 躺椅
+    c.create_polygon(ux - 46, h * 0.90, ux + 24, h * 0.88, ux + 30, h * 0.93,
+                     ux - 40, h * 0.95, fill="#37474f", outline="#546e7a")
+    # 小桌 + 咖啡 + 薯片
+    tx, ty = w * 0.40, h * 0.80
+    c.create_rectangle(tx - 34, ty, tx + 34, ty + 6, fill="#6d4c41",
+                       outline="#4e342e")
+    c.create_line(tx - 26, ty + 6, tx - 26, ty + 34, fill="#4e342e", width=3)
+    c.create_line(tx + 26, ty + 6, tx + 26, ty + 34, fill="#4e342e", width=3)
+    # 咖啡杯
+    c.create_oval(tx - 26, ty - 24, tx - 6, ty - 2, fill="#efebe9",
+                  outline="#bcaaa4")
+    c.create_arc(tx - 8, ty - 20, tx + 2, ty - 8, start=270, extent=180,
+                 style="arc", outline="#bcaaa4", width=2)
+    for i in range(3):
+        yy = ty - 26 - ((t * 24 + i * 13) % 40)
+        c.create_line(tx - 20 + i * 5, yy, tx - 18 + i * 5, yy - 10,
+                      fill="#eceff1", width=2, smooth=True, tags="climate")
+    # 薯片袋
+    c.create_polygon(tx + 8, ty - 30, tx + 40, ty - 34, tx + 42, ty - 2,
+                     tx + 10, ty - 2, fill="#ffb300", outline="#ef6c00")
+    c.create_text(tx + 25, ty - 20, text="薯片", fill="#4e342e",
+                  font=("", 8, "bold"))
+    # 🅿 大字招牌「空 仓 休 息」：24 号 + 霓虹描边 + 下划光带（醒目提示）
+    sign = "🅿 服务区 · 空 仓 休 息"
+    fam = _fun_font()
+    big = (fam or "", 24, "bold")
+    sx = w * 0.04
+    sy = max(26.0, h * 0.17)
+    for dx, dy, col in ((4, 4, "#1a0d04"), (2, 2, "#b33a00"), (0, 0, "#ffb74d")):
+        c.create_text(sx + dx, sy + dy, anchor="w", text=sign,
+                      fill=col, font=big)
+    tid = c.create_text(sx, sy, anchor="w", text=sign, fill="#fff8e1",
+                        font=big)
+    try:
+        bb = c.bbox(tid)
+        if bb:
+            c.create_line(bb[0], bb[3] + 6, bb[2], bb[3] + 6,
+                          fill="#ff7043", width=3)
+            c.create_line(bb[0], bb[3] + 12, bb[0] + (bb[2] - bb[0]) * 0.66,
+                          bb[3] + 12, fill="#ffab91", width=2)
+    except Exception:
+        pass
+
+
+# ── 烟花 / 运动 / 城市（白天）/ 宠物（猫咖）──
+def _scene_烟花大会(c, w, h, lv, t, st):
+    """夜空烟花绽放 + 江面倒影 + 城市剪影 + 人群"""
+    _grad(c, w, h, "#05060f", "#2a1745")
+    _stars(c, w, h, 70, t, seed=771)
+    _moon(c, w * 0.86, h * 0.16, 16)
+    # 城市剪影 + 零星窗灯
+    rnd = random.Random(772)
+    x = 0.0
+    while x < w:
+        bw = rnd.uniform(w * 0.025, w * 0.06)
+        bh = rnd.uniform(h * 0.09, h * 0.24)
+        c.create_rectangle(x, h * 0.76 - bh, x + bw, h * 0.76,
+                           fill="#0b1020", outline="")
+        for k in range(int(bh / 16)):
+            if rnd.random() < 0.45:
+                wx = x + bw * (0.2 + 0.25 * (k % 3))
+                c.create_rectangle(wx, h * 0.76 - bh + 6 + k * 14,
+                                   wx + 4, h * 0.76 - bh + 11 + k * 14,
+                                   fill="#ffd54f", outline="")
+        x += bw + 2
+    # 江面
+    _water(c, w, h, h * 0.76, "#123a63", "#071a33", t, "#3f7fb5", 12)
+    # 烟花粒子
+    parts = st.setdefault("fw", [])
+    if len(parts) < 46 and random.random() < 0.55:
+        bx = random.uniform(w * 0.12, w * 0.88)
+        by = random.uniform(h * 0.10, h * 0.42)
+        col = random.choice(["#ff5252", "#ffd54f", "#4dd0e1", "#e040fb",
+                             "#69f0ae", "#ffab40", "#f8bbd0"])
+        for _ in range(random.randint(18, 30)):
+            ang = random.uniform(0, 6.2832)
+            sp = random.uniform(0.9, 2.8)
+            parts.append({"x": bx, "y": by, "vx": math.cos(ang) * sp,
+                          "vy": math.sin(ang) * sp, "life": 1.0,
+                          "c": col, "r": 1.8, "line": True, "w": 2})
+    _step(c, parts, grav=0.02, drag=0.982, dec=0.016)
+    # 江面倒影
+    for p in parts:
+        yy = h * 0.78 + (p["y"] - h * 0.55) * 0.22
+        if h * 0.76 < yy < h:
+            c.create_line(p["x"] - 3, yy, p["x"] + 3, yy, fill=p["c"],
+                          width=2, tags="climate")
+    # 人群剪影
+    rnd2 = random.Random(773)
+    for i in range(16):
+        px = w * (i + 0.5) / 16.0
+        py = h * 0.99
+        rr = rnd2.uniform(6, 9)
+        c.create_oval(px - rr * 1.6, py - rr * 1.6, px + rr * 1.6, py + rr,
+                      fill="#05080f", outline="")
+        c.create_oval(px - rr, py - rr * 3, px + rr, py - rr,
+                      fill="#05080f", outline="")
+    c.create_text(w * 0.03, h * 0.08, anchor="w", text="🎆 烟花大会",
+                  fill="#ffe082", font=("", 12, "bold"), tags="climate")
+
+
+def _scene_运动赛场(c, w, h, lv, t, st):
+    """夜场灯光 + 看台观众 + 绿茵场 + 滚动球"""
+    _grad(c, w, h, "#071427", "#20456f")
+    for i in range(4):
+        lx = w * (0.14 + 0.24 * i)
+        c.create_polygon(lx - 7, h * 0.02, lx + 7, h * 0.02, lx + 46,
+                         h * 0.54, lx - 46, h * 0.54, fill="#dceeff",
+                         outline="", stipple="gray12")
+        c.create_oval(lx - 9, h * 0.02, lx + 9, h * 0.07, fill="#fffde7",
+                      outline="")
+    # 看台
+    c.create_rectangle(0, h * 0.50, w, h * 0.66, fill="#16263a", outline="")
+    rnd = random.Random(181)
+    for row in range(3):
+        for i in range(34):
+            px = w * (i + 0.5) / 34.0 + (6 if row % 2 else 0)
+            py = h * (0.525 + row * 0.042)
+            c.create_oval(px - 2.2, py - 2.2, px + 2.2, py + 2.2,
+                          fill=rnd.choice(["#ffd54f", "#4dd0e1", "#ff8a65",
+                                           "#eceff1", "#aed581"]),
+                          outline="")
+    # 广告板
+    c.create_rectangle(0, h * 0.655, w, h * 0.685, fill="#0f1a26",
+                       outline="#2f4a63")
+    c.create_text(w * 0.5, h * 0.67, text="SPORTS · A股 加油站",
+                  fill="#4dd0e1", font=("", 9, "bold"))
+    # 绿茵场
+    c.create_rectangle(0, h * 0.685, w, h, fill="#1f7a3f", outline="")
+    for i in range(6):
+        c.create_rectangle(w * i / 6.0, h * 0.685, w * (i + 1) / 6.0, h,
+                           fill=("#228a49" if i % 2 else "#1c6f38"),
+                           outline="")
+    c.create_line(0, h * 0.84, w, h * 0.84, fill="#e8f5e9", width=2)
+    c.create_oval(w * 0.36, h * 0.76, w * 0.64, h * 0.94,
+                  outline="#e8f5e9", width=2)
+    c.create_line(w * 0.5, h * 0.685, w * 0.5, h * 0.94, fill="#e8f5e9",
+                  width=2)
+    # 滚动球
+    bx = (w * 0.12 + t * 58) % (w * 0.8) + w * 0.1
+    by = h * 0.90 + 6 * math.sin(t * 6)
+    c.create_oval(bx - 11, by - 11, bx + 11, by + 11, fill="#fafafa",
+                  outline="#c8e6c9", width=2)
+    c.create_polygon(bx - 5, by - 5, bx + 5, by - 5, bx, by + 4,
+                     fill="#0b3d20", outline="")
+    # 记分牌
+    c.create_rectangle(w * 0.40, h * 0.05, w * 0.60, h * 0.15,
+                       fill="#0b1218", outline="#4dd0e1", width=2)
+    c.create_text(w * 0.5, h * 0.10, text="🏟 2 : 1", fill="#4dd0e1",
+                  font=("", 13, "bold"))
+    c.create_text(w * 0.03, h * 0.475, anchor="w", text="🏃 运动赛场",
+                  fill="#e3f2fd", font=("", 12, "bold"))
+
+
+def _scene_城市天际线(c, w, h, lv, t, st):
+    """白天城市天际线 + 玻璃楼反光 + 车流"""
+    _grad(c, w, h, "#8ec9f0", "#e6f4ff")
+    _sun(c, w * 0.16, h * 0.20, 26)
+    for i in range(3):
+        x = (i * w / 2 + _wind_shift(w, t, 5)) % (w + 160) - 80
+        _cloud(c, x, h * (0.13 + i * 0.06), 24 + i * 5, "#ffffff")
+    rnd = random.Random(301)
+    for i in range(20):
+        x = w * i / 20.0
+        bw = w / 20.0 + 2
+        bh = h * rnd.uniform(0.14, 0.30)
+        c.create_rectangle(x, h * 0.74 - bh, x + bw, h * 0.74,
+                           fill="#a9bccd", outline="")
+    for i in range(12):
+        x = w * i / 12.0
+        bw = w / 12.0 + 4
+        bh = h * rnd.uniform(0.20, 0.46)
+        c.create_rectangle(x, h * 0.80 - bh, x + bw, h * 0.80,
+                           fill="#5f7893", outline="#42586f")
+        c.create_polygon(x + bw * 0.15, h * 0.80 - bh, x + bw * 0.42,
+                         h * 0.80 - bh, x + bw * 0.15, h * 0.80,
+                         fill="#8ea9c4", outline="")
+        for r in range(int(bh // 20)):
+            for cc in range(3):
+                if rnd.random() < 0.4:
+                    wx = x + 7 + cc * (bw - 14) / 3.0
+                    wy = h * 0.80 - bh + 10 + r * 20
+                    c.create_rectangle(wx, wy, wx + 7, wy + 8,
+                                       fill="#d8ecff", outline="")
+    # 高架 + 双向车流
+    c.create_rectangle(0, h * 0.80, w, h, fill="#3f4d5b", outline="")
+    c.create_rectangle(0, h * 0.80, w, h * 0.815, fill="#556676",
+                       outline="")
+    c.create_line(0, h * 0.90, w, h * 0.90, fill="#f5f9ff", width=2,
+                  dash=(14, 10))
+    cols = ("#e53935", "#fdd835", "#eceff1", "#42a5f5", "#8bc34a")
+    for k in range(7):
+        cx2 = (k * 191 + t * 52) % (w + 90) - 45
+        ccol = cols[k % len(cols)]
+        c.create_rectangle(cx2, h * 0.825, cx2 + 24, h * 0.862,
+                           fill=ccol, outline="")
+        c.create_rectangle(cx2 + 7, h * 0.818, cx2 + 17, h * 0.828,
+                           fill=ccol, outline="")
+    for k in range(5):
+        cx2 = w - ((k * 263 + t * 34) % (w + 90)) + 45
+        c.create_rectangle(cx2, h * 0.925, cx2 + 22, h * 0.962,
+                           fill="#90a4ae", outline="")
+    c.create_text(w * 0.03, h * 0.07, anchor="w", text="🏙 城市天际线",
+                  fill="#0d3b66", font=("", 12, "bold"))
+
+
+def _scene_猫咖时光(c, w, h, lv, t, st):
+    """宠物咖啡馆：沙发 + 橘猫（摇尾眨眼）+ 咖啡 + 窗外阳光"""
+    _grad(c, w, h, "#3d2b20", "#8a6650")
+    for i in range(9):
+        c.create_rectangle(0, h * 0.66 + i * h * 0.038, w,
+                           h * 0.66 + (i + 1) * h * 0.038,
+                           fill=("#8d6e63" if i % 2 else "#795548"),
+                           outline="")
+    # 窗
+    c.create_rectangle(w * 0.60, h * 0.08, w * 0.95, h * 0.56,
+                       fill="#bfe3ff", outline="#5d4037", width=3)
+    c.create_line(w * 0.775, h * 0.08, w * 0.775, h * 0.56,
+                  fill="#5d4037", width=3)
+    c.create_line(w * 0.60, h * 0.33, w * 0.95, h * 0.33,
+                  fill="#5d4037", width=3)
+    _sun(c, w * 0.70, h * 0.18, 14, "#fffde7", "#ffe082")
+    # 沙发 + 抱枕
+    c.create_rectangle(w * 0.05, h * 0.40, w * 0.43, h * 0.70,
+                       fill="#4e342e", outline="#3e2723")
+    c.create_rectangle(w * 0.05, h * 0.36, w * 0.43, h * 0.46,
+                       fill="#6d4c41", outline="#3e2723")
+    for i in range(3):
+        px = w * (0.10 + i * 0.10)
+        c.create_oval(px, h * 0.38, px + w * 0.06, h * 0.50,
+                      fill=("#ef9a9a", "#90caf9", "#a5d6a7")[i],
+                      outline="")
+    # 橘猫
+    dx, dy = w * 0.26, h * 0.53
+    c.create_oval(dx - 58, dy - 20, dx + 40, dy + 20, fill="#ffb74d",
+                  outline="#ef6c00")
+    c.create_oval(dx + 22, dy - 40, dx + 82, dy + 8, fill="#ffcc80",
+                  outline="#ef6c00")
+    c.create_polygon(dx + 30, dy - 34, dx + 36, dy - 56, dx + 50, dy - 34,
+                     fill="#ffcc80", outline="#ef6c00")
+    c.create_polygon(dx + 62, dy - 36, dx + 74, dy - 54, dx + 78, dy - 30,
+                     fill="#ffcc80", outline="#ef6c00")
+    if max(0.0, math.sin(t * 1.4)) > 0.94:            # 眨眼
+        c.create_line(dx + 44, dy - 18, dx + 54, dy - 18, fill="#3e2723",
+                      width=2)
+        c.create_line(dx + 62, dy - 18, dx + 72, dy - 18, fill="#3e2723",
+                      width=2)
+    else:
+        c.create_oval(dx + 44, dy - 22, dx + 54, dy - 12, fill="#3e2723",
+                      outline="")
+        c.create_oval(dx + 62, dy - 22, dx + 72, dy - 12, fill="#3e2723",
+                      outline="")
+    c.create_polygon(dx + 55, dy - 8, dx + 62, dy - 8, dx + 58, dy - 2,
+                     fill="#ef6c00", outline="")
+    wag = 18 * math.sin(t * 2.4)
+    c.create_line(dx - 56, dy + 4, dx - 82, dy - 8 - wag * 0.4,
+                  dx - 96, dy - 30 - wag, fill="#ffb74d", width=8,
+                  smooth=True, capstyle="round")
+    # 小奶猫
+    kx, ky = w * 0.50, h * 0.62
+    c.create_oval(kx - 18, ky - 10, kx + 18, ky + 12, fill="#b0bec5",
+                  outline="#78909c")
+    c.create_oval(kx - 12, ky - 30, kx + 12, ky - 4, fill="#cfd8dc",
+                  outline="#78909c")
+    c.create_polygon(kx - 10, ky - 26, kx - 6, ky - 38, kx + 2, ky - 26,
+                     fill="#cfd8dc", outline="#78909c")
+    c.create_polygon(kx + 2, ky - 26, kx + 10, ky - 38, kx + 12, ky - 24,
+                     fill="#cfd8dc", outline="#78909c")
+    # 咖啡杯 + 热气
+    cxp, cyp = w * 0.64, h * 0.80
+    c.create_oval(cxp - 22, cyp - 14, cxp + 22, cyp + 12, fill="#efebe9",
+                  outline="#bcaaa4")
+    c.create_arc(cxp + 12, cyp - 10, cxp + 30, cyp + 6, start=270,
+                 extent=180, style="arc", outline="#bcaaa4", width=2)
+    for i in range(3):
+        yy = cyp - 20 - ((t * 22 + i * 14) % 38)
+        c.create_line(cxp - 10 + i * 7, yy, cxp - 8 + i * 7, yy - 10,
+                      fill="#efe6dd", width=2, smooth=True)
+    c.create_text(w * 0.03, h * 0.08, anchor="w", text="🐱 猫咖时光 · 宠物咖啡",
+                  fill="#ffe0b2", font=("", 12, "bold"))
+
+
+# ═══════════════ 实景组图：苏州 · 淀山湖老街 ═══════════════
+# 组图来源：微信公众号文章（探访｜苏州昆山淀山湖老街）
+# 目录：<项目根>/data/scenes/dianshanhu/01.jpg … NN.jpg（可自行增删）
+_DSH_DIRS = (
+    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(
+        os.path.abspath(__file__)))), "data", "scenes", "dianshanhu"),
+    os.path.join(os.getcwd(), "data", "scenes", "dianshanhu"),
+    os.path.join(os.path.expanduser("~"), ".stockyidong_scenes",
+                 "dianshanhu"),
+)
+_DSH_FILES = None
+_DSH_PHOTO = {}          # (idx, w, h) → PhotoImage（canvas 需持引用）
+
+
+def _dsh_files():
+    """组图文件列表（jpg/jpeg/png，按文件名排序）"""
+    global _DSH_FILES
+    if _DSH_FILES is not None:
+        return _DSH_FILES
+    files = []
+    for d in _DSH_DIRS:
+        try:
+            fs = []
+            for ext in ("*.jpg", "*.jpeg", "*.png"):
+                fs += glob.glob(os.path.join(d, ext))
+            fs = sorted(x for x in fs if os.path.basename(x)[0].isdigit())
+            if fs:
+                files = fs
+                break
+        except Exception:
+            continue
+    _DSH_FILES = files
+    return files
+
+
+def _dsh_photo(idx, path, w, h):
+    """按画布尺寸等比裁切铺满，缓存 PhotoImage"""
+    key = (idx, int(w), int(h))
+    ph = _DSH_PHOTO.get(key)
+    if ph is not None:
+        return ph
+    from PIL import Image, ImageTk
+    im = Image.open(path).convert("RGB")
+    iw, ih = im.size
+    sc = max(w / max(1, iw), h / max(1, ih))
+    nw, nh = max(1, int(iw * sc)), max(1, int(ih * sc))
+    if (nw, nh) != (iw, ih):
+        im = im.resize((nw, nh), Image.LANCZOS)
+    left, top = (nw - int(w)) // 2, (nh - int(h)) // 2
+    im = im.crop((left, top, left + max(1, int(w)), top + max(1, int(h))))
+    ph = ImageTk.PhotoImage(im)
+    if len(_DSH_PHOTO) > 6:       # 只留最近几张，当前这张必须保留
+        for k in [x for x in _DSH_PHOTO if x != key]:
+            _DSH_PHOTO.pop(k, None)
+    _DSH_PHOTO[key] = ph
+    return ph
+
+
+def _scene_淀山湖老街(c, w, h, lv, t, st):
+    """苏州淀山湖老街实景组图：约每 5 秒轮播一张，叠加晨雾 / 浮尘 / 暗角"""
+    files = _dsh_files()
+    if not files:
+        _scene_古镇水乡(c, w, h, lv, t, st)
+        return
+    if not isinstance(st, dict):
+        st = {}
+    n = int(st.get("dsh_n") or 0) + 1
+    st["dsh_n"] = n
+    idx = (n // 50) % len(files)
+    try:
+        ph = _dsh_photo(idx, files[idx], w, h)
+    except Exception:
+        _scene_古镇水乡(c, w, h, lv, t, st)
+        return
+    c.create_image(0, 0, anchor="nw", image=ph, tags="climate")
+    # 上下暗角（stipple 半透明），让左上角文字 / 底部仪表可读
+    for y0, y1, stp in ((0.00, 0.10, "gray50"), (0.10, 0.22, "gray25"),
+                        (0.22, 0.34, "gray12"), (0.84, 1.00, "gray25")):
+        c.create_rectangle(0, h * y0, w, h * y1, fill="#0b1220",
+                           outline="", stipple=stp, tags="climate")
+    # 晨雾：缓慢横向漂移
+    for i in range(3):
+        cx = (w * (0.18 + i * 0.30) + math.sin(t * 0.25 + i * 1.3) * w * 0.10)
+        cy = h * (0.54 + 0.09 * i)
+        rw, rh = w * 0.30, h * 0.08
+        c.create_oval(cx - rw, cy - rh, cx + rw, cy + rh, fill="#ffffff",
+                      outline="", stipple="gray12", tags="climate")
+    # 浮尘光点
+    for k in range(8):
+        x = (k * 149 + t * 11) % max(1, w)
+        y = h * 0.20 + (h * 0.55 * abs(math.sin(k * 1.7 + t * 0.5)))
+        c.create_oval(x - 2, y - 2, x + 2, y + 2, fill="#fff8e1",
+                      outline="", tags="climate")
+    # 组图序号
+    c.create_text(w - 10, h - 8, anchor="se",
+                  text=f"苏州 · 淀山湖老街 {idx + 1}/{len(files)}",
+                  fill="#e3f2fd", font=("", 9), tags="climate")
+
+
 _DRAWERS = {
     "高山云海": _scene_高山云海, "草原牧歌": _scene_草原牧歌,
     "大漠孤烟": _scene_大漠孤烟, "林海雪原": _scene_林海雪原,
@@ -902,6 +1501,12 @@ _DRAWERS = {
     "雨巷伞影": _scene_雨巷伞影, "窗边书房": _scene_窗边书房,
     "咖啡馆雨窗": _scene_咖啡馆雨窗, "荷塘月色": _scene_荷塘月色,
     "冰川蓝湖": _scene_冰川蓝湖, "沙漠星河": _scene_沙漠星河,
+    "餐饮小馆": _scene_餐饮小馆, "娱乐电玩": _scene_娱乐电玩,
+    "萌宠乐园": _scene_萌宠乐园, "热带海岛": _scene_热带海岛,
+    "公路服务区": _scene_公路服务区,
+    "烟花大会": _scene_烟花大会, "运动赛场": _scene_运动赛场,
+    "城市天际线": _scene_城市天际线, "猫咖时光": _scene_猫咖时光,
+    "淀山湖老街": _scene_淀山湖老街,
 }
 
 
@@ -909,3 +1514,93 @@ def draw(c, w, h, name, level, t, state):
     """绘制指定场景；state 用于保存粒子等动态数据（切换场景时清空）。"""
     fn = _DRAWERS.get(name) or _scene_高山云海
     fn(c, w, h, level, t, state)
+
+
+# ═══════════════ 元素库（景点 / 运动 / 娱乐 / 美食 / 饮料 / 宠物 / 节日 / 行动） ═══════════════
+# 与 30 个「场景」并列的可选元素，可在气候弹窗中按类别自由组合，叠加到画面上。
+
+# 世界知名景点 100 处
+SPOTS = [
+    "埃菲尔铁塔", "卢浮宫", "巴黎圣母院", "凡尔赛宫", "圣米歇尔山",
+    "大本钟", "伦敦塔桥", "巨石阵", "爱丁堡城堡", "罗马斗兽场",
+    "比萨斜塔", "威尼斯水城", "圣马可广场", "米兰大教堂", "圣彼得大教堂",
+    "圣家堂", "阿尔罕布拉宫", "马德里王宫", "贝伦塔", "阿姆斯特丹运河",
+    "布鲁塞尔大广场", "科隆大教堂", "新天鹅堡", "勃兰登堡门", "布拉格查理大桥",
+    "布拉格城堡", "美泉宫", "布达佩斯国会大厦", "雅典卫城", "圣托里尼",
+    "莫斯科红场", "圣瓦西里大教堂", "克里姆林宫", "冬宫", "圣索菲亚大教堂",
+    "卡帕多奇亚", "冰岛蓝湖", "挪威峡湾", "北极极光", "金字塔",
+    "狮身人面像", "卢克索神庙", "阿布辛贝神庙", "佩特拉古城", "死海",
+    "哈利法塔", "帆船酒店", "谢赫扎耶德清真寺", "麦加禁寺", "泰姬陵",
+    "恒河", "吴哥窟", "下龙湾", "曼谷大皇宫", "普吉岛",
+    "巴厘岛海神庙", "婆罗浮屠", "马六甲古城", "鱼尾狮公园", "滨海湾花园",
+    "富士山", "京都清水寺", "伏见稻荷大社", "东京塔", "金阁寺",
+    "奈良东大寺", "首尔景福宫", "济州岛", "长城", "故宫",
+    "天坛", "兵马俑", "布达拉宫", "张家界", "桂林漓江",
+    "黄山", "西湖", "九寨沟", "丽江古城", "莫高窟",
+    "泰山", "外滩", "维多利亚港", "台北101", "日月潭",
+    "悉尼歌剧院", "大堡礁", "乌鲁鲁巨石", "米尔福德峡湾", "自由女神像",
+    "帝国大厦", "金门大桥", "科罗拉多大峡谷", "黄石公园", "尼亚加拉瀑布",
+    "时代广场", "威基基海滩", "马丘比丘", "复活节岛石像", "伊瓜苏瀑布",
+]
+
+# 各种运动
+SPORTS = [
+    "足球", "篮球", "排球", "沙滩排球", "乒乓球", "羽毛球", "网球", "棒球",
+    "垒球", "高尔夫", "台球", "保龄球", "游泳", "跳水", "花样游泳", "水球",
+    "冲浪", "帆船", "赛艇", "皮划艇", "划船", "潜水", "浮潜", "滑板",
+    "轮滑", "滑雪", "单板滑雪", "滑冰", "花样滑冰", "冰球", "冰壶", "雪橇",
+    "跑步", "马拉松", "越野跑", "竞走", "跨栏", "跳高", "跳远", "三级跳远",
+    "撑杆跳", "铅球", "铁饼", "标枪", "体操", "艺术体操", "蹦床", "举重",
+    "拳击", "散打", "跆拳道", "柔道", "摔跤", "击剑", "射箭", "射击",
+    "马术", "自行车", "山地车", "小轮车", "攀岩", "攀冰", "跳伞", "滑翔伞",
+    "热气球", "铁人三项", "定向越野", "徒步", "登山", "飞盘", "橄榄球", "板球",
+    "曲棍球", "手球", "藤球", "毽子", "跳绳", "太极拳", "瑜伽", "普拉提",
+    "健身", "街舞", "霹雳舞", "拉丁舞", "国标舞", "赛车", "卡丁车", "摩托艇",
+    "帆板", "龙舟", "飞镖", "电竞",
+]
+
+# 娱乐活动
+FUNS = [
+    "打麻将", "斗地主", "下象棋", "下围棋", "打扑克", "唱KTV", "看电影",
+    "看话剧", "听音乐会", "逛博物馆", "逛夜市", "泡温泉", "密室逃脱",
+    "剧本杀", "玩桌游", "打游戏", "抓娃娃", "听相声", "跳广场舞", "钓鱼",
+    "露营", "野餐", "烧烤", "放风筝",
+]
+
+# 世界菜系
+FOODS = [
+    "川菜", "粤菜", "湘菜", "鲁菜", "苏菜", "浙菜", "闽菜", "徽菜",
+    "东北菜", "西北菜", "云南菜", "日式料理", "韩国料理", "泰国菜",
+    "越南菜", "印度咖喱", "意大利菜", "法国菜", "西班牙菜", "墨西哥菜",
+    "土耳其菜", "希腊菜", "中东烤肉", "美式汉堡", "巴西烤肉",
+]
+
+# 饮料
+DRINKS = [
+    "咖啡", "拿铁", "珍珠奶茶", "绿茶", "红茶", "乌龙茶", "果汁",
+    "汽水", "啤酒", "红酒", "香槟", "鸡尾酒", "豆浆", "酸梅汤",
+]
+
+# 宠物
+PETS = [
+    "猫咪", "狗狗", "仓鼠", "兔子", "金鱼", "鹦鹉", "乌龟", "龙猫",
+    "荷兰猪", "蜥蜴", "蜘蛛", "小蛇",
+]
+
+# 节日（传统 + 现代 + 世界）
+HOLIDAYS = [
+    "春节", "元宵节", "龙抬头", "清明节", "端午节", "七夕节", "中元节",
+    "中秋节", "重阳节", "冬至", "腊八节", "小年", "除夕", "元旦",
+    "情人节", "妇女节", "植树节", "愚人节", "劳动节", "母亲节", "儿童节",
+    "父亲节", "教师节", "国庆节", "感恩节", "万圣节", "圣诞节", "复活节",
+    "狂欢节", "泼水节", "火把节", "那达慕", "啤酒节", "樱花节",
+    "盂兰盆节", "光明节", "排灯节", "开斋节", "古尔邦节",
+]
+
+# 行动
+ACTIONS = [
+    "开车", "上班", "开会", "烧饭", "买菜", "洗碗", "扫地", "洗衣服",
+    "晾衣服", "遛狗", "带娃", "读书", "写字", "敲代码", "加班", "挤地铁",
+    "骑车", "等公交", "点外卖", "逛超市", "理发", "刷牙", "睡觉", "喝咖啡",
+    "打电话", "拍照", "刷手机", "排队", "打伞", "挥手",
+]
